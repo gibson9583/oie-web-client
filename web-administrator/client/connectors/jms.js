@@ -10,7 +10,7 @@
 import { React } from './react-platform.js';
 import { h, clear, select, icon, checkbox, toast, confirmDialog, promptDialog } from '@oie/web-ui';
 import * as api from '../core/api.js';
-import { parseStringObjectMapXml } from '../core/message-xml.js';
+import { parseStringObjectMapXml, toXStreamXml } from '../core/message-xml.js';
 import { ConnectorForm, asBool, YES_NO, writeMapEntries, apiErrorMessage, defaultSourceProperties, defaultDestinationProperties, requireFields } from './react-forms.js';
 /* JmsConnectorProperties constructor defaults (shared by listener/sender). */
 function jmsConnectorDefaults() {
@@ -116,7 +116,7 @@ function connectionTemplatesField() {
                     connectionProperties: cloneMap(p.connectionProperties)
                 };
                 try {
-                    await api.put(`/connectors/jms/templates/${encodeURIComponent(name)}`, body, { wrapKey: TEMPLATE_CLASS });
+                    await api.putXml(`/connectors/jms/templates/${encodeURIComponent(name)}`, toXStreamXml(TEMPLATE_CLASS, body));
                     templatesPromise = null;
                     serverTemplates = await loadServerTemplates();
                     selected = name;
@@ -128,15 +128,17 @@ function connectionTemplatesField() {
                 }
             }
             async function deleteTemplate() {
-                if (!selected || isPredefined(selected))
+                const name = selected;
+                if (!name || isPredefined(name))
                     return;
-                if (!(await confirmDialog('Delete Template', `Delete the connection template "${selected}"?`, { danger: true, okLabel: 'Delete' })))
+                if (!(await confirmDialog('Delete Template', `Delete the connection template "${name}"?`, { danger: true, okLabel: 'Delete' })))
                     return;
                 try {
-                    await api.del(`/connectors/jms/templates/${encodeURIComponent(selected)}`);
+                    await api.del(`/connectors/jms/templates/${encodeURIComponent(name)}`);
                     templatesPromise = null;
                     serverTemplates = await loadServerTemplates();
-                    selected = '';
+                    if (selected === name)
+                        selected = '';
                     paint();
                 }
                 catch (e) {
