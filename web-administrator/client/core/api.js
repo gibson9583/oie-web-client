@@ -475,7 +475,9 @@ const hasResponseName = (value, test, parent = '') => Array.isArray(value)
     ? value.some(item => hasResponseName(item, test, parent))
     : !!value && typeof value === 'object' && Object.entries(value).some(([key, child]) => responseName(key, parent) && test(child) || hasResponseName(child, test, key));
 const JMS_TYPES = new Set(['com.mirth.connect.connectors.jms.JmsReceiverProperties', 'com.mirth.connect.connectors.jms.JmsDispatcherProperties']);
-const JMS_TEXT_FIELDS = new Set(['jndiProviderUrl', 'jndiInitialContextFactory', 'jndiConnectionFactoryName', 'connectionFactoryClass']);
+// Java String fields on the shipped JMS base, Listener and Sender models.
+const JMS_TEXT_FIELDS = new Set(['jndiProviderUrl', 'jndiInitialContextFactory', 'jndiConnectionFactoryName',
+    'connectionFactoryClass', 'username', 'password', 'destinationName', 'clientId', 'selector', 'reconnectIntervalMillis', 'template']);
 function hasJmsConnectionText(channel, test) {
     return [channel?.sourceConnector, ...oie.destinationsOf(channel)].some(connector => {
         const p = connector?.properties;
@@ -490,18 +492,25 @@ function hasJmsConnectionText(channel, test) {
     });
 }
 const nonString = (value) => typeof value !== 'string';
-const needsChannelXml = (channel) => hasResponseName(channel, nonString) || hasJmsConnectionText(channel, nonString);
+const needsChannelXml = (channel) => (channel && Object.hasOwn(channel, 'name') && nonString(channel.name))
+    || hasResponseName(channel, nonString) || hasJmsConnectionText(channel, nonString);
+const changedChannel = () => new Error('Channel changed while reading exact text. Reload the channel and retry.');
 // Check the snapshot before combining its Java String fields with the JSON
 // representation used by the rest of the editor.
-function restoreChannelText(channel, root) {
+function restoreChannelText(channel, root, coercedId = false) {
     const direct = (node, tag) => Array.from(node.children).find(child => child.tagName === tag);
     const stamp = root?.querySelector(':scope > exportData > metadata > lastModified > time')?.textContent;
+    const checkName = coercedId || (Object.hasOwn(channel, 'name') && nonString(channel.name));
+    const name = checkName && root ? direct(root, 'name') : undefined;
     if (root?.tagName !== 'channel' || direct(root, 'id')?.textContent !== String(channel.id)
         || direct(root, 'revision')?.textContent !== String(channel.revision)
-        || (stamp ?? '') !== String(channel.exportData?.metadata?.lastModified?.time ?? '')) {
-        throw new Error('Channel changed while reading exact text. Reload the channel and retry.');
+        || (stamp ?? '') !== String(channel.exportData?.metadata?.lastModified?.time ?? '')
+        || (checkName && (!name || wireString(name.textContent ?? '') !== channel.name))) {
+        throw changedChannel();
     }
     const restored = cloneJson(channel);
+    if (name)
+        restored.name = name.textContent ?? '';
     const patch = (value, node, jmsMap = false) => {
         if (!value || typeof value !== 'object')
             return;
@@ -531,25 +540,120 @@ function restoreChannelText(channel, root) {
         throw new Error('Engine returned incomplete channel XML.');
     return restored;
 }
-async function readChannels(path, params, list = false) {
+// The stock JSON bridge converts these exact spellings on Java String fields.
+function wireString(text) {
+    if (text === '' || text === 'null')
+        return null;
+    if (text === 'true' || text === 'false')
+        return text === 'true';
+    return /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(text) ? Number(text) : text;
+}
+async function identifyListedChannels(rows, params, assertSession) {
+    const groups = new Map();
+    for (const row of rows) {
+        if (!row || !Object.hasOwn(row, 'id') || typeof row.id === 'string')
+            continue;
+        if (!groups.has(row.id))
+            groups.set(row.id, { rows: [], ids: [] });
+        groups.get(row.id).rows.push(row);
+    }
+    if (!groups.size)
+        return rows;
+    let ids = asList(params.channelId).map(String);
+    if (!ids.length) {
+        // The compact directory supplies exact IDs without retrieving unrelated definitions.
+        const directory = parseMessageDocument(await getXml('/channels/idsAndNames')).documentElement;
+        assertSession();
+        ids = Array.from(directory.querySelectorAll(':scope > entry > string:first-child'), key => key.textContent ?? '');
+    }
+    for (const id of new Set(ids))
+        groups.get(wireString(id))?.ids.push(id);
+    const identified = new Map();
+    await Promise.all(Array.from(groups.values(), async (group) => {
+        if (group.rows.length === 1 && group.ids.length === 1) {
+            identified.set(group.rows[0], { ...group.rows[0], id: group.ids[0] });
+            return; // The XML read below also checks name, revision and modification time.
+        }
+        // Two exact IDs can collapse to the same JSON value. Bind each full
+        // model to its scoped engine request, even when the names also collide.
+        const candidates = await Promise.all(group.ids.map(async (id) => {
+            const result = await get('/channels', { ...params, channelId: id });
+            assertSession();
+            const [row] = asList(result, 'channel');
+            return row && { row, id };
+        }));
+        const matches = new Map();
+        for (const item of candidates) {
+            if (!item)
+                continue; // The polling/visibility filter excluded this ID.
+            const key = JSON.stringify(item.row);
+            if (!matches.has(key))
+                matches.set(key, []);
+            matches.get(key).push({ ...item.row, id: item.id });
+        }
+        for (const row of group.rows) {
+            const match = matches.get(JSON.stringify(row))?.shift();
+            if (!match)
+                throw changedChannel();
+            identified.set(row, match);
+        }
+        if ([...matches.values()].some(bucket => bucket.length))
+            throw changedChannel();
+    }));
+    return rows.map(row => identified.get(row) ?? row);
+}
+async function readChannelListXml(ids, pollingOnly) {
+    const params = { channelId: ids, pollingOnly };
+    // Large subsets use the engine's POST form of the same getChannels
+    // operation so an otherwise valid refresh cannot exceed Jetty's URL limit.
+    if (qs(params).length < 4000)
+        return getXml('/channels', params);
+    return send(BASE + '/channels/_getChannels' + qs({ pollingOnly }), {
+        method: 'POST', headers: { ...headers('application/xml'), Accept: 'application/xml' },
+        credentials: 'same-origin', body: toXStreamXml('set', { string: ids })
+    }, { raw: true });
+}
+async function readChannel(id) {
     const assertSession = captureEngineSession();
-    const value = await get(path, params);
+    const path = `/channels/${enc(id)}`;
+    const value = await get(path);
     assertSession();
-    const channels = list ? asList(value, 'channel') : [value];
-    const affected = channels.filter(needsChannelXml);
+    if (!value || typeof value !== 'object')
+        return value;
+    // The endpoint was addressed with the exact ID, including its spelling.
+    const coerced = nonString(value.id) && Object.hasOwn(value, 'id');
+    if (coerced && wireString(id) !== value.id)
+        throw changedChannel();
+    const channel = coerced ? { ...value, id } : value;
+    if (!coerced && !needsChannelXml(channel))
+        return channel;
+    const xml = await getXml(path);
+    assertSession();
+    return restoreChannelText(channel, parseMessageDocument(xml).documentElement, coerced);
+}
+async function readChannels(channelId, pollingOnly) {
+    const assertSession = captureEngineSession();
+    const params = { channelId, pollingOnly };
+    const value = await get('/channels', params);
+    assertSession();
+    const original = asList(value, 'channel');
+    const channels = await identifyListedChannels(original, params, assertSession);
+    assertSession();
+    const affected = channels.filter((channel, index) => channel !== original[index] || needsChannelXml(channel));
     if (!affected.length)
-        return list ? channels : value;
-    // Fetch one XML list when several matching channels need exact text.
+        return channels;
     const multiple = affected.length > 1;
-    const xml = multiple ? await getXml(path, params) : await getXml(`/channels/${enc(affected[0].id)}`);
+    const xml = multiple ? await readChannelListXml(affected.map(channel => channel.id), pollingOnly)
+        : await getXml(`/channels/${enc(affected[0].id)}`);
     assertSession();
     const root = parseMessageDocument(xml).documentElement;
     if (multiple && root.tagName !== 'list')
         throw new Error('Engine returned invalid channel list XML.');
     const nodes = multiple ? Array.from(root.children) : [root];
     const byId = new Map(nodes.map(node => [node.querySelector(':scope > id')?.textContent, node]));
-    const restored = new Map(affected.map(channel => [channel.id, restoreChannelText(channel, byId.get(String(channel.id)))]));
-    return list ? channels.map(channel => restored.get(channel.id) ?? channel) : restored.get(value.id);
+    const toRestore = new Set(affected);
+    return channels.map((channel, index) => toRestore.has(channel)
+        ? restoreChannelText(channel, byId.get(channel.id), channel !== original[index]) : channel);
 }
 function channelWire(channel) {
     const body = oie.encodeChannelTemplates(cloneJson(channel));
@@ -563,11 +667,11 @@ function channelWire(channel) {
     return { body, options: { wrapKey: 'channel' } };
 }
 export const channels = {
-    list: (channelIds, pollingOnly) => readChannels('/channels', { channelId: channelIds, pollingOnly }, true),
+    list: readChannels,
     // Transformer templates are base64-wrapped on the wire (engine
     // Base64StringConverter); decode on read and re-encode a clone on write so
     // the in-memory channel keeps plain-text templates. See oie.ts.
-    get: (channelId) => readChannels(`/channels/${enc(channelId)}`).then(c => oie.decodeChannelTemplates(c)),
+    get: (channelId) => readChannel(String(channelId)).then(c => oie.decodeChannelTemplates(c)),
     tags: (channelId) => getXml(`/channels/${enc(channelId)}`).then(xml => parseChannelTagsXml(xml, channelId)),
     create: (channel) => {
         const { body, options } = channelWire(channel);
