@@ -1,5 +1,5 @@
 import api from './api.js';
-import { encodeChannelTemplates } from './oie.js';
+import { destinationsOf, encodeChannelTemplates } from './oie.js';
 import { captureEngineSession } from './engine-fetch.js';
 import { normalizeChannelDataTypeArrays } from './datatype-arrays.js';
 import { isResponseNameField } from './response-variables.js';
@@ -424,6 +424,15 @@ export async function updateChannelWithConflict(channelId: string, update: (over
     return true;
 }
 
+// XStream's default implementation for these stock List fields is ArrayList.
+// An explicit class on the request disappears when the engine returns the list.
+const connectorListFields = new Map<string, string[]>([
+    ['com.mirth.connect.connectors.http.HttpReceiverProperties', ['staticResources']],
+    ['com.mirth.connect.connectors.vm.VmDispatcherProperties', ['mapVariables']],
+    ['com.mirth.connect.connectors.smtp.SmtpDispatcherProperties', ['attachments']],
+    ['com.mirth.connect.connectors.ws.WebServiceDispatcherProperties', ['attachmentNames', 'attachmentContents', 'attachmentTypes']]
+]);
+
 function channelContent(channel: any): string {
     // Compare templates in their wire form too: decoded template text must
     // not acquire the scalar coercion applied to ordinary XML element text.
@@ -431,6 +440,13 @@ function channelContent(channel: any): string {
     delete content.exportData;
     delete content.revision;
     delete content.lastModified;
+    for (const connector of [content.sourceConnector, ...destinationsOf(content)]) {
+        const properties = connector?.properties;
+        for (const field of connectorListFields.get(properties?.['@class']) ?? []) {
+            const list = properties[field];
+            if (list?.['@class'] === 'java.util.ArrayList' || list?.['@class'] === 'list') delete list['@class'];
+        }
+    }
     // Compare the XML represented by the engine's JSON bridge: arrays repeat
     // child elements, so [] emits no child and an empty wrapper returns null.
     // AutoPrimitiveTarget also converts exact JSON primitive text; attributes

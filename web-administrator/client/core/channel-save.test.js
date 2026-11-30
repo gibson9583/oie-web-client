@@ -613,6 +613,45 @@ for (const lostCreate of [false, true]) {
     }
 }
 
+// Stock OIE omits ArrayList's class attribute on these List fields. Empty
+// lists return as null. The contents and order of a populated list still matter.
+for (const [className, fields, entry, rows] of [
+    ['http.HttpReceiverProperties', ['staticResources'], 'com.mirth.connect.connectors.http.HttpStaticResource',
+        [{ contextPath: '/a' }, { contextPath: '/b' }]],
+    ['vm.VmDispatcherProperties', ['mapVariables'], 'string', ['a', 'b']],
+    ['smtp.SmtpDispatcherProperties', ['attachments'], 'com.mirth.connect.connectors.smtp.Attachment',
+        [{ name: 'a' }, { name: 'b' }]],
+    ['ws.WebServiceDispatcherProperties', ['attachmentNames', 'attachmentContents', 'attachmentTypes'], 'string', ['a', 'b']]
+]) {
+    for (const values of [[], rows]) {
+        server = null;
+        const properties = { '@class': 'com.mirth.connect.connectors.' + className };
+        for (const field of fields) properties[field] = { '@class': 'java.util.ArrayList', [entry]: values };
+        const isSource = className.startsWith('http.');
+        const draft = { id: 'list-normalization', revision: 0,
+            ...(isSource ? { sourceConnector: { properties } } : { destinationConnectors: { connector: { properties } } }) };
+        const state = channelEditState(draft, true);
+        const create = api.channels.create;
+        try {
+            api.channels.create = async submitted => {
+                const accepted = await create(submitted);
+                const saved = (isSource ? server.sourceConnector : server.destinationConnectors.connector).properties;
+                for (const field of fields) saved[field] = values.length ? { [entry]: structuredClone(values) } : null;
+                return accepted;
+            };
+            await saveChannelModel(draft, allow);
+            assert.equal(state.missingSaveReceipt, false, className);
+            state.deployAfterSave = true;
+            await verifyChannelForDeployment(draft);
+            if (values.length) {
+                const saved = (isSource ? server.sourceConnector : server.destinationConnectors.connector).properties;
+                saved[fields[0]][entry].reverse();
+                await assert.rejects(verifyChannelForDeployment(draft), /Reopen the channel/, className);
+            }
+        } finally { api.channels.create = create; }
+    }
+}
+
 for (const missingReceipt of [false, true]) {
     server = original();
     const draft = await loadChannelForEdit('one');
