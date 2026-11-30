@@ -3,7 +3,7 @@ import { loadErrorMessage } from '../load-error.js';
 import { assignedTags, channelEditState, loadChannelForEdit, loadTagChoices, sameTag, setTagMembership } from '../../core/channel-save.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
 import { channelEditorScreens } from '../channel-editor-return.js';
-import { persistChannelEdits, confirmLibraryOverwrite, channelSessionActive } from '../channel-persistence.js';
+import { persistChannelEdits, deployEditorChannel, confirmLibraryOverwrite, channelSessionActive } from '../channel-persistence.js';
 import { channelDependencyState, copyLibrarySelection, copyDependencySelection, dependencySelection, librarySelection, refreshLibraryChoices, refreshDependencyChoices, hasDependencyChanges, hasLibraryChanges, persistChannelDependencies, persistLibraryAssociations } from '../../core/channel-dependencies.js';
 /*
  * Channel editor — parity with the Swing Administrator's channel setup pane,
@@ -1110,7 +1110,7 @@ function openAdvancedQueueSettings(dcp: any, markDirty: any, onDone: any) {
    source filter/transformer, destination filter/transformer, destination
    connector, destination response transformer
    (DebuggerUtil.parseDebugOptions). */
-function openDebugDeployModal(channel: any, save: any) {
+function openDebugDeployModal(channel: any, saveForDeployment: () => Promise<boolean>) {
     const isCurrent = channelSessionActive();
     if (!isCurrent()) return;
     const options = [
@@ -1138,13 +1138,14 @@ function openDebugDeployModal(channel: any, save: any) {
                 label: 'Debug Deploy', primary: true,
                 onClick: async () => {
                     if (!isCurrent()) return false;
-                    const saved = await save();
-                    if (!isCurrent() || !saved) return false;
                     const debugOptions = state.map(on => on ? 't' : 'f').join(',');
                     try {
-                        await api.post(`/channels/${channel.id}/_deploy`, null,
-                            { params: { returnErrors: true, debugOptions } });
-                        if (!isCurrent()) return false;
+                        const deployed = await withEditorSave(async () => {
+                            if (!await saveForDeployment() || !isCurrent()) return false;
+                            await deployEditorChannel(channel, debugOptions);
+                            return true;
+                        }, 'Saving and deploying channel…');
+                        if (!isCurrent() || !deployed) return false;
                         toast(`Deployed ${channel.name} in debug mode`);
                     } catch (e: any) {
                         if (isCurrent()) toast(e.message, 'error');
@@ -2697,7 +2698,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
 
     function save() { return withEditorSave(saveUnlocked); }
 
-    async function saveUnlocked() {
+    async function saveUnlocked(forDeployment = false) {
         const isCurrent = channelSessionActive();
         if (!isCurrent()) return false;
         const problems = [...oie.validateChannel(channel), ...validateConnectors()];
@@ -2722,7 +2723,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
             return false;
         }
         try {
-            const saved = await persistChannelEdits(channel);
+            const saved = await persistChannelEdits(channel, forDeployment);
             if (!isCurrent() || !saved) return false;
             store.setState('editingChannelDirty', false);
             toast(`Saved ${channel.name}`);
@@ -2740,20 +2741,23 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         if (!isCurrent()) return;
         // Match the Swing channel-view deploy (Frame.doDeployFromChannelView):
         // unsaved changes prompt to save-and-deploy; otherwise a plain confirm.
-        if (isDirty()) {
+        const saveFirst = isDirty();
+        if (saveFirst) {
             const confirmed = await confirmDialog('Deploy Channel',
                 `Save and deploy ${describeTargets('channel', [channel])}? Unsaved changes will be saved before deployment.`,
                 { okLabel: 'Save and Deploy' });
             if (!isCurrent() || !confirmed) return;
-            const saved = await save();
-            if (!isCurrent() || !saved) return;
         } else {
             const confirmed = await confirmDialog('Deploy Channel', `Deploy ${describeTargets('channel', [channel])}?`, { okLabel: 'Deploy' });
             if (!isCurrent() || !confirmed) return;
         }
         try {
-            await api.engine.deploy(channel.id);
-            if (!isCurrent()) return;
+            const deployed = await withEditorSave(async () => {
+                if (saveFirst && (!await saveUnlocked(true) || !isCurrent())) return false;
+                await deployEditorChannel(channel);
+                return true;
+            }, saveFirst ? 'Saving and deploying channel…' : 'Deploying channel…');
+            if (!isCurrent() || !deployed) return;
             // Switch to the Dashboard to watch deployment (matches Swing).
             toast(`Deploying ${channel.name}`);
             router.navigate('/dashboard');
@@ -2872,7 +2876,8 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
 
     /* ---- task surface ---- */
 
-    actionsRef.current = { save, validateConnector, validateChannelScripts, deploy, openDebugDeployModal: () => openDebugDeployModal(channel, save), exportChannel };
+    const debugDeploy = () => openDebugDeployModal(channel, () => saveUnlocked(true));
+    actionsRef.current = { save, validateConnector, validateChannelScripts, deploy, openDebugDeployModal: debugDeploy, exportChannel };
     apiRef.current = {
         taskState: () => ({
             dirty: isDirty(),
@@ -2881,7 +2886,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         }),
         handlers: {
             save, validateConnector, deploy,
-            openDebugDeployModal: () => openDebugDeployModal(channel, save),
+            openDebugDeployModal: debugDeploy,
             exportChannel, backToChannels,
             gotoElements, withCount,
             sourceImport: importSourceConnector,

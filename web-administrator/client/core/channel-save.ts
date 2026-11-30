@@ -2,6 +2,7 @@ import api from './api.js';
 import { encodeChannelTemplates } from './oie.js';
 import { captureEngineSession } from './engine-fetch.js';
 import { normalizeChannelDataTypeArrays } from './datatype-arrays.js';
+import { isResponseNameField } from './response-variables.js';
 import type { ChannelTag, WireChannel } from './wire-types.js';
 
 type TagIdentity = Pick<ChannelTag, 'id' | 'name'> & { unconfirmed?: boolean };
@@ -11,6 +12,8 @@ type EditState = {
     workingBaseline: string | null;
     saving: boolean;
     channelStageComplete?: boolean;
+    deployAfterSave?: boolean;
+    missingSaveReceipt?: boolean;
     tagBaseline?: TagIdentity[];
     // Explicit additions/removals survive refreshes until the write is accepted.
     editedTags?: TagIdentity[];
@@ -173,7 +176,9 @@ function reconcileTagNames(tags: any[], verified: ChannelTag[], state: EditState
         // tag was explicitly removed from this submission.
         if (forSave && state.knownTagIds?.has(String(tag.id))) {
             const conflicting = verified.filter(other => !sameTag(other, tag) && sameTagName(other, tag));
-            if (conflicting.length && unverified(tag)) throw ambiguous(tag);
+            // An explicit selection identifies an existing tag. Its old name
+            // could now belong to a tag that this channel's export cannot see.
+            if (unverified(tag) && (conflicting.length || contains(state.editedTags ?? [], tag))) throw ambiguous(tag);
             if (conflicting.some(other => !contains(tags, other))) {
                 throw new Error(`The server has multiple tags named "${tag.name}". Rename one in Tags settings before changing that assignment.`);
             }
@@ -225,7 +230,7 @@ async function prepareChannelTags(submitted: any, draftTags: any[], state: EditS
     const original = state.baseline ? JSON.parse(state.baseline) : null;
     const originalTags = assignedTags(original);
     const required = draftTags.filter(tag => typeof tag.name !== 'string'
-        || (contains(originalTags, tag) && contains(preflight, tag)));
+        || (contains(preflight, tag) && (contains(originalTags, tag) || contains(state.editedTags ?? [], tag))));
     const { known, assigned } = await readTagAssignments(submitted.id, required, preflight.length > 0);
     // Settings can delete or reassign a tag after the channel preflight. Apply
     // the editor's choices to the latest XML assignments on every PUT attempt.
@@ -288,7 +293,11 @@ export async function loadTagChoices(channel: any, isCurrent: () => boolean): Pr
     }
     // The channel read can observe a rename after the global catalog read.
     const verified = [...latest, ...(choices ?? []).filter(tag => !contains(latest, tag))];
-    if (isCurrent() && !state.saving && state.tagBaseline === before) {
+    if (!isCurrent()) return verified;
+    // Choices can be offered to the user even when this read is too old to
+    // update membership. Remember which IDs came from the engine in either case.
+    rememberKnownTags(state, verified);
+    if (!state.saving && state.tagBaseline === before) {
         const draft = assignedTags(channel);
         const result = mergedChannelTags(state, draft, latest);
         const exact = result.tags.map(tag => {
@@ -297,7 +306,6 @@ export async function loadTagChoices(channel: any, isCurrent: () => boolean): Pr
         });
         const { tags: merged, aliases } = reconcileTagNames(exact, verified, state, false);
         state.editedTags = resolveTagIds(result.edits, aliases);
-        rememberKnownTags(state, verified);
         // XML choices and JSON exports encode the same memberships differently
         // (singleton collections, @version and channelIds). A lookup alone
         // must leave the clean working model unchanged.
@@ -419,7 +427,7 @@ function channelContent(channel: any): string {
     // child elements, so [] emits no child and an empty wrapper returns null.
     // AutoPrimitiveTarget also converts exact JSON primitive text; attributes
     // are exempt. Preserve other text, null children and element order.
-    const wireElements = (value: any): any => {
+    const wireElements = (value: any, parent = ''): any => {
         if (value === '') return null;
         if (typeof value === 'string') {
             // XML normalizes ordinary text line endings; encoded templates
@@ -435,11 +443,17 @@ function channelContent(channel: any): string {
             }
         }
         if (Array.isArray(value)) return value.length === 1
-            ? wireElements(value[0]) : value.map(wireElements);
+            ? wireElements(value[0], parent) : value.map(child => wireElements(child, parent));
         if (value && typeof value === 'object') {
             const entries = Object.entries(value)
                 .filter(([key, node]) => key.startsWith('@') || !Array.isArray(node) || node.length > 0)
-                .map(([key, node]) => [key, key.startsWith('@') ? node : wireElements(node)]);
+                .map(([key, node]) => {
+                    if (key.startsWith('@')) return [key, node];
+                    if (isResponseNameField(key, parent) && typeof node === 'string') {
+                        return [key, node.replace(/\r\n?/g, '\n') || null];
+                    }
+                    return [key, wireElements(node, key)];
+                });
             return entries.length ? Object.fromEntries(entries) : null;
         }
         return value;
@@ -459,6 +473,34 @@ function channelContent(channel: any): string {
     return fingerprint(normalized);
 }
 
+// Deployment takes only a UUID. Compare the routing model and deployment settings
+// against the accepted save; the global tag catalog can change independently.
+function checkSavedDeployment(state: EditState, current: WireChannel): void {
+    const saved = state.baseline && JSON.parse(state.baseline);
+    const deploymentModel = (model: WireChannel) => {
+        const metadata = model.exportData?.metadata;
+        return { ...model, exportData: { enabled: metadata?.enabled ?? true, pruningSettings: metadata?.pruningSettings ?? null } };
+    };
+    if (saved && saved.revision === current.revision) {
+        const expected = deploymentModel(saved), actual = deploymentModel(current);
+        if (fingerprint(actual) === fingerprint(expected)) return;
+        // Without readback we have the submitted model. Accept its engine-normalized
+        // collection shapes only when the next GET also carries this save's stamp.
+        if (state.missingSaveReceipt && modifiedTime(current) === modifiedTime(saved)
+            && fingerprint(actual.exportData) === fingerprint(expected.exportData)
+            && channelContent(current) === channelContent(saved)) return;
+    }
+    throw new Error('The saved channel configuration has changed. Reopen the channel to review the saved version before deploying.');
+}
+
+export async function verifyChannelForDeployment(channel: { id: string }): Promise<void> {
+    const state = channelEditState(channel);
+    if (state.deployAfterSave) {
+        const current = await readCurrentChannel(channel.id, captureEngineSession());
+        checkSavedDeployment(state, current);
+    }
+}
+
 /** Shared legacy-engine contract. The preflight catches revision/metadata changes
  * inside the engine's second-resolution timestamp window. Conflict choices
  * follow Swing: same-user replacement proceeds; other users require confirmation.
@@ -468,6 +510,7 @@ export async function saveChannelModel(channel: any, options: {
     confirmConflict: () => Promise<boolean>;
     confirmCreationRetry?: () => Promise<boolean>;
     skipUnchanged?: boolean;
+    forDeployment?: boolean;
 }): Promise<boolean> {
     const assertSession = captureEngineSession();
     assertSession();
@@ -517,8 +560,11 @@ export async function saveChannelModel(channel: any, options: {
             // A previous channel stage succeeded. A retry with no further local
             // channel edits only has library/dependency work left, even when
             // another administrator has edited the saved channel meanwhile.
-            if (options.skipUnchanged && state.channelStageComplete && !state.editedTags?.length
-                && fingerprint(channel) === state.workingBaseline) return true;
+            if (options.skipUnchanged && (state.channelStageComplete || (options.forDeployment && state.deployAfterSave))
+                && !state.editedTags?.length && fingerprint(channel) === state.workingBaseline) {
+                if (options.forDeployment) checkSavedDeployment(state, current);
+                return true;
+            }
             conflict = fingerprint(current) !== state.baseline;
             if (conflict && !savedByUser(current, options.userId)) {
                 if (!await confirm(options.confirmConflict())) return false;
@@ -610,10 +656,12 @@ export async function saveChannelModel(channel: any, options: {
         // a newer writer's model must never become this draft's clean baseline.
         const persisted = await api.channels.get(channel.id).catch(() => null);
         assertSession();
+        state.missingSaveReceipt = true;
         if (persisted && persisted.id === channel.id && modifiedTime(persisted) === metadata.lastModified.time
             && (persisted.revision === channel.revision || persisted.revision === current?.revision)) {
             channel.revision = persisted.revision;
             state.baseline = fingerprint(persisted);
+            state.missingSaveReceipt = false;
             try { await acknowledgeTagIds(state, persisted, channel, acknowledged); }
             catch { assertSession(); } // Retry an unavailable exact-name lookup on the next save.
         } else if (!persisted && current && channelContent(current) === channelContent(submitted)) {

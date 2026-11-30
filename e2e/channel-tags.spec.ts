@@ -188,6 +188,57 @@ test('a failed global lookup on return retains distinct tag IDs until their name
         .toEqual([['assigned', 'OnCall'], ['selected', 'Day']]);
 });
 
+test('a reselected tag with an unverifiable identity stays unsaved until its current name can be read', async ({ page }) => {
+    let channel = makeChannel('reselected-tag');
+    channel.exportData = { metadata: { enabled: true, userId: 1, lastModified: { time: 1700000000000, timezone: 'UTC' } } };
+    const original = { id: 'tag-a', name: 'Production', channelIds: { string: [channel.id] } };
+    let catalog = [original];
+    let unavailable = false;
+    const writes: Array<{ id: string; name: string }[]> = [];
+    await mockEngine(page, {
+        [`GET /channels/${channel.id}`]: () => ({ channel: { ...channel, exportData: {
+            ...channel.exportData,
+            channelTags: { channelTag: catalog.filter(tag => tag.channelIds.string.includes(channel.id)) }
+        } } }),
+        'GET /server/channelTags': () => unavailable ? { __status: 503 } : { set: { channelTag: catalog } },
+        [`PUT /channels/${channel.id}`]: (request: Request) => {
+            channel = request.postDataJSON().channel;
+            const submitted = channel.exportData.channelTags?.channelTag ?? [];
+            writes.push(submitted);
+            return true;
+        }
+    });
+
+    await page.goto(`/channels/${channel.id}/edit`);
+    const chip = page.getByTitle('Remove tag').locator('..');
+    await expect(chip).toContainText('Production');
+    await openSourceFilter(page);
+    catalog = [{ ...original, channelIds: { string: [] } }];
+    await backToSummary(page);
+    const input = page.getByPlaceholder('Add tag…');
+    await expect(input).toBeVisible();
+    await expect(chip).toHaveCount(0);
+    await input.fill('Production');
+    await input.blur();
+    await expect(chip).toContainText('Production');
+
+    // Settings renames the selected tag and gives its old name to a different ID.
+    catalog = [{ ...catalog[0], name: 'Archive' }, { ...catalog[0], id: 'tag-b' }];
+    unavailable = true;
+    const save = page.getByRole('button', { name: 'Save Changes', exact: true });
+    await save.click();
+    const error = page.getByRole('dialog', { name: 'Error', exact: true });
+    await expect(error).toContainText(/verif.*tag|tag.*verif/i);
+    expect(writes).toHaveLength(0);
+    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(chip).toContainText('Production');
+
+    unavailable = false;
+    await save.click();
+    await expect(save).toHaveCount(0);
+    expect(writes).toEqual([[expect.objectContaining({ id: original.id, name: 'Archive' })]]);
+});
+
 test('an assignment that reuses a renamed tag’s old name survives Back to Channel and save', async ({ page }) => {
     const channel = makeChannel('reused-tag-name');
     const original = { id: 'original', name: 'Production', channelIds: { string: channel.id } };

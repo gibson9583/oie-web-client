@@ -2,6 +2,110 @@ import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
 import { makeChannel } from './connector-fixtures.js';
 import { DEFAULT_FIXTURES } from './fixtures.js';
+import type { Request } from '@playwright/test';
+
+for (const [surface, firstFailure] of [['wizard', 'graph'], ['classic', 'graph'], ['wizard', 'deployment']]) {
+    test(`${surface} deploy retry after ${firstFailure} failure protects a newer routing revision`, async ({ page }) => {
+        let channel = makeChannel('retry-routing');
+        let graph: Array<{ dependentId: string; dependencyId: string }> = [];
+        let channelWrites = 0, graphAttempts = 0, deployAttempts = 0;
+        await mockEngine(page, {
+            [`GET /channels/${channel.id}`]: () => ({ channel }),
+            [`PUT /channels/${channel.id}`]: (request: Request) => {
+                channelWrites++;
+                channel = request.postDataJSON().channel;
+                return true;
+            },
+            'GET /channels/idsAndNames': { map: { entry: { string: ['root', 'Prerequisite'] } } },
+            'GET /server/channelDependencies': () => ({ set: { channelDependency: graph } }),
+            'PUT /server/channelDependencies': (request: Request) => {
+                if (++graphAttempts === 1 && firstFailure === 'graph') return { __status: 503, body: 'graph unavailable' };
+                graph = request.postDataJSON().set.channelDependency;
+                return '';
+            },
+            [`POST /channels/${channel.id}/_deploy`]: () => {
+                if (++deployAttempts === 1 && firstFailure === 'deployment') return { __status: 503, body: 'deployment unavailable' };
+                return '';
+            }
+        });
+
+        await page.goto(`/channels/${channel.id}/guided`);
+        await page.getByRole('textbox', { name: 'Description', exact: true }).fill('Edited before deployment');
+        await page.locator('.wiz-step', { hasText: 'Dependencies' }).click();
+        await page.getByRole('tab', { name: 'Deploy/Start Dependencies', exact: true }).click();
+        await page.getByRole('button', { name: 'Add channel', exact: true }).first().click();
+        const picker = page.getByRole('dialog');
+        await picker.getByText('Prerequisite', { exact: true }).click();
+        await picker.getByRole('button', { name: /^Add/ }).click();
+        if (surface === 'classic') await page.getByRole('button', { name: 'Classic editor', exact: true }).click();
+
+        async function deploy(label: string) {
+            if (surface === 'wizard') {
+                await page.getByRole('button', { name: label, exact: true }).click();
+            } else {
+                await page.getByRole('button', { name: 'Deploy Channel', exact: true }).click();
+                await page.getByRole('dialog', { name: 'Deploy Channel' }).getByRole('button', { name: 'Save and Deploy' }).click();
+            }
+        }
+        await deploy('Save & Deploy');
+        const error = page.getByRole('dialog');
+        await expect(error).toContainText(`${firstFailure} unavailable`);
+        await error.getByRole('button', { name: /Close|OK/, exact: true }).last().click();
+        expect(channel.description).toBe('Edited before deployment');
+        expect(channelWrites).toBe(1);
+        expect(graphAttempts).toBe(1);
+        const firstDeploys = firstFailure === 'deployment' ? 1 : 0;
+        expect(deployAttempts).toBe(firstDeploys);
+
+        // A different administrator saves new routing code under the same ID.
+        const remoteScript = 'return message.toUpperCase();';
+        channel = structuredClone(channel);
+        channel.preprocessingScript = remoteScript;
+        channel.revision++;
+        channel.exportData.metadata.userId = 2;
+        channel.exportData.metadata.lastModified.time += 2000;
+        await deploy(firstFailure === 'deployment' ? 'Retry Deploy' : 'Save & Deploy');
+        await expect(error).toContainText(/review|changed|modified/i);
+        await error.getByRole('button', { name: /Close|Cancel|OK/, exact: true }).last().click();
+        await expect(page).toHaveURL(surface === 'wizard' ? /\/guided$/ : /\/edit$/);
+        expect([channelWrites, graphAttempts, deployAttempts]).toEqual([1, 1, firstDeploys]);
+
+        const debugOptions = page.getByRole('dialog', { name: 'Debug Channel Deploy Options' });
+        async function debugDeploy() {
+            await page.getByRole('button', { name: 'Debug Channel', exact: true }).click();
+            await debugOptions.getByRole('checkbox', { name: 'Source filter/transformer', exact: true }).check();
+            await debugOptions.getByRole('button', { name: 'Debug Deploy', exact: true }).click();
+        }
+        if (surface === 'classic') {
+            await debugDeploy();
+            const blocked = page.getByRole('dialog', { name: 'Error', exact: true });
+            await expect(blocked).toContainText(/review|changed|modified/i);
+            await blocked.getByRole('button', { name: 'Close', exact: true }).last().click();
+            await debugOptions.getByRole('button', { name: 'Cancel', exact: true }).click();
+            expect([channelWrites, graphAttempts, deployAttempts]).toEqual([1, 1, 0]);
+        }
+        if (firstFailure === 'graph') {
+            // Saving the remaining dependency by itself must preserve the newer channel.
+            await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+            await expect.poll(() => graph).toEqual([{ dependentId: channel.id, dependencyId: 'root' }]);
+            expect([channelWrites, graphAttempts, deployAttempts]).toEqual([1, 2, 0]);
+        }
+        expect(channel.preprocessingScript).toBe(remoteScript);
+        if (surface === 'classic') {
+            // Reopening lets the user review and explicitly deploy the new version in debug mode.
+            await page.reload();
+            await expect(page.getByRole('tab', { name: 'Summary', selected: true })).toBeVisible();
+            const deployment = page.waitForRequest(request =>
+                request.method() === 'POST' && new URL(request.url()).pathname === `/api/channels/${channel.id}/_deploy`);
+            await debugDeploy();
+            const query = new URL((await deployment).url()).searchParams;
+            expect(query.get('debugOptions')).toBe('f,f,f,t,f,f,f');
+            expect(query.get('returnErrors')).toBe('true');
+            await expect(debugOptions).toHaveCount(0);
+            expect([channelWrites, graphAttempts, deployAttempts]).toEqual([1, 2, 1]);
+        }
+    });
+}
 
 for (const surface of ['classic', 'wizard', 'transformer']) for (const leave of [false, true]) for (const expire of [false, true]) {
     test(`${surface} ${leave ? 'save before leaving' : 'save'} ${expire ? 'stops after idle logout during readback' : 'continues after an ordinary readback failure'}`, async ({ page }, testInfo) => {

@@ -18,6 +18,7 @@ import * as oie from './oie.js';
 import { API_BASE } from './deployment.js';
 import { engineFetch, assertEngineResponse, captureEngineSession } from './engine-fetch.js';
 import { parseMessageDocument, parseMessageXml, parseMessageListXml } from './message-xml.js';
+import { isResponseNameField } from './response-variables.js';
 import type {
     AlertModel, AlertStatus, Attachment, Channel, ChannelDependency, ChannelGroup,
     ChannelStatistics, ChannelTag, CodeTemplate, CodeTemplateLibrary, DashboardStatus,
@@ -743,14 +744,10 @@ export const users: UsersApi = {
    Channels                                                       /channels
    ========================================================================== */
 
-const responseName = (name: string, parent: string) =>
-    name === 'responseVariable' && parent === 'sourceConnectorProperties'
-    || name === 'variable' && parent === 'com.mirth.connect.plugins.mapper.MapperStep';
-
 const hasResponseName = (value: Json, test: (key: Json) => boolean, parent = ''): boolean => Array.isArray(value)
     ? value.some(item => hasResponseName(item, test, parent))
     : !!value && typeof value === 'object' && Object.entries(value).some(([key, child]) =>
-        responseName(key, parent) && test(child) || hasResponseName(child, test, key));
+        isResponseNameField(key, parent) && test(child) || hasResponseName(child, test, key));
 
 // Only ambiguous JSON names need an additional XML read. Reject a changed
 // snapshot instead of combining a newer response name with an older channel.
@@ -769,7 +766,7 @@ async function restoreResponseNames(channel: Json): Promise<Json> {
         if (!value || typeof value !== 'object') return;
         for (const [key, child] of Object.entries(value)) {
             const nodes = Array.from(node.children).filter(item => item.tagName === key);
-            if (responseName(key, node.tagName)) {
+            if (isResponseNameField(key, node.tagName)) {
                 if (nodes.length !== 1 || nodes[0].children.length || nodes[0].hasAttribute('reference')) {
                     throw new Error('Engine returned invalid response name XML.');
                 }

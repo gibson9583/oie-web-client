@@ -1,5 +1,5 @@
 import { channelEditState, isNewChannelDraft, loadChannelForEdit } from '../../core/channel-save.js';
-import { persistChannelModel, confirmLibraryOverwrite, channelSessionActive } from '../channel-persistence.js';
+import { persistChannelModel, deployEditorChannel, confirmLibraryOverwrite, channelSessionActive } from '../channel-persistence.js';
 import { withEditorSave } from '../save-lock.js';
 import { loadErrorMessage } from '../load-error.js';
 import { channelDependencyState, persistLibraryAssociations, persistChannelDependencies } from '../../core/channel-dependencies.js';
@@ -838,7 +838,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
         let stage = 'channel';
         setStageFailure(null);
         try {
-            const saved = await persistChannelModel(channel);
+            const saved = await persistChannelModel(channel, deploy);
             if (!isCurrent() || !saved) return false;
             stage = 'code template libraries';
             const librariesSaved = await persistLibraryAssociations(channel, libStateRef, version, confirmLibraryOverwrite);
@@ -854,7 +854,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
             store.setState('editingChannelDirty', false);
             if (deploy) {
                 stage = 'deployment';
-                await api.engine.deploy(channel.id);
+                await deployEditorChannel(channel);
                 if (!isCurrent()) return false;
             }
             return true;
@@ -906,7 +906,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
         setDeploying(true);
         try {
             const ok = await withEditorSave(async () => {
-                await api.engine.deploy(channel.id);
+                await deployEditorChannel(channel);
                 return isCurrent();
             }, 'Deploying channel…');
             if (!isCurrent() || !ok) return;

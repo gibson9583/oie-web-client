@@ -153,11 +153,12 @@ for (const initial of ['new', 'untagged', 'tagged']) {
     server.exportData.channelTags = { channelTag: [alpha, beta] };
     known = [alpha, beta];
     draft.name = 'First edit';
+    const unassignedChoice = { id: 'choice', name: 'Unassigned', channelIds: '' };
     const update = api.channels.update;
     api.channels.update = async (...args) => {
         // The earlier XML response arrives while the channel PUT is pending.
         // The XML reader represents even singleton channel IDs as an array.
-        tagRead.resolve([{ ...alpha, channelIds: { string: ['one'] } }]);
+        tagRead.resolve([{ ...alpha, channelIds: { string: ['one'] } }, unassignedChoice]);
         await refresh;
         return update(...args);
     };
@@ -168,6 +169,14 @@ for (const initial of ['new', 'untagged', 'tagged']) {
     draft.name = 'Another edit';
     await saveChannelModel(draft, sameUser);
     assert.deepEqual(assignedTags(writes.at(-1)), [alpha, beta], 'a follow-up save must retain the remote assignment');
+
+    const choice = (await refresh).find(tag => tag.id === unassignedChoice.id);
+    setTagMembership(draft, choice, true, '4.6.0');
+    lookupFailure = true;
+    assigned = [alpha, beta];
+    const count = writes.length;
+    await assert.rejects(saveChannelModel(draft, sameUser), /Cannot verify which tag is named "Unassigned"/);
+    assert.equal(writes.length, count, 'a catalog choice offered while saving still identifies an existing tag');
 
     expired = 'all'; lookupFailure = true; reads.length = 0;
     await assert.rejects(loadTagChoices(draft, () => true), /previous session/);
@@ -372,6 +381,55 @@ for (const initial of ['new', 'untagged', 'tagged']) {
         await saveChannelModel(draft, sameUser);
         assert.deepEqual(assignedTags(writes.at(-1)).map(t => [t.id, t.name]).sort(),
             [['choice', 'Archive'], ['first', 'Legacy']]);
+    }
+
+    // Settings detached the original tag while the connector was open. The
+    // editor explicitly reselects that ID and adds a genuinely new name.
+    {
+        server = channel({ channelTag: production });
+        known = [production];
+        lookupFailure = false;
+        const draft = await loadChannelForEdit('one');
+        const detached = { ...production, channelIds: '' };
+        known = [detached];
+        server.exportData.channelTags = null;
+        const [choice] = await loadTagChoices(draft, () => true);
+        assert.deepEqual(assignedTags(draft), []);
+        setTagMembership(draft, choice, true, '4.6.0');
+        setTagMembership(draft, tag('local', 'OnCall'), true, '4.6.0');
+
+        // Both server tags are unassigned. Channel View alone cannot show
+        // that a different ID has acquired the selected tag's former name.
+        known = [{ ...detached, name: 'Archive' }, { ...replacement, channelIds: '' }];
+        assigned = [];
+        lookupFailure = true;
+        const count = writes.length;
+        await assert.rejects(saveChannelModel(draft, sameUser), /Cannot verify which tag is named "Production"/);
+        assert.equal(writes.length, count);
+        assert.deepEqual(assignedTags(draft).map(t => t.id), ['first', 'local']);
+
+        lookupFailure = false;
+        await saveChannelModel(draft, sameUser);
+        assert.equal(writes.length, count + 1);
+        assert.deepEqual(assignedTags(writes.at(-1)).map(t => [t.id, t.name]), [['first', 'Archive'], ['local', 'OnCall']]);
+    }
+
+    // A tag selected after opening can also be confirmed by the channel XML
+    // if Settings has since assigned it and the catalog omits it.
+    {
+        server = channel(null);
+        known = [{ ...production, channelIds: '' }];
+        lookupFailure = false;
+        const draft = await loadChannelForEdit('one');
+        const [choice] = await loadTagChoices(draft, () => true);
+        setTagMembership(draft, choice, true, '4.6.0');
+        assigned = [legacy];
+        server.exportData.channelTags = { channelTag: legacy };
+        known = [];
+        reads.length = 0;
+        await saveChannelModel(draft, sameUser);
+        assert.deepEqual(reads, ['all', 'assigned']);
+        assert.deepEqual(assignedTags(writes.at(-1)).map(t => [t.id, t.name]), [['first', 'Legacy']]);
     }
 
     // In the JSON preflight, the removed tag's exact name "-0" becomes 0.

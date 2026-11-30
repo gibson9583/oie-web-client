@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import api from './api.js';
-import { channelEditState, loadChannelForEdit, loadTagChoices, saveChannelModel, setTagMembership, updateChannelWithConflict } from './channel-save.js';
+import { channelEditState, loadChannelForEdit, loadTagChoices, saveChannelModel, setTagMembership, updateChannelWithConflict, verifyChannelForDeployment } from './channel-save.js';
 import { captureEngineSession, discardEngineResponses } from './engine-fetch.js';
 
 const original = () => ({ id: 'one', name: 'Original', revision: 3, pluginField: { keep: 'untouched' },
@@ -495,6 +495,66 @@ console.log('channel-save: accepted channel stage survives unavailable readback,
         api.channels.update = update;
         api.server.channelTags = listTags;
     }
+}
+
+{
+    server = original();
+    const reviewed = await loadChannelForEdit('one');
+    const state = channelEditState(reviewed);
+    const forDeployment = { ...cancel, skipUnchanged: true, forDeployment: true };
+    reviewed.description = 'Reviewed for deployment';
+    // This is a normal OIE singleton collection on the next successful GET.
+    reviewed.properties = { metaDataColumns: { metaDataColumn: [{ name: 'SOURCE' }] } };
+    readbackFailure = 'unavailable';
+    assert.equal(await saveChannelModel(reviewed, forDeployment), true);
+    readbackFailure = null;
+    state.channelStageComplete = state.deployAfterSave = true;
+    const acceptedWrites = writes.length;
+    server.properties.metaDataColumns.metaDataColumn = { name: 'SOURCE' };
+    server.exportData.channelTags = { channelTag: { id: 'other', name: 'Reassigned in Settings' } };
+    await verifyChannelForDeployment(reviewed);
+    assert.equal(await saveChannelModel(reviewed, forDeployment), true);
+    assert.equal(writes.length, acceptedWrites);
+    const persisted = structuredClone(server);
+    for (const change of [() => server.revision++, () => { server.description = 'Replacement under the same UUID'; },
+        () => { server.exportData.metadata.enabled = false; }]) {
+        server = structuredClone(persisted);
+        change();
+        await assert.rejects(saveChannelModel(reviewed, forDeployment), /Reopen the channel/);
+        await assert.rejects(verifyChannelForDeployment(reviewed), /Reopen the channel/);
+        assert.equal(await saveChannelModel(reviewed, { ...cancel, skipUnchanged: true }), true,
+            'plain dependency retry preserves an intervening edit');
+        assert.equal(writes.length, acceptedWrites);
+    }
+    readFails = true;
+    await assert.rejects(verifyChannelForDeployment(reviewed), /offline/);
+    readFails = false;
+    server = null;
+    await assert.rejects(verifyChannelForDeployment(reviewed), /removed/);
+    state.deployAfterSave = false;
+    await verifyChannelForDeployment(reviewed); // An ordinary clean Deploy uses the current engine channel.
+}
+
+for (const missingReceipt of [false, true]) {
+    server = original();
+    const draft = await loadChannelForEdit('one');
+    const mapperType = 'com.mirth.connect.plugins.mapper.MapperStep';
+    draft.sourceConnector = {
+        properties: { sourceConnectorProperties: { responseVariable: '1.0' } },
+        transformer: { elements: { [mapperType]: [{ variable: '1.0' }] } }
+    };
+    readbackFailure = missingReceipt ? 'unavailable' : null;
+    await saveChannelModel(draft, allow);
+    readbackFailure = null;
+    channelEditState(draft).deployAfterSave = true;
+    await verifyChannelForDeployment(draft);
+    server.sourceConnector.properties.sourceConnectorProperties.responseVariable = '1';
+    await assert.rejects(verifyChannelForDeployment(draft), /Reopen the channel/,
+        'the deployment check retains exact response-variable names when a replacement reuses the revision');
+    server.sourceConnector.properties.sourceConnectorProperties.responseVariable = '1.0';
+    server.sourceConnector.transformer.elements[mapperType][0].variable = '1';
+    await assert.rejects(verifyChannelForDeployment(draft), /Reopen the channel/,
+        'the deployment check also retains exact mapper variable names inside a step list');
 }
 
 // Exercise the shared import/editor conflict flow independently of an editor's
