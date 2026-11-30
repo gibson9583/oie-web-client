@@ -77,7 +77,7 @@ for (const fallback of [false, true]) {
         assert.deepEqual(reads, stage === 'all' ? ['all'] : ['all', 'assigned']);
         assert.equal(writes.length, count, 'session expiry must prevent subsequent requests and writes');
     }
-    expired = lookupFailure = false; known = [];
+    expired = lookupFailure = false; known = []; assigned = [];
     channel.exportData.channelTags.channelTag[0].name = 0;
     await assert.rejects(saveChannelModel(channel, options), /Cannot verify channel tag names/);
     assert.equal(writes.length, count, 'an unknown primitive name cannot be reconstructed');

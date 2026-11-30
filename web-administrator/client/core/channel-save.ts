@@ -70,6 +70,13 @@ async function readTagAssignments(channelId: string, required: ChannelTag[], has
         return { known, assigned: known };
     }
     assertSession();
+    // When the catalog omits a selected tag from the preflight, verify its
+    // current assignment against a fresh channel export.
+    if (hasAssignments && required.some(tag => !contains(known, tag))) {
+        const assigned = await api.channels.tags(channelId);
+        assertSession();
+        return { known: [...assigned, ...known.filter(tag => !contains(assigned, tag))], assigned };
+    }
     const assigned = known.filter(tag => api.asList<string>(tag.channelIds, 'string').includes(channelId));
     return { known, assigned };
 }
