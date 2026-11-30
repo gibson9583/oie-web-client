@@ -468,6 +468,31 @@ for (const initial of ['new', 'untagged', 'tagged']) {
         assert.equal(writes.length, count);
     }
 
+    // A passive refresh is still passive if another field is being edited.
+    // Reverting that field before a dependency-only Save & Deploy must retain
+    // the reviewed revision, even when the remote save used the same account.
+    {
+        server = channel(null);
+        known = [];
+        lookupFailure = false;
+        const draft = await loadChannelForEdit('one');
+        draft.description = 'Reviewed';
+        const deploy = { ...sameUser, forDeployment: true };
+        await saveChannelModel(draft, deploy);
+        channelEditState(draft).deployAfterSave = true;
+        const count = writes.length;
+        server.name = 'Newer saved name';
+        server.revision++;
+        known = [production];
+        server.exportData.channelTags = { channelTag: production };
+        draft.description = 'Temporary edit';
+        await loadTagChoices(draft, () => true);
+        draft.description = 'Reviewed';
+        await assert.rejects(saveChannelModel(draft, deploy), /Reopen the channel/);
+        assert.equal(writes.length, count);
+        assert.equal(server.name, 'Newer saved name');
+    }
+
     // With Channel View alone, a typed tag may be accepted under a different
     // server ID. Its exact name may also be coerced by a JSON readback.
     for (const receipt of ['available', 'failed', 'recovered-create']) {

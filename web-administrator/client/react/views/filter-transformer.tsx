@@ -2245,23 +2245,19 @@ function FilterTransformerView({ params, kindName }: any) {
     const ts = (ctx && ctx.taskState()) || { onStep: false, assign: false, remove: false, dirty: false };
     const t = ctx && ctx.handlers;
 
-    // Capture also reaches the task rail portal. Selecting a step or opening a
-    // chooser supersedes Back before the next edit has been committed.
-    function onEditorAction(event: React.MouseEvent) {
-        if (event.type === 'contextmenu' || (event.target instanceof Element && event.target.closest('button, select, tr[data-path]'))) {
+    // Capture includes the task rail portal. A tab can activate on focus and a
+    // native picker can open on pointerdown, before a click or model change.
+    function onEditorAction(event: React.SyntheticEvent) {
+        if (event.type === 'contextmenu' || (event.target instanceof Element &&
+            event.target.closest('button, input, select, textarea, [contenteditable], [draggable="true"], tr[data-path]'))) {
             apiRef.current?.cancelPendingBack();
         }
     }
 
-    // Native select pickers can open on pointerdown or keydown, before a click
-    // or change reaches the editor. Leave the browser's picker behavior intact.
-    function onSelectInteraction(event: React.SyntheticEvent) {
-        if (event.target instanceof HTMLSelectElement) apiRef.current?.cancelPendingBack();
-    }
-
     return (
         <div className="view flex flex-col flex-1 min-h-0"
-            onPointerDownCapture={onSelectInteraction} onKeyDownCapture={onSelectInteraction}
+            onPointerDownCapture={onEditorAction} onKeyDownCapture={onEditorAction}
+            onFocusCapture={onEditorAction} onInputCapture={onEditorAction}
             onClickCapture={onEditorAction} onContextMenuCapture={onEditorAction}>
             <ViewTasks>
                 {/* Mutation tasks ride channelEdit/doSaveChannel: there are no Swing

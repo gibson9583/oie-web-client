@@ -246,6 +246,46 @@ test('selecting another step during Back validation keeps its editor open', asyn
     }
 });
 
+test('switching to Generated Script with the keyboard supersedes Back validation', async ({ page }) => {
+    const editor = await openDelayedTransformer(page, 'var x = 1;');
+    try {
+        const validation = page.waitForRequest(`**/api${validator}`);
+        await editor.back.click();
+        const request = await validation;
+        const sections = page.getByRole('tablist', { name: 'Step editor sections' });
+        await sections.getByRole('tab', { name: 'Step', exact: true }).press('ArrowRight');
+        const generated = sections.getByRole('tab', { name: 'Generated Script', selected: true });
+        await expect(generated).toBeVisible();
+        await editor.finish(request);
+        await expect(generated).toBeVisible();
+
+        await editor.back.click();
+        await expect(page.getByRole('tab', { name: 'Source', selected: true })).toBeVisible();
+    } finally {
+        editor.release();
+    }
+});
+
+test('searching Reference during Back validation keeps the query and suppresses the late error', async ({ page }) => {
+    const editor = await openDelayedTransformer(page, invalidScript);
+    try {
+        const validation = page.waitForRequest(`**/api${validator}`);
+        await editor.back.click();
+        const request = await validation;
+        const filter = page.getByPlaceholder('Filter…');
+        await filter.fill('logger');
+        await editor.finish(request);
+        await expect(editor.error).toHaveCount(0);
+        await expect(filter).toBeFocused();
+        await expect(filter).toHaveValue('logger');
+
+        await editor.back.click();
+        await expect(editor.error).toContainText(syntaxError);
+    } finally {
+        editor.release();
+    }
+});
+
 test('typing in the raw step editor supersedes Back before blur commits the draft', async ({ page }) => {
     await page.route('**/plugins/transformer-steps/web/plugin.js*', route => route.abort('failed'));
     const editor = await openDelayedTransformer(page, 'var x = 1;');

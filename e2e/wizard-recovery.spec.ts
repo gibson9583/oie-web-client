@@ -4,6 +4,61 @@ import { makeChannel } from './connector-fixtures.js';
 import { DEFAULT_FIXTURES } from './fixtures.js';
 import type { Request } from '@playwright/test';
 
+for (const retry of [false, true]) {
+    test(`clean Debug Deploy after a tag refresh ${retry ? 'protects a failed deployment' : 'deploys the current saved channel'}`, async ({ page }) => {
+        let channel = makeChannel('debug-tag-refresh');
+        const tag = { id: 'ops', name: 'Operations', channelIds: { string: channel.id } };
+        const deployments: string[] = [];
+        let writes = 0;
+        await mockEngine(page, {
+            [`GET /channels/${channel.id}`]: () => ({ channel }),
+            'GET /server/channelTags': () => ({ set: channel.exportData?.channelTags ?? '' }),
+            [`PUT /channels/${channel.id}`]: (request: Request) => {
+                writes++;
+                channel = request.postDataJSON().channel;
+                return true;
+            },
+            [`POST /channels/${channel.id}/_deploy`]: () => {
+                deployments.push(channel.preprocessingScript);
+                return retry && deployments.length === 1 ? { __status: 503, body: 'Deploy unavailable' } : '';
+            }
+        });
+        await page.goto(`/channels/${channel.id}/edit`);
+        if (retry) {
+            await page.getByRole('tabpanel').locator('textarea').fill('Reviewed for deployment');
+            await page.getByRole('button', { name: 'Deploy Channel', exact: true }).click();
+            await page.getByRole('dialog').getByRole('button', { name: 'Save and Deploy' }).click();
+            const failure = page.getByRole('dialog', { name: 'Channel Deployment Failed' });
+            await expect(failure).toContainText('Deploy unavailable');
+            await failure.getByRole('button', { name: 'Close', exact: true }).last().click();
+        }
+        await page.getByRole('tab', { name: 'Scripts', exact: true }).click();
+        // A second editor under the same login saves a script and assigns a tag.
+        const newScript = 'return message.toUpperCase();';
+        channel = structuredClone(channel);
+        channel.revision++;
+        channel.preprocessingScript = newScript;
+        channel.exportData = { ...channel.exportData, channelTags: { channelTag: tag },
+            metadata: { ...channel.exportData?.metadata, userId: 1,
+                lastModified: { time: Date.now(), timezone: 'UTC' } } };
+        await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+        await expect(page.getByTitle('Remove tag').locator('..')).toContainText(tag.name);
+        await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toHaveCount(0);
+        await page.getByRole('button', { name: 'Debug Channel', exact: true }).click();
+        const options = page.getByRole('dialog', { name: 'Debug Channel Deploy Options' });
+        await options.getByRole('button', { name: 'Debug Deploy', exact: true }).click();
+        if (retry) {
+            await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText('Reopen the channel');
+            expect(deployments).toEqual(['return message;']);
+        } else {
+            await expect(options).toHaveCount(0);
+            expect(deployments).toEqual([newScript]);
+        }
+        expect(writes).toBe(retry ? 1 : 0);
+        expect(channel.preprocessingScript).toBe(newScript);
+    });
+}
+
 for (const [surface, firstFailure] of [['wizard', 'graph'], ['classic', 'graph'], ['wizard', 'deployment']]) {
     test(`${surface} deploy retry after ${firstFailure} failure protects a newer routing revision`, async ({ page }) => {
         let channel = makeChannel('retry-routing');

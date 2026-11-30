@@ -1110,7 +1110,7 @@ function openAdvancedQueueSettings(dcp: any, markDirty: any, onDone: any) {
    source filter/transformer, destination filter/transformer, destination
    connector, destination response transformer
    (DebuggerUtil.parseDebugOptions). */
-function openDebugDeployModal(channel: any, saveForDeployment: () => Promise<boolean>) {
+function openDebugDeployModal(channel: any, deploy: (debugOptions: string) => Promise<boolean>) {
     const isCurrent = channelSessionActive();
     if (!isCurrent()) return;
     const options = [
@@ -1127,7 +1127,7 @@ function openDebugDeployModal(channel: any, saveForDeployment: () => Promise<boo
         title: 'Debug Channel Deploy Options',
         body: h('div',
             h('div.hint', { class: 'mb-2.5' },
-                'Select the scripts to debug. The channel is saved, then deployed in debug mode with these options.'),
+                'Select the scripts to debug. Unsaved changes will be saved before deployment.'),
             h('div', { class: 'flex flex-col gap-1.5' },
                 options.map((opt: any, i: any) => checkbox(opt.label, false, {
                     onChange: (e: any) => { state[i] = e.target.checked; }
@@ -1140,11 +1140,7 @@ function openDebugDeployModal(channel: any, saveForDeployment: () => Promise<boo
                     if (!isCurrent()) return false;
                     const debugOptions = state.map(on => on ? 't' : 'f').join(',');
                     try {
-                        const deployed = await withEditorSave(async () => {
-                            if (!await saveForDeployment() || !isCurrent()) return false;
-                            await deployEditorChannel(channel, debugOptions);
-                            return true;
-                        }, 'Saving and deploying channel…');
+                        const deployed = await deploy(debugOptions);
                         if (!isCurrent() || !deployed) return false;
                         toast(`Deployed ${channel.name} in debug mode`);
                     } catch (e: any) {
@@ -2736,6 +2732,16 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         }
     }
 
+    function deployWithEdits(saveFirst: boolean, debugOptions?: string) {
+        const isCurrent = channelSessionActive();
+        return withEditorSave(async () => {
+            if (saveFirst && !await saveUnlocked(true)) return false;
+            if (!isCurrent()) return false;
+            await deployEditorChannel(channel, debugOptions);
+            return true;
+        }, saveFirst ? 'Saving and deploying channel…' : 'Deploying channel…');
+    }
+
     async function deploy() {
         const isCurrent = channelSessionActive();
         if (!isCurrent()) return;
@@ -2752,11 +2758,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
             if (!isCurrent() || !confirmed) return;
         }
         try {
-            const deployed = await withEditorSave(async () => {
-                if (saveFirst && (!await saveUnlocked(true) || !isCurrent())) return false;
-                await deployEditorChannel(channel);
-                return true;
-            }, saveFirst ? 'Saving and deploying channel…' : 'Deploying channel…');
+            const deployed = await deployWithEdits(saveFirst);
             if (!isCurrent() || !deployed) return;
             // Switch to the Dashboard to watch deployment (matches Swing).
             toast(`Deploying ${channel.name}`);
@@ -2876,7 +2878,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
 
     /* ---- task surface ---- */
 
-    const debugDeploy = () => openDebugDeployModal(channel, () => saveUnlocked(true));
+    const debugDeploy = () => openDebugDeployModal(channel, options => deployWithEdits(isDirty(), options));
     actionsRef.current = { save, validateConnector, validateChannelScripts, deploy, openDebugDeployModal: debugDeploy, exportChannel };
     apiRef.current = {
         taskState: () => ({

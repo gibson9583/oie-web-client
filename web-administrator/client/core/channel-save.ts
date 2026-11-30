@@ -246,6 +246,10 @@ function sameTagAppearance(a: any, b: any): boolean {
         && ['red', 'green', 'blue', 'alpha'].every(key => a.backgroundColor?.[key] === b.backgroundColor?.[key]);
 }
 
+function sameTagChoices(a: ChannelTag[], b: ChannelTag[]): boolean {
+    return a.length === b.length && a.every(tag => b.some(other => sameTagAppearance(tag, other)));
+}
+
 async function acknowledgeTagIds(state: EditState, persisted: any, ...drafts: any[]) {
     const before = state.tagBaseline ?? [];
     let canonical = assignedTags(persisted);
@@ -309,13 +313,17 @@ export async function loadTagChoices(channel: any, isCurrent: () => boolean): Pr
         // XML choices and JSON exports encode the same memberships differently
         // (singleton collections, @version and channelIds). A lookup alone
         // must leave the clean working model unchanged.
-        if (draft.length !== merged.length || merged.some(tag => !draft.some(item => sameTagAppearance(item, tag)))) {
-            const wasCheckpointed = state.channelStageComplete && !state.editedTags?.length
-                && fingerprint(channel) === state.workingBaseline;
+        if (!sameTagChoices(draft, merged)) {
+            // A Settings refresh can update the tags displayed on an accepted save
+            // while dependencies or deployment await retry. Rebase only those tags.
+            if ((state.channelStageComplete || state.deployAfterSave) && !state.editedTags?.length && state.workingBaseline) {
+                const saved = JSON.parse(state.workingBaseline);
+                if (sameTagChoices(assignedTags(saved), draft)) {
+                    writeChannelTags(saved, merged);
+                    state.workingBaseline = fingerprint(saved);
+                }
+            }
             writeChannelTags(channel, merged);
-            // A catalog refresh can resolve a temporary ID or show a Settings
-            // change while a separate library/dependency write awaits retry.
-            if (wasCheckpointed) state.workingBaseline = fingerprint(channel);
         }
         if (before) state.tagBaseline = latest.map(({ id, name }) => ({ id, name }));
     }
@@ -473,22 +481,42 @@ function channelContent(channel: any): string {
     return fingerprint(normalized);
 }
 
-// Deployment takes only a UUID. Compare the routing model and deployment settings
-// against the accepted save; the global tag catalog can change independently.
+function deploymentSettings(model: WireChannel) {
+    const metadata = model.exportData?.metadata;
+    const pruning = metadata?.pruningSettings;
+    // XStream fills absent primitive fields with false when a settings element
+    // is present. With no pruning element the engine constructs its default
+    // settings on use (archive enabled). Boxed retention days default to null.
+    return {
+        enabled: metadata?.enabled ?? !metadata,
+        pruningSettings: {
+            ...pruning,
+            archiveEnabled: pruning?.archiveEnabled ?? !(metadata && Object.hasOwn(metadata, 'pruningSettings')),
+            pruneErroredMessages: pruning?.pruneErroredMessages ?? false,
+            pruneMetaDataDays: pruning?.pruneMetaDataDays ?? null,
+            pruneContentDays: pruning?.pruneContentDays ?? null
+        }
+    };
+}
+
+// OIE can update the initial state or enabled flag without changing the
+// channel's save timestamp. Verify the submitted configuration before adopting
+// a readback as the receipt. Tag and dependency assignments have their own writers.
+function matchesSubmittedConfiguration(submitted: WireChannel, current: WireChannel): boolean {
+    return fingerprint(deploymentSettings(current)) === fingerprint(deploymentSettings(submitted))
+        && channelContent(current) === channelContent(submitted);
+}
+
 function checkSavedDeployment(state: EditState, current: WireChannel): void {
     const saved = state.baseline && JSON.parse(state.baseline);
-    const deploymentModel = (model: WireChannel) => {
-        const metadata = model.exportData?.metadata;
-        return { ...model, exportData: { enabled: metadata?.enabled ?? true, pruningSettings: metadata?.pruningSettings ?? null } };
-    };
     if (saved && saved.revision === current.revision) {
-        const expected = deploymentModel(saved), actual = deploymentModel(current);
+        const expected = { ...saved, exportData: deploymentSettings(saved) };
+        const actual = { ...current, exportData: deploymentSettings(current) };
         if (fingerprint(actual) === fingerprint(expected)) return;
         // Without readback we have the submitted model. Accept its engine-normalized
         // collection shapes only when the next GET also carries this save's stamp.
         if (state.missingSaveReceipt && modifiedTime(current) === modifiedTime(saved)
-            && fingerprint(actual.exportData) === fingerprint(expected.exportData)
-            && channelContent(current) === channelContent(saved)) return;
+            && matchesSubmittedConfiguration(saved, current)) return;
     }
     throw new Error('The saved channel configuration has changed. Reopen the channel to review the saved version before deploying.');
 }
@@ -530,7 +558,7 @@ export async function saveChannelModel(channel: any, options: {
             assertSession();
             if (current) {
                 const attempt = state.creationAttempts.find(candidate => current.id === channel.id
-                    && modifiedTime(current) === modifiedTime(candidate) && channelContent(current) === channelContent(candidate));
+                    && modifiedTime(current) === modifiedTime(candidate) && matchesSubmittedConfiguration(candidate, current));
                 if (!attempt) throw new Error('A channel with this ID exists, but the interrupted creation could not be verified. Open it from Channels before saving again.');
                 // The lost response belonged to our UUID and submitted model.
                 // Keep any edits made since then, but never POST another create.
@@ -658,15 +686,16 @@ export async function saveChannelModel(channel: any, options: {
         assertSession();
         state.missingSaveReceipt = true;
         if (persisted && persisted.id === channel.id && modifiedTime(persisted) === metadata.lastModified.time
-            && (persisted.revision === channel.revision || persisted.revision === current?.revision)) {
+            && (persisted.revision === channel.revision || persisted.revision === current?.revision)
+            && matchesSubmittedConfiguration(submitted, persisted)) {
             channel.revision = persisted.revision;
             state.baseline = fingerprint(persisted);
             state.missingSaveReceipt = false;
             try { await acknowledgeTagIds(state, persisted, channel, acknowledged); }
             catch { assertSession(); } // Retry an unavailable exact-name lookup on the next save.
-        } else if (!persisted && current && channelContent(current) === channelContent(submitted)) {
+        } else if (current && channelContent(current) === channelContent(submitted)) {
             // An accepted metadata-only update retains the engine revision even
-            // when its receipt cannot be read. The next preflight checks this baseline.
+            // when its readback is unavailable or already contains a later edit.
             channel.revision = current.revision;
             state.baseline = fingerprint({ ...submitted, revision: current.revision });
         }

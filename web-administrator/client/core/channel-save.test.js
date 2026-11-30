@@ -535,6 +535,84 @@ console.log('channel-save: accepted channel stage survives unavailable readback,
     await verifyChannelForDeployment(reviewed); // An ordinary clean Deploy uses the current engine channel.
 }
 
+// Both management endpoints preserve the lastModified stamp. The initial-state
+// endpoint bumps the revision; enabling/disabling changes metadata only.
+for (const change of ['initial state', 'enabled']) {
+    server = original();
+    server.properties = { initialState: 'STOPPED' };
+    const draft = await loadChannelForEdit('one');
+    draft.exportData.metadata.pruningSettings = { pruneMetaDataDays: 30 };
+    const forDeployment = { ...allow, skipUnchanged: true, forDeployment: true };
+    const update = api.channels.update;
+    const before = writes.length;
+    try {
+        retainRevision = true; // OIE retains the revision on a pruning-only save.
+        api.channels.update = async (...args) => {
+            const accepted = await update(...args);
+            if (change === 'initial state') {
+                server.properties.initialState = 'STARTED';
+                server.revision++;
+            } else {
+                server.exportData.metadata.enabled = false;
+            }
+            return accepted;
+        };
+        assert.equal(await saveChannelModel(draft, forDeployment), true);
+        const state = channelEditState(draft);
+        state.channelStageComplete = state.deployAfterSave = true;
+        await assert.rejects(verifyChannelForDeployment(draft), /Reopen the channel/, change);
+        await assert.rejects(saveChannelModel(draft, forDeployment), /Reopen the channel/, change);
+        assert.equal(await saveChannelModel(draft, { ...allow, skipUnchanged: true }), true);
+        assert.equal(writes.length, before + 1, 'dependency-only retry leaves the accepted channel alone');
+    } finally {
+        api.channels.update = update;
+        retainRevision = false;
+    }
+}
+
+for (const lostCreate of [false, true]) {
+    for (const change of ['wire defaults', 'enabled', 'pruning']) {
+        server = null;
+        const draft = { id: 'receipt-create', name: 'Receipt create', revision: 0, exportData: {
+            metadata: { enabled: true, pruningSettings: { archiveEnabled: true } }
+        } };
+        const state = channelEditState(draft, true);
+        const create = api.channels.create;
+        const forDeployment = { ...allow, skipUnchanged: true, forDeployment: true };
+        const before = writes.length;
+        try {
+            api.channels.create = async (...args) => {
+                const accepted = await create(...args);
+                // XStream writes back the missing Java primitive on a new channel.
+                server.exportData.metadata.pruningSettings.pruneErroredMessages = false;
+                if (change === 'enabled') server.exportData.metadata.enabled = false;
+                if (change === 'pruning') server.exportData.metadata.pruningSettings.pruneContentDays = 14;
+                if (lostCreate) throw new Error('lost response');
+                return accepted;
+            };
+            if (lostCreate) {
+                await assert.rejects(saveChannelModel(draft, forDeployment), /lost response/);
+                if (change !== 'wire defaults') {
+                    await assert.rejects(saveChannelModel(draft, forDeployment), /could not be verified/);
+                    continue;
+                }
+            }
+            assert.equal(await saveChannelModel(draft, forDeployment), true);
+            state.channelStageComplete = state.deployAfterSave = true;
+            if (change === 'wire defaults') {
+                await verifyChannelForDeployment(draft);
+                assert.equal(await saveChannelModel(draft, forDeployment), true);
+            } else {
+                await assert.rejects(verifyChannelForDeployment(draft), /Reopen the channel/);
+                await assert.rejects(saveChannelModel(draft, forDeployment), /Reopen the channel/);
+            }
+        } finally {
+            api.channels.create = create;
+            assert.equal(writes.length, before + 1, 'receipt verification must not repeat the create or update');
+        }
+    }
+}
+
 for (const missingReceipt of [false, true]) {
     server = original();
     const draft = await loadChannelForEdit('one');
