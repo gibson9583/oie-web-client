@@ -3,6 +3,7 @@ import { loadErrorMessage } from '../load-error.js';
 import { channelDependencyState } from '../../core/channel-dependencies.js';
 import { persistChannelEdits, channelSessionActive } from '../channel-persistence.js';
 import { withEditorSave } from '../save-lock.js';
+import { channelEditorOrigin } from '../channel-editor-return.js';
 import { parseFilterTransformerImport, normalizeImportTypes, alignDestinationTypes, updateImportedAttachmentHandler, normalizeImportedElementTypes } from './editor-import.js';
 /*
  * Filter / Transformer / Response Transformer editor — parity with the Swing
@@ -1441,10 +1442,13 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
         });
     }
 
-    guardImplRef.current = async ({ path }: any) => {
+    guardImplRef.current = async ({ path, params: next }: any) => {
         const isCurrent = channelSessionActive();
         if (!isCurrent()) return false;
-        if (path.startsWith(`/channels/${params.channelId}/`)) return; // same editing flow
+        if (path.startsWith(`/channels/${params.channelId}/`)) {
+            if (path !== `/channels/${params.channelId}/edit` && next.metaDataId == null) channelEditorOrigin.delete(channel);
+            return;
+        }
         if (channelDirty()) {
             const choice = await promptSaveChanges();
             if (!isCurrent() || choice === 'cancel') return false;
@@ -1851,8 +1855,14 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
         // Validate task and stays put on a blocking error — BaseEditorPane.accept()
         // aborts navigation when validateAll() reports errors. A non-blocking
         // 'unavailable' (engine validate endpoint down) must not trap the user.
-        if (await runValidation(false) === 'fail') return;
+        const navigation = router.navigationToken();
+        if (await runValidation(false) === 'fail' || router.navigationToken() !== navigation) return;
         persist();    // navigating back is not an edit — don't mark dirty
+        // A direct connector link has no originating channel editor.
+        if (!channelEditorOrigin.has(channel)) {
+            channelEditorOrigin.set(channel, String(params.metaDataId) === '0'
+                ? { tab: 'Source' } : { tab: 'Destinations', destinationId: connector.metaDataId });
+        }
         router.navigate(`/channels/${channel.id}/edit`);
     }
 
