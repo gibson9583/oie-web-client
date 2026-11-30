@@ -5,7 +5,7 @@
  * new XStream quirk surfaces, add a fixture here and fix it in xstream.js once.
  */
 
-import { toDisplayString, mappingEntries, messageIdString, sourceMessageReferences } from './xstream.js';
+import { toDisplayString, mappingEntries, mapObjects, messageIdString, sourceMessageReferences } from './xstream.js';
 
 let pass = 0, fail = 0;
 function eq(label, got, want) {
@@ -144,6 +144,22 @@ for (const id of [1, Number.MAX_SAFE_INTEGER, '9007199254740992', '9223372036854
 for (const id of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, Infinity, NaN, null, true, {}, '', '01', '+1', ' 1', '1 ', '1e2', '1.0', '9223372036854775808']) {
     eq('invalid or unsafe message ID', messageIdString(id), null);
 }
+
+/* ---- mapObjects: Map<String, Object> (GET /connectors/jms/templates) ---- */
+const JMS = 'com.mirth.connect.connectors.jms.JmsConnectorProperties';
+const tpl = (cls) => ({ '@version': '4.7.0', connectionFactoryClass: cls, connectionProperties: { '@class': 'linked-hash-map' } });
+const names = (raw) => JSON.stringify(Object.keys(mapObjects(raw)));
+eq('templates multi (unwrapped)', names({ entry: [{ string: 'RabbitMQ', [JMS]: tpl('a') }, { string: 'ibm', [JMS]: tpl('b') }] }), '["RabbitMQ","ibm"]');
+eq('templates multi (root key kept)', names({ 'linked-hash-map': { entry: [{ string: 'A', [JMS]: tpl('a') }, { string: 'B', [JMS]: tpl('b') }] } }), '["A","B"]');
+eq('templates singleton entry', names({ entry: { string: 'only', [JMS]: tpl('x') } }), '["only"]');
+eq('template value decoded', mapObjects({ entry: { string: 'only', [JMS]: tpl('x') } }).only.connectionFactoryClass, 'x');
+eq('template named "entry"', names({ entry: { string: 'entry', [JMS]: tpl('x') } }), '["entry"]');
+eq('numeric template name', names({ entry: { string: 123, [JMS]: tpl('x') } }), '["123"]');
+for (const empty of ['', null, undefined, {}, { 'linked-hash-map': '' }, { '@class': 'linked-hash-map' }, { entry: '' }]) {
+    eq(`empty map ${JSON.stringify(empty)}`, names(empty), '[]');
+}
+eq('entry without object value skipped', names({ entry: { string: 'x' } }), '[]');
+eq('null-prototype result', Object.getPrototypeOf(mapObjects({ entry: { string: 'toString', [JMS]: tpl('x') } })), null);
 
 console.log(`\nxstream.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

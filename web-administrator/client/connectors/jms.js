@@ -10,6 +10,7 @@
 import { React } from './react-platform.js';
 import { h, clear, select, icon, checkbox, toast, confirmDialog, promptDialog } from '@oie/web-ui';
 import * as api from '../core/api.js';
+import { mapObjects } from '../core/xstream.js';
 import { ConnectorForm, asBool, YES_NO, writeMapEntries, apiErrorMessage, defaultSourceProperties, defaultDestinationProperties, requireFields } from './react-forms.js';
 /* JmsConnectorProperties constructor defaults (shared by listener/sender). */
 function jmsConnectorDefaults() {
@@ -62,15 +63,15 @@ let templatesPromise = null;
 function loadServerTemplates() {
     if (!templatesPromise) {
         templatesPromise = api.get('/connectors/jms/templates')
-            .then((list) => (list && typeof list === 'object' && !Array.isArray(list) ? list : {}))
-            .catch(() => ({})); // servlet absent / unreachable -> predefined only
+            .then((list) => mapObjects(list))
+            .catch(() => mapObjects(null)); // servlet absent / unreachable -> predefined only
     }
     return templatesPromise;
 }
 /* "Connection Templates" control: a template dropdown + Load / Save / Delete. */
 function connectionTemplatesField() {
     let selected = ''; // persists across form repaints (field built once)
-    let serverTemplates = {};
+    let serverTemplates = mapObjects(null);
     return {
         label: 'Connection Template', type: 'custom', span: true,
         render: (p, ctx) => {
