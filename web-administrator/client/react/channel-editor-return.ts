@@ -1,9 +1,2 @@
-/** View state travels only with the in-memory draft, never in the engine payload. */
-interface ChannelEditorScreen {
-    tab: string;
-    destinationId?: number | string;
-    scriptKey?: string;
-}
-
-// Keep the origin across connector route changes until the classic editor remounts.
-export const channelEditorScreens = new WeakMap<object, ChannelEditorScreen>();
+// Navigation state belongs to this open draft and never enters the channel payload.
+export const channelEditorOrigin = new WeakMap<object, { tab: string; destinationId?: number | string }>();

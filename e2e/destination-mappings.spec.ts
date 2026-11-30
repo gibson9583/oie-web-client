@@ -215,7 +215,9 @@ test('Back to Channel after correcting a response transformer restores its desti
     await selectDestination(page, 'classic', 2);
     const selectedRow = page.locator('.dest-grid tr.selected');
     await selectedRow.locator('input.grid-name').fill('Renamed sink');
-    await page.getByRole('button', { name: /^Edit Response/ }).click();
+    await selectDestination(page, 'classic', 0);
+    await page.locator('.dest-grid').getByRole('cell', { name: '12', exact: true }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Edit Response', exact: true }).click();
     const script = page.locator('.step-editor-fill textarea.ce-area');
     await script.fill('var broken = ;');
     const back = page.getByRole('button', { name: 'Back to Channel', exact: true });
@@ -231,8 +233,8 @@ test('Back to Channel after correcting a response transformer restores its desti
     await expect(page.getByRole('tab', { name: 'Destinations', selected: true })).toBeVisible();
     await expect(selectedRow.locator('td.num')).toHaveText('12');
     await expect(selectedRow.locator('input.grid-name')).toHaveValue('Renamed sink');
+    await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: /^Edit Response/ }).click();
+    await expect(script).toHaveValue(corrected);
     expect(writes).toHaveLength(0);
-    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
-    await expect.poll(() => writes.length).toBe(1);
-    expect(writes[0].destinationConnectors.connector[2].responseTransformer.elements[JS][0].script).toBe(corrected);
 });

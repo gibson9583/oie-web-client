@@ -18,7 +18,6 @@ import * as oie from './oie.js';
 import { API_BASE } from './deployment.js';
 import { engineFetch, assertEngineResponse, captureEngineSession } from './engine-fetch.js';
 import { parseMessageDocument, parseMessageXml, parseMessageListXml } from './message-xml.js';
-import { isResponseNameField } from './response-variables.js';
 import type {
     AlertModel, AlertStatus, Attachment, Channel, ChannelDependency, ChannelGroup,
     ChannelStatistics, ChannelTag, CodeTemplate, CodeTemplateLibrary, DashboardStatus,
@@ -62,8 +61,7 @@ let sessionExpiredFired = false;
 
 // Deep clone JSON-serializable data (channels are plain engine JSON), so write
 // transforms don't mutate the object the editor still holds.
-const cloneJson = <T>(o: T, transform?: (key: string, value: Json) => Json): T =>
-    JSON.parse(JSON.stringify(o, transform));
+const cloneJson = <T>(o: T): T => JSON.parse(JSON.stringify(o));
 
 // Staxon reads @-prefixed keys as XML attributes, which must precede child
 // elements/text. The engine's reorder fallback skips arrays, so normalize at
@@ -745,10 +743,14 @@ export const users: UsersApi = {
    Channels                                                       /channels
    ========================================================================== */
 
+const responseName = (name: string, parent: string) =>
+    name === 'responseVariable' && parent === 'sourceConnectorProperties'
+    || name === 'variable' && parent === 'com.mirth.connect.plugins.mapper.MapperStep';
+
 const hasResponseName = (value: Json, test: (key: Json) => boolean, parent = ''): boolean => Array.isArray(value)
     ? value.some(item => hasResponseName(item, test, parent))
     : !!value && typeof value === 'object' && Object.entries(value).some(([key, child]) =>
-        isResponseNameField(key, parent) && test(child) || hasResponseName(child, test, key));
+        responseName(key, parent) && test(child) || hasResponseName(child, test, key));
 
 // Only ambiguous JSON names need an additional XML read. Reject a changed
 // snapshot instead of combining a newer response name with an older channel.
@@ -767,7 +769,7 @@ async function restoreResponseNames(channel: Json): Promise<Json> {
         if (!value || typeof value !== 'object') return;
         for (const [key, child] of Object.entries(value)) {
             const nodes = Array.from(node.children).filter(item => item.tagName === key);
-            if (isResponseNameField(key, node.tagName)) {
+            if (responseName(key, node.tagName)) {
                 if (nodes.length !== 1 || nodes[0].children.length || nodes[0].hasAttribute('reference')) {
                     throw new Error('Engine returned invalid response name XML.');
                 }
@@ -792,10 +794,7 @@ async function readChannels(path: string, params?: QueryParams, list = false): P
 }
 
 function channelWire(channel: Json): { body: Json; options: WriteOptions } {
-    // StAXon returns the typed string "null" with JSON null as its text.
-    // Writing that null back as-is would create an empty XML element.
-    const body = oie.encodeChannelTemplates(cloneJson(channel, (_key, value) =>
-        value?.['@class'] === 'string' && value.$ === null ? { ...value, $: 'null' } : value));
+    const body = oie.encodeChannelTemplates(cloneJson(channel));
     if (hasResponseName(body, value => typeof value === 'string' && /[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/u.test(value))) {
         throw new Error('This response name contains a character the engine cannot reload. Choose a different response name.');
     }

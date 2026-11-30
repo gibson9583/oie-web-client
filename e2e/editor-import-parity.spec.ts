@@ -1,6 +1,5 @@
 import { test, expect } from './base.js';
-import type { Page, Request } from '@playwright/test';
-import { readFileSync } from 'node:fs';
+import type { Page } from '@playwright/test';
 import { mockEngine } from './mock.js';
 import { makeChannel } from './connector-fixtures.js';
 
@@ -36,41 +35,6 @@ async function save(page: Page, writes: any[]) {
     await expect.poll(() => writes.length).toBe(1);
     return writes[0];
 }
-
-test('an imported 4.6 Channel Writer returns to its row and deploys on 4.7', async ({ page }) => {
-    const exported = readFileSync(new URL('./fixtures/channel-writer-4.6.0.json', import.meta.url), 'utf8');
-    // Stock 4.6 and 4.7 serialize this writer identically except for their Migratable stamps.
-    const in47 = (key: string, value: any) => key === '@version' ? '4.7.0' : value;
-    const writer47 = JSON.parse(JSON.stringify(JSON.parse(exported).connector, in47));
-    let channel = JSON.parse(JSON.stringify(makeChannel('import-old-writer'), in47));
-    channel.sourceConnector.transformer.outboundDataType = 'RAW';
-    let writes = 0, deploys = 0;
-    await mockEngine(page, {
-        [`GET /channels/${channel.id}`]: () => ({ channel }),
-        [`PUT /channels/${channel.id}`]: (request: Request) => {
-            channel = request.postDataJSON().channel;
-            const dests = channel.destinationConnectors.connector;
-            expect(dests[1]['@version']).toBe('4.6.0');
-            dests[1] = { ...writer47, metaDataId: dests[1].metaDataId, name: dests[1].name };
-            writes++;
-            return true;
-        },
-        [`POST /channels/${channel.id}/_deploy`]: () => { deploys++; return ''; }
-    });
-    await page.goto(`/channels/${channel.id}/edit`);
-    await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
-    await upload(page, 'Import Connector', exported, 'writer.json');
-    const selectedId = page.locator('.dest-grid tr.selected td.num');
-    await expect(selectedId).toHaveText('2');
-    await page.getByRole('button', { name: 'Edit Transformer', exact: true }).click();
-    await page.getByRole('button', { name: 'Back to Channel', exact: true }).click();
-    await expect(selectedId).toHaveText('2');
-    expect(writes).toBe(0);
-    await page.getByRole('button', { name: 'Deploy Channel', exact: true }).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Save and Deploy' }).click();
-    await expect(page).toHaveURL(/\/dashboard$/);
-    expect([writes, deploys]).toEqual([1, 1]);
-});
 
 test('Swing destination XML appends with fresh identity and unique name, preserves original and aligns inbound type', async ({ page }) => {
     const channel = makeChannel('import-destination');

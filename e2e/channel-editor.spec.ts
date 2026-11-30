@@ -493,6 +493,20 @@ test.describe('Channel editor', () => {
         await page.getByRole('button', { name: 'Back to Channel', exact: true }).click();
         await expect(page).toHaveURL(new RegExp(`/channels/${CHANNEL_ID}/edit$`));
         await expect(page.getByRole('tab', { name: 'Source', selected: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toHaveCount(0);
+    });
+
+    test('Back to Channel remembers the tab that reopened a filter from history', async ({ page }) => {
+        await page.goto(`/channels/${CHANNEL_ID}/edit`);
+        await page.getByRole('tab', { name: 'Source', exact: true }).click();
+        await page.getByRole('button', { name: /^Edit Filter/ }).click();
+        const back = page.getByRole('button', { name: 'Back to Channel', exact: true });
+        await expect(back).toBeVisible();
+        await page.goBack();
+        await page.getByRole('tab', { name: 'Scripts', exact: true }).click();
+        await page.goForward();
+        await back.click();
+        await expect(page.getByRole('tab', { name: 'Scripts', selected: true })).toBeVisible();
     });
 
     // The Tags field commits on the native change event only (Enter / blur /
