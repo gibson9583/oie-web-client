@@ -1,0 +1,99 @@
+{
+  "connector": {
+    "@version": "4.6.0",
+    "metaDataId": 1,
+    "name": "Destination 1",
+    "properties": {
+      "@class": "com.mirth.connect.connectors.vm.VmDispatcherProperties",
+      "@version": "4.6.0",
+      "pluginProperties": null,
+      "destinationConnectorProperties": {
+        "@version": "4.6.0",
+        "queueEnabled": false,
+        "sendFirst": false,
+        "retryIntervalMillis": 10000,
+        "regenerateTemplate": false,
+        "retryCount": 0,
+        "rotate": false,
+        "includeFilterTransformer": false,
+        "threadCount": 1,
+        "threadAssignmentVariable": null,
+        "validateResponse": false,
+        "resourceIds": {
+          "@class": "linked-hash-map",
+          "entry": {
+            "string": [
+              "Default Resource",
+              "[Default Resource]"
+            ]
+          }
+        },
+        "queueBufferSize": 0,
+        "reattachAttachments": true
+      },
+      "channelId": "none",
+      "channelTemplate": "${message.encodedData}",
+      "mapVariables": null
+    },
+    "transformer": {
+      "@version": "4.6.0",
+      "elements": null,
+      "inboundDataType": "RAW",
+      "outboundDataType": "RAW",
+      "inboundProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties",
+        "@version": "4.6.0",
+        "batchProperties": {
+          "@class": "com.mirth.connect.plugins.datatypes.raw.RawBatchProperties",
+          "@version": "4.6.0",
+          "splitType": "JavaScript",
+          "batchScript": null
+        }
+      },
+      "outboundProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties",
+        "@version": "4.6.0",
+        "batchProperties": {
+          "@class": "com.mirth.connect.plugins.datatypes.raw.RawBatchProperties",
+          "@version": "4.6.0",
+          "splitType": "JavaScript",
+          "batchScript": null
+        }
+      }
+    },
+    "responseTransformer": {
+      "@version": "4.6.0",
+      "elements": null,
+      "inboundDataType": "RAW",
+      "outboundDataType": "RAW",
+      "inboundProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties",
+        "@version": "4.6.0",
+        "batchProperties": {
+          "@class": "com.mirth.connect.plugins.datatypes.raw.RawBatchProperties",
+          "@version": "4.6.0",
+          "splitType": "JavaScript",
+          "batchScript": null
+        }
+      },
+      "outboundProperties": {
+        "@class": "com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties",
+        "@version": "4.6.0",
+        "batchProperties": {
+          "@class": "com.mirth.connect.plugins.datatypes.raw.RawBatchProperties",
+          "@version": "4.6.0",
+          "splitType": "JavaScript",
+          "batchScript": null
+        }
+      }
+    },
+    "filter": {
+      "@version": "4.6.0",
+      "elements": null
+    },
+    "transportName": "Channel Writer",
+    "mode": "DESTINATION",
+    "enabled": true,
+    "waitForPrevious": true
+  }
+}

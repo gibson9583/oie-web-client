@@ -146,6 +146,31 @@ const responseChannel = key => ({
     '@version': '4.6.0', id: 'response-channel',
     sourceConnector: { properties: { '@class': 'example.Source', sourceConnectorProperties: { responseVariable: key } } },
 });
+// A stock Mapper's typed string with text "null" reads back as $: null;
+// an empty string reads back with no $ property.
+const pairType = 'org.apache.commons.lang3.tuple.ImmutablePair';
+const typed = (value) => ({ '@class': 'string', $: value });
+const replacementValues = [typed(null), typed(''), { '@class': 'string' }, typed(false), typed(0)];
+for (const key of ['plain-key', 'cr\rkey']) {
+    const channel = responseChannel(key);
+    channel.sourceConnector.transformer = { elements: {
+        'com.mirth.connect.plugins.mapper.MapperStep': { replacements: {
+            [pairType]: replacementValues.map(right => ({ left: typed('/x/'), right })),
+        } },
+    } };
+    const original = JSON.stringify(channel);
+    await api.channels.update('response-channel', channel, false);
+    if (key === 'plain-key') {
+        const steps = JSON.parse(lastInit.body).channel.sourceConnector.transformer.elements;
+        const pairs = steps['com.mirth.connect.plugins.mapper.MapperStep'].replacements[pairType];
+        const expected = [typed('null'), ...replacementValues.slice(1)];
+        ok(JSON.stringify(pairs.map(pair => pair.right)) === JSON.stringify(expected), 'JSON preserves literal null, empty and numeric/boolean typed strings');
+    } else {
+        const xmlValues = Array.from(lastInit.body.matchAll(/<right class="string">(.*?)<\/right>/g), match => match[1]);
+        ok(JSON.stringify(xmlValues) === JSON.stringify(['null', '', '', 'false', '0']), 'XML preserves literal null, empty and numeric/boolean typed strings');
+    }
+    ok(JSON.stringify(channel) === original, 'serializing typed strings leaves the model untouched');
+}
 for (const key of ['1.0', 'null', '', '-0', '1e3', '9007199254740993', 'line\nbreak']) {
     await api.channels.update('response-channel', responseChannel(key), false);
     ok(new Headers(lastInit.headers).get('Content-Type') === 'application/json', `${JSON.stringify(key)} retains the ordinary JSON write`);

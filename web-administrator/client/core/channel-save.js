@@ -405,15 +405,105 @@ const connectorListFields = new Map([
     ['com.mirth.connect.connectors.smtp.SmtpDispatcherProperties', ['attachments']],
     ['com.mirth.connect.connectors.ws.WebServiceDispatcherProperties', ['attachmentNames', 'attachmentContents', 'attachmentTypes']]
 ]);
-function channelContent(channel) {
+const stockConnectorClasses = new Set([
+    'dimse.DICOMDispatcherProperties', 'dimse.DICOMReceiverProperties', 'doc.DocumentDispatcherProperties',
+    'file.FileDispatcherProperties', 'file.FileReceiverProperties', 'http.HttpDispatcherProperties', 'http.HttpReceiverProperties',
+    'jdbc.DatabaseDispatcherProperties', 'jdbc.DatabaseReceiverProperties', 'jms.JmsDispatcherProperties', 'jms.JmsReceiverProperties',
+    'js.JavaScriptDispatcherProperties', 'js.JavaScriptReceiverProperties', 'smtp.SmtpDispatcherProperties',
+    'tcp.TcpDispatcherProperties', 'tcp.TcpReceiverProperties', 'vm.VmDispatcherProperties', 'vm.VmReceiverProperties',
+    'ws.WebServiceDispatcherProperties', 'ws.WebServiceReceiverProperties'
+].map(name => 'com.mirth.connect.connectors.' + name));
+const oauthProperties = 'com.mirth.connect.plugins.httpauth.oauth2.OAuth2HttpAuthProperties';
+const stockHttpAuthProperties = new Set([
+    'NoneHttpAuthProperties', 'basic.BasicHttpAuthProperties', 'digest.DigestHttpAuthProperties',
+    'custom.CustomHttpAuthProperties', 'javascript.JavaScriptHttpAuthProperties', 'oauth2.OAuth2HttpAuthProperties'
+].map(name => 'com.mirth.connect.plugins.httpauth.' + name));
+// MigratableConverter writes the engine release on every Migratable it serializes.
+// Follow the declared channel model so versioned data inside a plugin, map, or
+// template still participates in the comparison. Never change the save payload.
+function restampChannelModels(channel, receipt) {
+    const release = receipt?.['@version'];
+    if (!release)
+        return;
+    const stamp = (model, saved) => {
+        if (model && typeof model === 'object' && saved?.['@version'] === release)
+            model['@version'] = release;
+    };
+    function stampItems(collection, saved, kind) {
+        for (const [type, items] of Object.entries(collection ?? {})) {
+            if (type.startsWith('@'))
+                continue;
+            // PluginPropertiesConverter relays an unavailable plugin's original
+            // XML verbatim. Its version attribute can be application data.
+            if (kind === 'plugins' && !stockHttpAuthProperties.has(type))
+                continue;
+            const readback = api.asList(saved?.[type]);
+            api.asList(items).forEach((item, index) => {
+                stamp(item, readback[index]);
+                if (kind === 'elements' && (type === 'com.mirth.connect.model.IteratorStep' || type === 'com.mirth.connect.model.IteratorRule')) {
+                    stampItems(item?.properties?.children, readback[index]?.properties?.children, 'elements');
+                }
+                else if (kind === 'plugins' && type === oauthProperties) {
+                    stampItems(item?.connectorPluginProperties, readback[index]?.connectorPluginProperties, 'plugins');
+                }
+            });
+        }
+    }
+    stamp(channel, receipt);
+    stamp(channel.properties, receipt.properties);
+    stamp(channel.properties?.attachmentProperties, receipt.properties?.attachmentProperties);
+    const connectors = [channel.sourceConnector, ...destinationsOf(channel)];
+    const savedConnectors = [receipt.sourceConnector, ...destinationsOf(receipt)];
+    connectors.forEach((connector, index) => {
+        const saved = savedConnectors[index];
+        if (!connector || !saved)
+            return;
+        stamp(connector, saved);
+        const properties = connector.properties;
+        stamp(properties, saved.properties);
+        stampItems(properties?.pluginProperties, saved.properties?.pluginProperties, 'plugins');
+        if (stockConnectorClasses.has(properties?.['@class'])) {
+            for (const field of ['sourceConnectorProperties', 'destinationConnectorProperties', 'pollConnectorProperties', 'listenerConnectorProperties']) {
+                stamp(properties[field], saved.properties?.[field]);
+            }
+            stampItems(properties.destinationConnectorProperties?.pluginProperties, saved.properties?.destinationConnectorProperties?.pluginProperties, 'plugins');
+            if (properties['@class'] === 'com.mirth.connect.connectors.tcp.TcpReceiverProperties') {
+                stampItems(properties.responseConnectorPluginProperties, saved.properties?.responseConnectorPluginProperties, 'plugins');
+            }
+        }
+        for (const key of ['filter', 'transformer', 'responseTransformer']) {
+            const editor = connector[key], savedEditor = saved[key];
+            stamp(editor, savedEditor);
+            stampItems(editor?.elements, savedEditor?.elements, 'elements');
+            if (key === 'filter')
+                continue;
+            for (const side of ['inboundProperties', 'outboundProperties']) {
+                const dataType = editor?.[side], savedType = savedEditor?.[side];
+                stamp(dataType, savedType);
+                for (const group of ['serializationProperties', 'deserializationProperties', 'batchProperties', 'responseGenerationProperties', 'responseValidationProperties']) {
+                    stamp(dataType?.[group], savedType?.[group]);
+                }
+            }
+        }
+    });
+}
+function channelContent(channel, receipt) {
     // Compare templates in their wire form too: decoded template text must
     // not acquire the scalar coercion applied to ordinary XML element text.
     const content = encodeChannelTemplates(clone(channel));
+    if (receipt)
+        restampChannelModels(content, receipt);
     delete content.exportData;
     delete content.revision;
     delete content.lastModified;
     for (const connector of [content.sourceConnector, ...destinationsOf(content)]) {
         const properties = connector?.properties;
+        // OIE 4.7 added this primitive boolean; an imported 4.6 HTTP Sender
+        // with no override materializes as false when the engine reads it.
+        if (properties?.['@class'] === 'com.mirth.connect.connectors.http.HttpDispatcherProperties' &&
+            (properties.overrideLocalBinding === false || properties.overrideLocalBinding === 'false')) {
+            delete properties.overrideLocalBinding;
+        }
         for (const field of connectorListFields.get(properties?.['@class']) ?? []) {
             const list = properties[field];
             if (list?.['@class'] === 'java.util.ArrayList' || list?.['@class'] === 'list')
@@ -446,7 +536,13 @@ function channelContent(channel) {
                 ? wireElements(value[0], parent) : value.map(child => wireElements(child, parent));
         if (value && typeof value === 'object') {
             const entries = Object.entries(value)
-                .filter(([key, node]) => key.startsWith('@') || !Array.isArray(node) || node.length > 0)
+                .filter(([key, node]) => {
+                // StAXon's $ member represents XML character data. Empty text
+                // emits no characters; a JSON null read back here can mean "null".
+                if (key === '$' && node === '')
+                    return false;
+                return key.startsWith('@') || !Array.isArray(node) || node.length > 0;
+            })
                 .map(([key, node]) => {
                 if (key.startsWith('@'))
                     return [key, node];
@@ -495,7 +591,37 @@ function deploymentSettings(model) {
 // a readback as the receipt. Tag and dependency assignments have their own writers.
 function matchesSubmittedConfiguration(submitted, current) {
     return fingerprint(deploymentSettings(current)) === fingerprint(deploymentSettings(submitted))
-        && channelContent(current) === channelContent(submitted);
+        && channelContent(current) === channelContent(submitted, current);
+}
+// OIE preserves the destination ID counter across overwrites and removals.
+function keepNextMetaDataId(channel, nextMetaDataId) {
+    if (nextMetaDataId != null && Number(nextMetaDataId) > Number(channel.nextMetaDataId ?? 0)) {
+        channel.nextMetaDataId = Number(nextMetaDataId);
+    }
+}
+// An allocation between the last GET and PUT advances the stored revision
+// before OIE applies our write and advances it again. Only those two fields
+// may differ from this writer's stamped, reviewed configuration.
+function matchesRacingAllocation(submitted, current) {
+    return submitted.id === current.id && modifiedTime(current) === modifiedTime(submitted)
+        && savedByUser(current, submitted.exportData?.metadata?.userId)
+        && Number(current.revision) > Number(submitted.revision)
+        && Number(current.nextMetaDataId) > Number(submitted.nextMetaDataId)
+        && matchesSubmittedConfiguration({ ...submitted, nextMetaDataId: current.nextMetaDataId }, current);
+}
+function recoverAllocatedCounter(state, channel, current) {
+    if (!state.missingSaveReceipt || !state.baseline || !state.workingBaseline)
+        return;
+    if (!matchesRacingAllocation(JSON.parse(state.baseline), current))
+        return;
+    const acknowledged = JSON.parse(state.workingBaseline);
+    keepNextMetaDataId(acknowledged, current.nextMetaDataId);
+    keepNextMetaDataId(channel, current.nextMetaDataId);
+    acknowledged.revision = current.revision;
+    channel.revision = current.revision;
+    state.workingBaseline = fingerprint(acknowledged);
+    state.baseline = fingerprint(current);
+    state.missingSaveReceipt = false;
 }
 function checkSavedDeployment(state, current) {
     const saved = state.baseline && JSON.parse(state.baseline);
@@ -516,6 +642,7 @@ export async function verifyChannelForDeployment(channel) {
     const state = channelEditState(channel);
     if (state.deployAfterSave) {
         const current = await readCurrentChannel(channel.id, captureEngineSession());
+        recoverAllocatedCounter(state, channel, current);
         checkSavedDeployment(state, current);
     }
 }
@@ -580,6 +707,7 @@ export async function saveChannelModel(channel, options) {
             if (!state.baseline)
                 throw new Error('Cannot verify the original channel. Reopen it before saving.');
             current = current || await readCurrentChannel(channel.id, assertSession);
+            recoverAllocatedCounter(state, channel, current);
             previousTime = modifiedTime(current);
             // A previous channel stage succeeded. A retry with no further local
             // channel edits only has library/dependency work left, even when
@@ -645,6 +773,7 @@ export async function saveChannelModel(channel, options) {
                     submitted.revision = (Number(current.revision) || 0) + 1;
                     metadata.lastModified.time = Date.now();
                 }
+                keepNextMetaDataId(submitted, current.nextMetaDataId);
                 return api.channels.update(channel.id, channelSavePayload(submitted), override, override ? undefined : startEdit);
             }, { ...options, assertSession });
             if (!accepted)
@@ -654,6 +783,8 @@ export async function saveChannelModel(channel, options) {
             throw new Error('The engine did not confirm the channel save. Your changes are still unsaved.');
         const unchangedDuringWrite = fingerprint(channel) === workingAtSubmit;
         const acknowledged = JSON.parse(workingAtSubmit);
+        keepNextMetaDataId(acknowledged, submitted.nextMetaDataId);
+        keepNextMetaDataId(channel, submitted.nextMetaDataId);
         const submittedTags = assignedTags(submitted);
         writeChannelTags(acknowledged, submittedTags);
         (acknowledged.exportData ??= {}).metadata = metadata;
@@ -693,10 +824,13 @@ export async function saveChannelModel(channel, options) {
         const persisted = await api.channels.get(channel.id).catch(() => null);
         assertSession();
         state.missingSaveReceipt = true;
-        if (persisted && persisted.id === channel.id && modifiedTime(persisted) === metadata.lastModified.time
+        const expectedReceipt = persisted && persisted.id === channel.id && modifiedTime(persisted) === metadata.lastModified.time
             && (persisted.revision === channel.revision || persisted.revision === current?.revision)
-            && matchesSubmittedConfiguration(submitted, persisted)) {
+            && matchesSubmittedConfiguration(submitted, persisted);
+        if (persisted && (expectedReceipt || matchesRacingAllocation(submitted, persisted))) {
             channel.revision = persisted.revision;
+            keepNextMetaDataId(acknowledged, persisted.nextMetaDataId);
+            keepNextMetaDataId(channel, persisted.nextMetaDataId);
             state.baseline = fingerprint(persisted);
             state.missingSaveReceipt = false;
             try {
@@ -706,7 +840,7 @@ export async function saveChannelModel(channel, options) {
                 assertSession();
             } // Retry an unavailable exact-name lookup on the next save.
         }
-        else if (current && channelContent(current) === channelContent(submitted)) {
+        else if (current && channelContent(current) === channelContent(submitted, current)) {
             // An accepted metadata-only update retains the engine revision even
             // when its readback is unavailable or already contains a later edit.
             channel.revision = current.revision;

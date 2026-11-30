@@ -24,7 +24,7 @@ const listeners = { sessionExpired: [], engineUnknown: [] };
 let sessionExpiredFired = false;
 // Deep clone JSON-serializable data (channels are plain engine JSON), so write
 // transforms don't mutate the object the editor still holds.
-const cloneJson = (o) => JSON.parse(JSON.stringify(o));
+const cloneJson = (o, transform) => JSON.parse(JSON.stringify(o, transform));
 // Staxon reads @-prefixed keys as XML attributes, which must precede child
 // elements/text. The engine's reorder fallback skips arrays, so normalize at
 // every JSON write boundary (including multipart parts). A replacer visits
@@ -519,7 +519,9 @@ async function readChannels(path, params, list = false) {
     return result;
 }
 function channelWire(channel) {
-    const body = oie.encodeChannelTemplates(cloneJson(channel));
+    // StAXon returns the typed string "null" with JSON null as its text.
+    // Writing that null back as-is would create an empty XML element.
+    const body = oie.encodeChannelTemplates(cloneJson(channel, (_key, value) => value?.['@class'] === 'string' && value.$ === null ? { ...value, $: 'null' } : value));
     if (hasResponseName(body, value => typeof value === 'string' && /[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/u.test(value))) {
         throw new Error('This response name contains a character the engine cannot reload. Choose a different response name.');
     }

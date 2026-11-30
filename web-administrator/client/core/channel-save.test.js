@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import api from './api.js';
 import { channelEditState, loadChannelForEdit, loadTagChoices, saveChannelModel, setTagMembership, updateChannelWithConflict, verifyChannelForDeployment } from './channel-save.js';
 import { captureEngineSession, discardEngineResponses } from './engine-fetch.js';
+import { REPLACEMENT_PAIR, replacementsToWire } from './step-replacements.js';
 
 const original = () => ({ id: 'one', name: 'Original', revision: 3, pluginField: { keep: 'untouched' },
     exportData: { metadata: { enabled: true, lastModified: { time: Date.now() + 86400000, timezone: 'UTC' }, userId: 8 } } });
@@ -613,6 +614,125 @@ for (const lostCreate of [false, true]) {
     }
 }
 
+// Stock OIE omits the text member of an empty typed string. In a replacement
+// expression, an explicit null text member represents the literal script "null".
+for (const type of ['com.mirth.connect.plugins.mapper.MapperStep', 'com.mirth.connect.plugins.messagebuilder.MessageBuilderStep']) {
+    for (const missingReceipt of [false, true]) {
+        server = null;
+        const replacements = replacementsToWire([['/a/', ''], ['/b/', 'null']]);
+        const draft = { id: 'blank-replacement', revision: 0,
+            sourceConnector: { transformer: { elements: { [type]: { replacements } } } } };
+        const state = channelEditState(draft, true);
+        const create = api.channels.create;
+        try {
+            api.channels.create = async submitted => {
+                const result = await create(submitted);
+                const pairs = server.sourceConnector.transformer.elements[type].replacements[REPLACEMENT_PAIR];
+                delete pairs[0].right.$;
+                pairs[1].right.$ = null;
+                return result;
+            };
+            readbackFailure = missingReceipt ? 'unavailable' : null;
+            await saveChannelModel(draft, allow);
+            readbackFailure = null;
+            assert.equal(state.missingSaveReceipt, missingReceipt, type);
+            state.deployAfterSave = true;
+            await verifyChannelForDeployment(draft);
+
+            const pairs = server.sourceConnector.transformer.elements[type].replacements[REPLACEMENT_PAIR];
+            pairs[0].right.$ = null;
+            await assert.rejects(verifyChannelForDeployment(draft), /Reopen the channel/, 'blank and null expressions differ');
+            delete pairs[0].right;
+            await assert.rejects(verifyChannelForDeployment(draft), /Reopen the channel/, 'a missing right operand is different from an empty typed string');
+            pairs[0].right = { '@class': 'string' };
+            pairs.reverse();
+            await assert.rejects(verifyChannelForDeployment(draft), /Reopen the channel/, 'replacement order affects the result');
+        } finally {
+            readbackFailure = null;
+            api.channels.create = create;
+        }
+    }
+}
+
+// A receipt can add a missing Migratable stamp. Data owned by the plugin
+// below its typed properties is still part of the reviewed configuration.
+{
+    server = null;
+    const draft = {
+        '@version': '4.7.0', id: 'versioned-plugin', revision: 0,
+        sourceConnector: { properties: { '@class': 'example.CustomConnectorProperties', '@version': '4.6.0',
+            sourceConnectorProperties: { '@version': '4.6.0', '@format': 'v1', $: 'document text' } } }
+    };
+    const state = channelEditState(draft, true);
+    readbackFailure = 'unavailable';
+    await saveChannelModel(draft, allow);
+    readbackFailure = null;
+    state.deployAfterSave = true;
+    assert.equal(state.missingSaveReceipt, true);
+    server.sourceConnector['@version'] = '4.7.0';
+    server.sourceConnector.properties['@version'] = '4.7.0';
+    await verifyChannelForDeployment(draft);
+    const document = server.sourceConnector.properties.sourceConnectorProperties;
+    for (const [key, value] of [['@version', '4.7.0'], ['@format', 'v2'], ['$', 'changed document']]) {
+        const previous = document[key];
+        document[key] = value;
+        await assert.rejects(verifyChannelForDeployment(draft), /Reopen the channel/);
+        document[key] = previous;
+    }
+}
+
+// 4.7 exports a default local-binding flag on a 4.6 HTTP Sender. TCP's
+// response authentication recursively serializes known plugin properties.
+// The connector's pluginProperties set copies unavailable plugin XML intact.
+{
+    server = null;
+    const oauth = 'com.mirth.connect.plugins.httpauth.oauth2.OAuth2HttpAuthProperties';
+    const basic = 'com.mirth.connect.plugins.httpauth.basic.BasicHttpAuthProperties';
+    const unavailable = 'example.MissingProperties';
+    const draft = {
+        '@version': '4.7.0', id: 'old-http-tcp', revision: 0,
+        sourceConnector: { properties: { '@class': 'com.mirth.connect.connectors.tcp.TcpReceiverProperties',
+            pluginProperties: { [unavailable]: { '@version': '4.6.0' } },
+            responseConnectorPluginProperties: { [oauth]: { '@version': '4.6.0', connectorPluginProperties: {
+                [basic]: { '@version': '4.6.0', realm: 'Original' }
+            } } } } },
+        destinationConnectors: { connector: { properties: { '@class': 'com.mirth.connect.connectors.http.HttpDispatcherProperties' } } }
+    };
+    const state = channelEditState(draft, true);
+    readbackFailure = 'unavailable';
+    await saveChannelModel(draft, allow);
+    readbackFailure = null;
+    state.deployAfterSave = true;
+    const response = server.sourceConnector.properties.responseConnectorPluginProperties[oauth];
+    const sender = server.destinationConnectors.connector.properties;
+    response['@version'] = response.connectorPluginProperties[basic]['@version'] = '4.7.0';
+    sender.overrideLocalBinding = false;
+    await verifyChannelForDeployment(draft);
+    sender.overrideLocalBinding = true;
+    await assert.rejects(verifyChannelForDeployment(draft), /Reopen the channel/);
+    sender.overrideLocalBinding = false;
+    server.sourceConnector.properties.pluginProperties[unavailable]['@version'] = '4.7.0';
+    await assert.rejects(verifyChannelForDeployment(draft), /Reopen the channel/);
+    server.sourceConnector.properties.pluginProperties[unavailable]['@version'] = '4.6.0';
+    response.connectorPluginProperties[basic].realm = 'Different';
+    await assert.rejects(verifyChannelForDeployment(draft), /Reopen the channel/);
+}
+
+// A same-version Swing XML connector import can supply the primitive as text.
+{
+    server = null;
+    const draft = { '@version': '4.7.0', id: 'xml-http', revision: 0, destinationConnectors: { connector: {
+        properties: { '@class': 'com.mirth.connect.connectors.http.HttpDispatcherProperties', overrideLocalBinding: 'false' }
+    } } };
+    const state = channelEditState(draft, true);
+    readbackFailure = 'unavailable';
+    await saveChannelModel(draft, allow);
+    readbackFailure = null;
+    state.deployAfterSave = true;
+    server.destinationConnectors.connector.properties.overrideLocalBinding = false;
+    await verifyChannelForDeployment(draft);
+}
+
 // Stock OIE omits ArrayList's class attribute on these List fields. Empty
 // lists return as null. The contents and order of a populated list still matter.
 for (const [className, fields, entry, rows] of [
@@ -797,3 +917,107 @@ assert.equal(editorWrites[1].get('override'), 'true');
 assert.equal(editorWrites[1].has('startEdit'), false, 'confirmed overriding saves omit startEdit');
 assert.equal(editorServer.name, 'Editor conflict retry');
 console.log('channel-save: editor timestamp check and confirmed overwrite retry preserved');
+
+for (const conflictAt of ['preflight', 'first PUT']) {
+    for (const otherSaver of [false, true]) {
+        for (const lostReadback of [false, true]) {
+            let saved = { ...original(), nextMetaDataId: 2, destinationConnectors: { connector: [{ metaDataId: 1, name: 'Original' }] } };
+            let writes = 0, prompts = 0, readbackUnavailable = false;
+            const addConcurrentDestination = () => {
+                const id = saved.nextMetaDataId++;
+                saved.destinationConnectors.connector.push({ metaDataId: id, name: 'Concurrent ' + id });
+                saved.exportData.metadata.userId = otherSaver ? 8 : 4;
+                saved.revision++;
+            };
+            globalThis.fetch = async (url, init) => {
+                if (init.method === 'GET') {
+                    if (readbackUnavailable) {
+                        readbackUnavailable = false;
+                        return new Response('offline', { status: 503 });
+                    }
+                    return Response.json({ channel: saved });
+                }
+                writes++;
+                if (conflictAt === 'first PUT' && writes === 1) {
+                    addConcurrentDestination();
+                    return Response.json(false);
+                }
+                const submitted = JSON.parse(init.body).channel;
+                // DefaultChannelController keeps the greatest allocated destination ID
+                // counter even when an authorized overwrite removes those destinations.
+                const nextMetaDataId = Math.max(submitted.nextMetaDataId, saved.nextMetaDataId);
+                saved = { ...submitted, nextMetaDataId };
+                readbackUnavailable = lostReadback;
+                return Response.json(true);
+            };
+            const draft = await loadChannelForEdit('one');
+            draft.description = 'Approved overwrite';
+            if (conflictAt === 'preflight') addConcurrentDestination();
+            const options = { userId: 4, skipUnchanged: true, forDeployment: true,
+                confirmConflict: async () => {
+                    prompts++;
+                    addConcurrentDestination(); // Another allocation while the dialog is open.
+                    return true;
+                } };
+            assert.equal(await saveChannelModel(draft, options), true);
+            assert.equal(prompts, otherSaver ? 1 : 0);
+            const next = otherSaver ? 4 : 3;
+            assert.equal(draft.nextMetaDataId, next, 'an accepted overwrite advances the live draft to the engine counter');
+            assert.deepEqual(saved.destinationConnectors.connector.map(item => item.metaDataId), [1]);
+            const state = channelEditState(draft);
+            assert.equal(state.missingSaveReceipt, lostReadback);
+            state.channelStageComplete = state.deployAfterSave = true;
+            const acknowledgedWrites = writes;
+            await verifyChannelForDeployment(draft);
+            assert.equal(await saveChannelModel(draft, options), true);
+            assert.equal(writes, acknowledgedWrites, 'a saved allocator checkpoint can deploy without another write');
+
+            draft.destinationConnectors.connector.push({ metaDataId: draft.nextMetaDataId++, name: 'Added after overwrite' });
+            assert.equal(await saveChannelModel(draft, options), true);
+            await verifyChannelForDeployment(draft);
+            assert.deepEqual(saved.destinationConnectors.connector.map(item => item.metaDataId), [1, next]);
+            assert.equal(saved.nextMetaDataId, next + 1);
+            saved.destinationConnectors.connector[1].name = 'A different saved route';
+            await assert.rejects(verifyChannelForDeployment(draft), /Reopen the channel/);
+        }
+    }
+}
+console.log('channel-save: preflight and overwrite retry preserve allocated destination IDs with or without readback');
+
+for (const lostReadback of [false, true]) {
+    for (const changedRoute of [false, true]) {
+        let saved = { ...original(), nextMetaDataId: 2, destinationConnectors: { connector: [{ metaDataId: 1, name: 'Destination' }] } };
+        let readsAfterWrite = 0, writes = 0;
+        globalThis.fetch = async (url, init) => {
+            if (init.method === 'GET') {
+                if (writes && ++readsAfterWrite === 1 && lostReadback) return new Response('offline', { status: 503 });
+                return Response.json({ channel: saved });
+            }
+            writes++;
+            const submitted = JSON.parse(init.body).channel;
+            // A second editor adds a destination after preflight, within the
+            // engine's timestamp resolution. Both writes increment the revision.
+            saved = { ...submitted, revision: saved.revision + 2, nextMetaDataId: saved.nextMetaDataId + 1 };
+            if (changedRoute) saved.destinationConnectors.connector[0].name = 'Unreviewed route';
+            return Response.json(true);
+        };
+        const draft = await loadChannelForEdit('one');
+        draft.description = 'Review this version';
+        await saveChannelModel(draft, allow);
+        const state = channelEditState(draft);
+        state.channelStageComplete = state.deployAfterSave = true;
+        if (changedRoute) {
+            await assert.rejects(verifyChannelForDeployment(draft), /Reopen the channel/);
+            assert.equal(draft.nextMetaDataId, 2, 'a conflicting receipt cannot replace the reviewed allocation');
+        } else {
+            await verifyChannelForDeployment(draft);
+            assert.equal(draft.nextMetaDataId, 3);
+            assert.equal(draft.revision, saved.revision);
+            await saveChannelModel(draft, { ...allow, skipUnchanged: true, forDeployment: true });
+            assert.equal(writes, 1, 'a verified racing allocation needs no replay');
+            saved.nextMetaDataId++;
+            saved.revision++;
+            await assert.rejects(verifyChannelForDeployment(draft), /Reopen the channel/, 'a verified receipt pins the allocator and revision');
+        }
+    }
+}
