@@ -1861,7 +1861,7 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
         // A direct connector link has no originating channel editor.
         if (!channelEditorOrigin.has(channel)) {
             channelEditorOrigin.set(channel, String(params.metaDataId) === '0'
-                ? { tab: 'Source' } : { tab: 'Destinations', destinationId: params.metaDataId });
+                ? { tab: 'Source' } : { tab: 'Destinations', destinationId: connector.metaDataId });
         }
         router.navigate(`/channels/${channel.id}/edit`);
     }
