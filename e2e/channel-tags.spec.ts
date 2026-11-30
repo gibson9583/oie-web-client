@@ -487,7 +487,7 @@ for (const surface of ['edit', 'guided']) {
                 expect(result.map((t: any) => t.name).sort()).toEqual(['0', '00123', '123', 'production']);
                 const numeric = result.find((t: any) => t.name === '123');
                 expect(numeric.id).toBe('tag-123');
-                expect([...numeric.channelIds.string].sort()).toEqual([id, 'other-channel']);
+                expect(numeric.channelIds.string).toEqual([id]);
                 expect(result.find((t: any) => t.name === '0').id).toBe('tag-zero');
             };
             assertTags(writes[0]);

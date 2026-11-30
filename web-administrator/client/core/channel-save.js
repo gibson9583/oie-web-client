@@ -190,6 +190,14 @@ function writeChannelTags(channel, tags) {
         return;
     (channel.exportData ??= {}).channelTags = tags.length ? { channelTag: tags } : '';
 }
+function channelSavePayload(channel) {
+    const payload = { ...channel, exportData: { ...channel.exportData } };
+    // OIE creates missing tags with every submitted membership. Scope the write to this channel.
+    const tags = assignedTags(channel).map(tag => tag.channelIds?.string === channel.id
+        ? tag : { ...tag, channelIds: { string: [channel.id] } });
+    writeChannelTags(payload, tags);
+    return payload;
+}
 async function prepareChannelTags(submitted, draftTags, state, current) {
     const preflight = assignedTags(current);
     if (!draftTags.length && !preflight.length) {
@@ -535,7 +543,7 @@ export async function saveChannelModel(channel, options) {
         let accepted;
         if (state.isNew) {
             state.creationAttempts = [...(state.creationAttempts || []), submitted];
-            accepted = await api.channels.create(submitted);
+            accepted = await api.channels.create(channelSavePayload(submitted));
             assertSession();
             if (String(accepted) === 'false')
                 state.creationAttempts = state.creationAttempts.filter(attempt => attempt !== submitted);
@@ -552,7 +560,7 @@ export async function saveChannelModel(channel, options) {
                     submitted.revision = (Number(current.revision) || 0) + 1;
                     metadata.lastModified.time = Date.now();
                 }
-                return api.channels.update(channel.id, submitted, override, override ? undefined : startEdit);
+                return api.channels.update(channel.id, channelSavePayload(submitted), override, override ? undefined : startEdit);
             }, { ...options, assertSession });
             if (!accepted)
                 return false;
