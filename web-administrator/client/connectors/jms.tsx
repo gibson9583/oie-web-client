@@ -10,7 +10,7 @@
 import { React } from './react-platform.js';
 import { h, clear, select, icon, checkbox, toast, confirmDialog, promptDialog } from '@oie/web-ui';
 import * as api from '../core/api.js';
-import { mapObjects } from '../core/xstream.js';
+import { parseStringObjectMapXml } from '../core/message-xml.js';
 import {
     ConnectorForm, asBool, YES_NO, writeMapEntries, apiErrorMessage,
     defaultSourceProperties, defaultDestinationProperties, requireFields
@@ -66,12 +66,14 @@ const cloneMap = (m: any) => (m && typeof m === 'object' ? JSON.parse(JSON.strin
 
 /* Server templates fetched once and cached for the editor's lifetime; the cache
    is invalidated on save/delete so the dropdown reflects the change. */
-let templatesPromise: any = null;
+type ServerTemplates = ReturnType<typeof parseStringObjectMapXml>;
+let templatesPromise: Promise<ServerTemplates> | null = null;
 function loadServerTemplates() {
     if (!templatesPromise) {
-        templatesPromise = api.get('/connectors/jms/templates')
-            .then((list: any) => mapObjects(list))
-            .catch(() => mapObjects(null));   // servlet absent / unreachable -> predefined only
+        // The engine's JSON bridge coerces string keys and property values before they reach the browser.
+        templatesPromise = api.getXml('/connectors/jms/templates')
+            .then(parseStringObjectMapXml)
+            .catch(() => new Map());   // servlet absent / unreachable -> predefined only
     }
     return templatesPromise;
 }
@@ -79,18 +81,18 @@ function loadServerTemplates() {
 /* "Connection Templates" control: a template dropdown + Load / Save / Delete. */
 function connectionTemplatesField() {
     let selected = '';          // persists across form repaints (field built once)
-    let serverTemplates: Record<string, any> = mapObjects(null);
+    let serverTemplates: ServerTemplates = new Map();
     return {
         label: 'Connection Template', type: 'custom', span: true,
         render: (p: any, ctx: any) => {
             const wrap = h('div', { class: 'flex items-center gap-1.5 flex-wrap' });
-            const names = () => [...PREDEFINED_NAMES, ...Object.keys(serverTemplates).filter((n: any) => !isPredefined(n))];
-            const templateFor = (name: any) => (isPredefined(name) ? PREDEFINED_TEMPLATES[name] : serverTemplates[name]);
+            const names = () => PREDEFINED_NAMES.concat(Array.from(serverTemplates.keys()).filter(name => !isPredefined(name)));
+            const templateFor = (name: string) => (isPredefined(name) ? PREDEFINED_TEMPLATES[name] : serverTemplates.get(name));
 
             function paint() {
                 clear(wrap);
                 const sel = select(
-                    [{ value: '', label: '— Select a template —' }, ...names().map((n: any) => ({ value: n, label: n }))],
+                    [{ value: '', label: '— Select a template —' }, ...names().map(name => ({ value: name, label: name }))],
                     selected, { onChange: (e: any) => { selected = e.target.value; paint(); } });
                 sel.style.width = '240px';
                 wrap.append(
@@ -149,7 +151,7 @@ function connectionTemplatesField() {
             }
 
             paint();
-            loadServerTemplates().then((list: any) => { serverTemplates = list; paint(); });
+            loadServerTemplates().then(list => { serverTemplates = list; paint(); });
             return wrap;
         }
     };

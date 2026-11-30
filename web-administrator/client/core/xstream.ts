@@ -159,25 +159,6 @@ export function mappingEntries(mc: unknown): Array<[string, string]> {
     return out;
 }
 
-/** Decode a Map<String, Object> ({entry:[{string:key, <class>:{...}}]}) into a
-    null-prototype name -> object record. Accepts the map with or without its
-    root key; an empty map ("" / null / {}) decodes to an empty record. */
-export function mapObjects(raw: unknown): Record<string, XNode> {
-    const out: Record<string, XNode> = Object.create(null);
-    const node = mapNode(raw);
-    if (!node || typeof node !== 'object') return out;
-    for (const item of asList((node as XNode).entry)) {
-        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-        const entry = item as XNode;
-        const key = entry.string;
-        if (typeof key !== 'string' && typeof key !== 'number' && typeof key !== 'boolean') continue;
-        const value = Object.entries(entry).find(([k, v]) => k !== 'string' && !k.startsWith('@')
-            && v && typeof v === 'object' && !Array.isArray(v));
-        if (value) out[String(key)] = value[1] as XNode;
-    }
-    return out;
-}
-
 /** Keep message IDs exact through links, including values beyond JS's safe integers. */
 export function messageIdString(value: unknown): string | null {
     if (typeof value === 'number' && !Number.isSafeInteger(value)) return null;

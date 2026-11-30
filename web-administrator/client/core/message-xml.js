@@ -81,35 +81,49 @@ export function parseMessageDocument(text) {
     walk(root);
     return doc;
 }
+function readElement(node) {
+    // A null prototype keeps arbitrary engine map/metadata names, including
+    // __proto__ and constructor, as data without invoking object setters.
+    const result = Object.create(null);
+    for (const attribute of node.attributes)
+        result['@' + attribute.name] = attribute.value;
+    for (const child of node.children) {
+        const key = child.tagName;
+        const value = readElement(child);
+        if (!Object.hasOwn(result, key))
+            result[key] = value;
+        else if (Array.isArray(result[key]))
+            result[key].push(value);
+        else
+            result[key] = [result[key], value];
+    }
+    const text = Array.from(node.childNodes)
+        .filter(child => child.nodeType === 3 || child.nodeType === 4)
+        .map(child => child.textContent || '').join('');
+    if (!node.children.length && !node.attributes.length)
+        return scalar(node, text);
+    if (text && (!node.children.length || text.trim()))
+        result.$ = text;
+    return result;
+}
+/** XStream Map<String, Object> in server order, with exact Java String keys and fields. */
+export function parseStringObjectMapXml(text) {
+    const root = parseMessageDocument(text).documentElement;
+    const entries = new Map();
+    for (const entry of root.children) {
+        const [key, value] = entry.children;
+        if (entry.tagName !== 'entry' || key?.tagName !== 'string' || !value)
+            continue;
+        const object = readElement(value);
+        if (typeof object === 'object')
+            entries.set(key.textContent ?? '', object);
+    }
+    return entries;
+}
 function parseMessageElement(root) {
     if (root.tagName !== 'message')
         throw new Error('Engine returned invalid message XML');
-    const read = (node) => {
-        // A null prototype keeps arbitrary engine map/metadata names, including
-        // __proto__ and constructor, as data without invoking object setters.
-        const result = Object.create(null);
-        for (const attribute of node.attributes)
-            result['@' + attribute.name] = attribute.value;
-        for (const child of node.children) {
-            const key = child.tagName;
-            const value = read(child);
-            if (!Object.hasOwn(result, key))
-                result[key] = value;
-            else if (Array.isArray(result[key]))
-                result[key].push(value);
-            else
-                result[key] = [result[key], value];
-        }
-        const text = Array.from(node.childNodes)
-            .filter(child => child.nodeType === 3 || child.nodeType === 4)
-            .map(child => child.textContent || '').join('');
-        if (!node.children.length && !node.attributes.length)
-            return scalar(node, text);
-        if (text && (!node.children.length || text.trim()))
-            result.$ = text;
-        return result;
-    };
-    const result = read(root);
+    const result = readElement(root);
     if (!result || typeof result !== 'object')
         throw new Error('Engine returned invalid message XML');
     return result;
