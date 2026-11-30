@@ -88,6 +88,45 @@ for (const [saveIn, button] of [['channel editor', 'Save Changes'], ['source fil
     });
 }
 
+test('saving after Back to Channel preserves a tag deletion between the channel and catalog reads', async ({ page }) => {
+    const channel = makeChannel('tag-deleted-during-save');
+    const tag = { id: 'retired', name: 'Retired', channelIds: { string: [channel.id, 'another-channel'] } };
+    let catalog: 'empty' | 'assigned' | 'deleted' = 'empty';
+    let readDeletedCatalog = false;
+    await mockEngine(page, {
+        [`GET /channels/${channel.id}`]: () => {
+            const channelTags = catalog === 'assigned' ? { channelTag: tag } : null;
+            if (catalog === 'assigned') {
+                // Settings deletes the tag globally just after this channel snapshot.
+                catalog = 'deleted';
+            }
+            return { channel: { ...channel, exportData: {
+                metadata: { enabled: true, userId: 1, lastModified: { time: 1700000000000, timezone: 'UTC' } },
+                channelTags
+            } } };
+        },
+        'GET /server/channelTags': () => {
+            if (catalog === 'deleted') readDeletedCatalog = true;
+            return { set: { channelTag: catalog === 'assigned' ? [tag] : [] } };
+        }
+    });
+
+    await page.goto(`/channels/${channel.id}/edit`);
+    await page.getByRole('tabpanel').locator('textarea').fill('Changed description only');
+    await openSourceFilter(page);
+    await page.getByRole('button', { name: 'Back to Channel', exact: true }).click();
+    await expect(page.getByRole('tab', { name: 'Source', selected: true })).toBeVisible();
+
+    catalog = 'assigned';
+    const write = page.waitForRequest(request =>
+        request.method() === 'PUT' && new URL(request.url()).pathname === `/api/channels/${channel.id}`);
+    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    const saved = (await write).postDataJSON().channel;
+    expect(readDeletedCatalog).toBe(true);
+    expect(saved.description).toBe('Changed description only');
+    expect(saved.exportData.channelTags?.channelTag ?? []).toEqual([]);
+});
+
 test('Back to Channel keeps explicit tag changes when Settings temporarily makes the same changes', async ({ page }) => {
     const channel = makeChannel('tag-membership-intent');
     let settingsMatchDraft = false;

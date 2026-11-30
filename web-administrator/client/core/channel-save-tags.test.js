@@ -3,7 +3,10 @@ import api from './api.js';
 import { assignedTags, channelEditState, loadChannelForEdit, loadTagChoices, saveChannelModel, setTagMembership } from './channel-save.js';
 import { discardEngineResponses } from './engine-fetch.js';
 
-const exact = [{ id: 'negative-zero', name: '-0' }, { id: 'null', name: 'null' }];
+const exact = [
+    { id: 'negative-zero', name: '-0', channelIds: { string: ['one'] } },
+    { id: 'null', name: 'null', channelIds: { string: ['one'] } }
+];
 let server, known, assigned, lookupFailure, fallbackFailure, writeFailure, expired;
 const writes = [], reads = [];
 api.channels.get = async () => structuredClone(server);
@@ -37,7 +40,7 @@ const options = { skipUnchanged: true, confirmConflict: async () => { throw new 
 
 for (const fallback of [false, true]) {
     server = { id: 'one', name: 'Original', revision: 1, exportData: { channelTags: { channelTag: [
-        { id: 'negative-zero', name: 0 }, { id: 'null', name: null }
+        { ...exact[0], name: 0 }, { ...exact[1], name: null }
     ] } } };
     known = structuredClone(exact); assigned = structuredClone(exact);
     lookupFailure = fallback; fallbackFailure = writeFailure = expired = false;
@@ -81,15 +84,15 @@ for (const fallback of [false, true]) {
     channel.exportData.channelTags.channelTag[0].name = 'New exact name';
     await saveChannelModel(channel, options);
     assert.equal(writes.at(-1).exportData.channelTags.channelTag[0].name, 'New exact name', 'new or imported exact strings remain saveable');
-    channel.exportData.channelTags.channelTag[0] = { id: 123, name: 0 };
-    known = [{ id: '123', name: '-0' }];
+    channel.exportData.channelTags.channelTag[0] = { id: 123, name: 0, channelIds: { string: ['one'] } };
+    known = [exact[1], { id: '123', name: '-0', channelIds: { string: ['one'] } }];
     await saveChannelModel(channel, options);
     assert.equal(writes.at(-1).exportData.channelTags.channelTag[0].name, '-0', 'string and JSON-coerced IDs retain their existing matching behavior');
 }
 
 for (const initial of ['new', 'untagged', 'tagged']) {
     server = { id: 'one', name: 'Original', revision: 1, exportData: { channelTags: {
-        channelTag: initial === 'tagged' ? [{ id: 'negative-zero', name: 0 }] : []
+        channelTag: initial === 'tagged' ? [{ ...exact[0], name: 0 }] : []
     } } };
     known = []; assigned = initial === 'tagged' ? [structuredClone(exact[0])] : [];
     lookupFailure = true; fallbackFailure = initial !== 'tagged'; writeFailure = expired = false;
@@ -134,11 +137,13 @@ for (const initial of ['new', 'untagged', 'tagged']) {
     server = existing();
     const connectorDraft = await loadChannelForEdit('one');
     server.exportData.channelTags = null; // OIE serializes <channelTags/> as JSON null.
+    known = [];
     connectorDraft.name = 'Unrelated connector edit';
     await saveChannelModel(connectorDraft, sameUser);
     assert.deepEqual(assignedTags(writes.at(-1)), [], 'saving must preserve removal of the last server tag');
 
     server = existing();
+    known = [alpha];
     const draft = await loadChannelForEdit('one');
     const tagRead = Promise.withResolvers();
     const listTags = api.server.channelTags;
@@ -189,6 +194,60 @@ for (const initial of ['new', 'untagged', 'tagged']) {
     assert.deepEqual(clean.exportData.channelTags, originalTags);
     await saveChannelModel(clean, sameUser);
     assert.equal(writes.length, 0, 'looking up unchanged tags must not write the channel');
+
+    // Settings can delete a shared tag after the channel preflight but before
+    // the tag catalog is read. A description-only save must keep that deletion.
+    const onCall = { id: 'new', name: 'OnCall', channelIds: { string: ['one'] } };
+    for (const [denyGlobalTags, assignmentsAfterDeletion] of [[false, []], [false, [onCall]], [true, []]]) {
+        server = channel(null);
+        known = [];
+        lookupFailure = denyGlobalTags;
+        const draft = await loadChannelForEdit('one');
+        draft.description = 'Description only';
+        const shared = { ...production, channelIds: { string: ['one', 'two'] } };
+        known = [shared];
+        server.exportData.channelTags = { channelTag: shared };
+        const getChannel = api.channels.get;
+        api.channels.get = async (...args) => {
+            const preflight = await getChannel(...args);
+            api.channels.get = getChannel;
+            assigned = known = assignmentsAfterDeletion;
+            server.exportData.channelTags = known.length ? { channelTag: known[0] } : null;
+            return preflight;
+        };
+        const count = writes.length;
+        try { await saveChannelModel(draft, sameUser); }
+        finally { api.channels.get = getChannel; }
+        assert.equal(writes.length, count + 1);
+        assert.equal(writes.at(-1).description, 'Description only');
+        assert.deepEqual(assignedTags(writes.at(-1)).map(item => item.id), assignmentsAfterDeletion.map(item => item.id),
+            'a channel save must keep current assignments without recreating the deleted shared tag');
+    }
+    lookupFailure = false;
+
+    // Removing OnCall triggers a channel XML read after the global catalog.
+    // Settings renames the remaining tag between those two reads, then deletes it.
+    {
+        const shared = { ...production, channelIds: { string: ['one', 'two'] } };
+        server = channel({ channelTag: [shared, onCall] });
+        known = [shared, onCall];
+        const draft = await loadChannelForEdit('one');
+        known = [shared];
+        assigned = [{ ...shared, name: 'Renamed' }];
+        reads.length = 0;
+        await loadTagChoices(draft, () => true);
+        assert.deepEqual(reads, ['all', 'assigned']);
+        const displayedName = assignedTags(draft)[0].name;
+
+        assigned = known = [];
+        server.exportData.channelTags = null;
+        draft.description = 'Description only';
+        const count = writes.length;
+        await saveChannelModel(draft, sameUser);
+        assert.equal(writes.length, count + 1);
+        assert.deepEqual(assignedTags(writes.at(-1)), [], 'a stale name cannot recreate a deleted tag or its other memberships');
+        assert.equal(displayedName, 'Renamed', 'the later channel XML supplies the displayed tag name');
+    }
 
     for (const remove of [false, true]) {
         server = channel({ channelTag: production });
@@ -276,10 +335,12 @@ for (const initial of ['new', 'untagged', 'tagged']) {
     await loadTagChoices(noop, () => true);
     setTagMembership(noop, production, false, '4.6.0');
     server.exportData.channelTags = null;
+    known = [];
     const beforeNoop = writes.length;
     await saveChannelModel(noop, sameUser);
     assert.equal(writes.length, beforeNoop);
     server.exportData.channelTags = { channelTag: production };
+    known = [production];
     await loadTagChoices(noop, () => true);
     assert.deepEqual(assignedTags(noop), [production], 'the accepted no-op released the saved removal');
 

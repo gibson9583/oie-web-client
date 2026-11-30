@@ -37,9 +37,9 @@ function repairFileCredentials(channel) {
 export async function restoreChannelTagNames(channel, originalTagIds) {
     await restoreTagNames(channel?.id, assignedTags(channel), originalTagIds);
 }
-async function restoreTagNames(channelId, tags, originalTagIds) {
-    if (!tags.length)
-        return [];
+// The global XML catalog includes assignments for all channels. Channel View
+// can instead read just this channel's assignments, also with exact names.
+async function readTagAssignments(channelId, required, hasAssignments) {
     const assertSession = captureEngineSession();
     let known;
     try {
@@ -47,16 +47,19 @@ async function restoreTagNames(channelId, tags, originalTagIds) {
     }
     catch {
         assertSession();
-        // Channel View also exposes assigned tags; Tags View is not required.
-        // Newly entered strings are already exact and are not in the saved export.
-        const assigned = tags.filter(tag => !originalTagIds || originalTagIds.has(String(tag?.id))
-            || typeof tag?.name !== 'string');
-        known = assigned.length ? await api.channels.tags(channelId) : [];
-        if (assigned.some(tag => !known.some(existing => String(existing.id) === String(tag?.id)))) {
+        // A new draft can contain locally typed names before the channel exists.
+        known = required.length || hasAssignments ? await api.channels.tags(channelId) : [];
+        assertSession();
+        if (required.some(tag => !contains(known, tag))) {
             throw new Error('Cannot verify channel tag names. Retry before saving.');
         }
+        return { known, assigned: known };
     }
     assertSession();
+    const assigned = known.filter(tag => api.asList(tag.channelIds, 'string').includes(channelId));
+    return { known, assigned };
+}
+function applyTagNames(tags, known) {
     const names = new Map(known.map(tag => [String(tag.id), tag.name]));
     for (const tag of tags) {
         const name = names.get(String(tag?.id)) ?? tag?.name;
@@ -64,7 +67,14 @@ async function restoreTagNames(channelId, tags, originalTagIds) {
             throw new Error('Cannot verify channel tag names. Retry before saving.');
         tag.name = name;
     }
-    return known;
+}
+async function restoreTagNames(channelId, tags, originalTagIds) {
+    if (!tags.length)
+        return;
+    const required = tags.filter(tag => !originalTagIds || originalTagIds.has(String(tag?.id))
+        || typeof tag?.name !== 'string');
+    const { known } = await readTagAssignments(channelId, required, false);
+    applyTagNames(tags, known);
 }
 export function assignedTags(channel) {
     return api.asList(channel?.exportData?.channelTags, 'channelTag');
@@ -118,7 +128,8 @@ function mergedChannelTags(state, draft, latest) {
     const merged = [];
     for (const tag of draft) {
         const match = latest.find(item => sameTag(item, tag));
-        if (match || contains(edits, tag) || !contains(before, tag))
+        const original = before.find(item => sameTag(item, tag));
+        if (match || contains(edits, tag) || !original || original.name !== tag.name)
             merged.push(match ?? tag);
     }
     const additions = latest.filter(tag => !contains(before, tag) && !contains(edits, tag) && !contains(merged, tag));
@@ -173,35 +184,23 @@ function writeChannelTags(channel, tags) {
     (channel.exportData ??= {}).channelTags = tags.length ? { channelTag: tags } : '';
 }
 async function prepareChannelTags(submitted, draftTags, state, current) {
-    let tags = draftTags;
-    let latest = assignedTags(current);
-    if (current?.exportData && 'channelTags' in current.exportData) {
-        const before = state.tagBaseline ?? [];
-        const selectedExisting = draftTags.some(tag => state.knownTagIds?.has(String(tag.id)) && !contains(latest, tag));
-        if (latest.some(tag => typeof tag.name !== 'string' && (selectedExisting || !contains(before, tag)))) {
-            latest = clone(latest);
-            await restoreTagNames(current.id, latest);
-        }
-        // Retain exact text from the draft for IDs whose names the JSON reader
-        // coerced. The final lookup also picks up renames made in Settings.
-        const exact = latest.map(tag => {
-            const local = draftTags.find(item => sameTag(item, tag));
-            const original = before.find(item => sameTag(item, tag));
-            if (local && (typeof tag.name !== 'string' || (original && original.name !== local.name))) {
-                return { ...tag, name: local.name };
-            }
-            return tag;
-        });
-        tags = mergedChannelTags(state, tags, exact).tags;
+    const preflight = assignedTags(current);
+    if (!draftTags.length && !preflight.length) {
+        writeChannelTags(submitted, []);
+        return;
     }
     const original = state.baseline ? JSON.parse(state.baseline) : null;
-    const originalTagIds = new Set(assignedTags(original).map(tag => String(tag.id)));
-    // Keep the original draft delta and the engine snapshot intact for a conflict retry.
-    const exactTags = clone(tags);
-    const known = await restoreTagNames(submitted.id, exactTags, originalTagIds);
-    const verified = [...known, ...latest.filter(tag => !contains(known, tag))];
-    rememberKnownTags(state, verified);
-    writeChannelTags(submitted, reconcileTagNames(exactTags, verified, state, true).tags);
+    const originalTags = assignedTags(original);
+    const required = draftTags.filter(tag => typeof tag.name !== 'string'
+        || (contains(originalTags, tag) && contains(preflight, tag)));
+    const { known, assigned } = await readTagAssignments(submitted.id, required, preflight.length > 0);
+    // Settings can delete or reassign a tag after the channel preflight. Apply
+    // the editor's choices to the latest XML assignments on every PUT attempt.
+    const draft = clone(draftTags);
+    const tags = current ? mergedChannelTags(state, draft, assigned).tags : draft;
+    applyTagNames(draft, known);
+    rememberKnownTags(state, known);
+    writeChannelTags(submitted, reconcileTagNames(tags, known, state, true).tags);
 }
 function sameTagAppearance(a, b) {
     return sameTag(a, b) && a.name === b.name
@@ -253,15 +252,16 @@ export async function loadTagChoices(channel, isCurrent) {
         latest = await api.channels.tags(channel.id);
         assertSession();
     }
+    // The channel read can observe a rename after the global catalog read.
+    const verified = [...latest, ...(choices ?? []).filter(tag => !contains(latest, tag))];
     if (isCurrent() && !state.saving && state.tagBaseline === before) {
         const draft = assignedTags(channel);
-        const exact = draft.map(tag => {
-            const known = choices?.find(item => sameTag(item, tag));
+        const result = mergedChannelTags(state, draft, latest);
+        const exact = result.tags.map(tag => {
+            const known = verified.find(item => sameTag(item, tag));
             return known && known.name !== tag.name ? { ...tag, name: known.name } : tag;
         });
-        const result = mergedChannelTags(state, exact, latest);
-        const verified = [...(choices ?? []), ...latest];
-        const { tags: merged, aliases } = reconcileTagNames(result.tags, verified, state, false);
+        const { tags: merged, aliases } = reconcileTagNames(exact, verified, state, false);
         state.editedTags = resolveTagIds(result.edits, aliases);
         rememberKnownTags(state, verified);
         // XML choices and JSON exports encode the same memberships differently
@@ -279,7 +279,7 @@ export async function loadTagChoices(channel, isCurrent) {
         if (before)
             state.tagBaseline = latest.map(({ id, name }) => ({ id, name }));
     }
-    return choices ?? latest;
+    return verified;
 }
 // External library/graph exports are not written by a channel save. Keep them
 // out of its baseline; resources, tags and all channel metadata remain included.
