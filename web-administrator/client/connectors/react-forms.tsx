@@ -364,13 +364,22 @@ function propertyNameKey(name: string): string {
 }
 
 type PropertyRow = [string, string];
+type PropertyNameDraft = { name: string; text: string };
 
-function PropertyNameInput({ row, rows, commit, disabled }: {
-    row: PropertyRow; rows: PropertyRow[]; commit: () => void; disabled?: boolean;
+const propertyNameDrafts = new WeakMap<object, PropertyNameDraft>();
+
+function PropertyNameInput({ row, rows, owner, commit, disabled }: {
+    row: PropertyRow; rows: PropertyRow[]; owner: object; commit: () => void; disabled?: boolean;
 }) {
-    const [draft, setDraft] = useState<{ row: PropertyRow; text: string } | null>(null);
-    const edit = draft?.row === row ? draft : null;
+    const [, tick] = useReducer((n) => n + 1, 0);
+    const stored = propertyNameDrafts.get(owner);
+    const edit = stored?.name === row[0] ? stored : null;
     const text = edit?.text;
+    const setDraft = (next: PropertyNameDraft | null) => {
+        if (next) propertyNameDrafts.set(owner, next);
+        else if (propertyNameDrafts.get(owner) === edit) propertyNameDrafts.delete(owner);
+        tick();
+    };
     const isValid = () => {
         if (!text) return false;
         const key = propertyNameKey(text);
@@ -388,7 +397,7 @@ function PropertyNameInput({ row, rows, commit, disabled }: {
         if (!disabled && isValid()) return registerUnsavedCheck(isValid, () => finishEdit(true));
     });
     return <input type="text" value={text ?? row[0]} placeholder="Name" className="flex-1" disabled={disabled}
-        onChange={e => setDraft({ row, text: e.target.value })}
+        onChange={e => setDraft({ name: row[0], text: e.target.value })}
         onBlur={() => finishEdit(true)}
         onKeyDown={e => {
             if (!edit || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || (e.key !== 'Enter' && e.key !== 'Escape')) return;
@@ -412,6 +421,7 @@ function KeyValueEditor({ properties, field, onChange, disabled }: { properties:
         lastMapRef.current = currentMap;
     }
     const rows = rowsRef.current!;
+    const owner = currentMap && typeof currentMap === 'object' ? currentMap : rows;
     const commit = () => {
         const written = writeMapEntries(getPath(properties, field.key!), rows, field.mapShape || 'string', field.uniquePropertyNames);
         setPath(properties, field.key!, written);
@@ -422,7 +432,7 @@ function KeyValueEditor({ properties, field, onChange, disabled }: { properties:
         <div style={disabled ? { opacity: 0.6 } : undefined}>
             {rows.map((row, i) => (
                 <div key={i} className="flex gap-1.5 mb-1.5">
-                    {field.uniquePropertyNames ? <PropertyNameInput row={row} rows={rows} commit={commit} disabled={disabled} /> :
+                    {field.uniquePropertyNames ? <PropertyNameInput row={row} rows={rows} owner={owner} commit={commit} disabled={disabled} /> :
                         <input type="text" value={row[0]} placeholder="Name" className="flex-1" disabled={disabled}
                             onChange={(e) => { row[0] = e.target.value; tick(); commit(); }} />}
                     <input type="text" value={row[1]} placeholder="Value" className="flex-[2]" disabled={disabled}

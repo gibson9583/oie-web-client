@@ -273,10 +273,19 @@ function propertyNameKey(name) {
         return (Array.from(upper).length === 1 ? upper : ch).toLowerCase();
     }).join('');
 }
-function PropertyNameInput({ row, rows, commit, disabled }) {
-    const [draft, setDraft] = useState(null);
-    const edit = draft?.row === row ? draft : null;
+const propertyNameDrafts = new WeakMap();
+function PropertyNameInput({ row, rows, owner, commit, disabled }) {
+    const [, tick] = useReducer((n) => n + 1, 0);
+    const stored = propertyNameDrafts.get(owner);
+    const edit = stored?.name === row[0] ? stored : null;
     const text = edit?.text;
+    const setDraft = (next) => {
+        if (next)
+            propertyNameDrafts.set(owner, next);
+        else if (propertyNameDrafts.get(owner) === edit)
+            propertyNameDrafts.delete(owner);
+        tick();
+    };
     const isValid = () => {
         if (!text)
             return false;
@@ -295,7 +304,7 @@ function PropertyNameInput({ row, rows, commit, disabled }) {
         if (!disabled && isValid())
             return registerUnsavedCheck(isValid, () => finishEdit(true));
     });
-    return React.createElement("input", { type: "text", value: text ?? row[0], placeholder: "Name", className: "flex-1", disabled: disabled, onChange: e => setDraft({ row, text: e.target.value }), onBlur: () => finishEdit(true), onKeyDown: e => {
+    return React.createElement("input", { type: "text", value: text ?? row[0], placeholder: "Name", className: "flex-1", disabled: disabled, onChange: e => setDraft({ name: row[0], text: e.target.value }), onBlur: () => finishEdit(true), onKeyDown: e => {
             if (!edit || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || (e.key !== 'Enter' && e.key !== 'Escape'))
                 return;
             e.preventDefault();
@@ -317,6 +326,7 @@ function KeyValueEditor({ properties, field, onChange, disabled }) {
         lastMapRef.current = currentMap;
     }
     const rows = rowsRef.current;
+    const owner = currentMap && typeof currentMap === 'object' ? currentMap : rows;
     const commit = () => {
         const written = writeMapEntries(getPath(properties, field.key), rows, field.mapShape || 'string', field.uniquePropertyNames);
         setPath(properties, field.key, written);
@@ -325,7 +335,7 @@ function KeyValueEditor({ properties, field, onChange, disabled }) {
     };
     return (React.createElement("div", { style: disabled ? { opacity: 0.6 } : undefined },
         rows.map((row, i) => (React.createElement("div", { key: i, className: "flex gap-1.5 mb-1.5" },
-            field.uniquePropertyNames ? React.createElement(PropertyNameInput, { row: row, rows: rows, commit: commit, disabled: disabled }) :
+            field.uniquePropertyNames ? React.createElement(PropertyNameInput, { row: row, rows: rows, owner: owner, commit: commit, disabled: disabled }) :
                 React.createElement("input", { type: "text", value: row[0], placeholder: "Name", className: "flex-1", disabled: disabled, onChange: (e) => { row[0] = e.target.value; tick(); commit(); } }),
             React.createElement("input", { type: "text", value: row[1], placeholder: "Value", className: "flex-[2]", disabled: disabled, onChange: (e) => { row[1] = e.target.value; tick(); commit(); } }),
             React.createElement("button", { type: "button", className: "icon-btn", title: "Remove", disabled: disabled, onClick: () => { rows.splice(i, 1); commit(); tick(); } },

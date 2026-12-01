@@ -78,3 +78,55 @@ for (const editor of ['edit', 'guided']) {
         await expect(name).toHaveValue('kept-on-reload');
     });
 }
+
+for (const tab of ['Source', 'Destinations']) {
+    test(`a JMS name draft stays open across channel editor tabs on ${tab}`, async ({ page }) => {
+        const id = `jms-property-tabs-${tab.toLowerCase()}`;
+        const map = () => ({ '@class': 'linked-hash-map', entry: [
+            { string: ['brokerURL', 'primary'] }, { string: ['clientID', 'client'] }
+        ] });
+        const listener = CASES.find(connector => connector.name === 'JMS Listener')!;
+        const sender = CASES.find(connector => connector.name === 'JMS Sender')!;
+        const channel = makeChannel(id, {
+            source: { transportName: listener.name, properties: { ...listener.properties(), connectionProperties: map() } },
+            destination: { transportName: sender.name, properties: { ...sender.properties(), connectionProperties: map() } }
+        });
+        await mockEngine(page, {
+            [`GET /channels/${id}`]: { channel },
+            'GET /connectors/jms/templates': { 'linked-hash-map': {} }
+        });
+        await page.goto('/dashboard');
+        await page.evaluate(async path => {
+            const routerModule = '/core/router.js';
+            const router = await import(routerModule);
+            router.navigate(path);
+        }, `/channels/${id}/edit`);
+        const name = page.getByPlaceholder('Name', { exact: true }).first();
+        const open = async () => {
+            await page.getByRole('tab', { name: tab, exact: true }).click();
+            if (tab === 'Destinations') await page.getByRole('cell', { name: sender.name, exact: true }).first().click();
+            await expect(name).toBeVisible();
+        };
+        await open();
+        await expect(name).toHaveValue('brokerURL');
+
+        await name.fill('renamed');
+        await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+        await expect(name).toHaveCount(0);
+        expect(await preventsClose(page)).toBe(false);
+        await open();
+        await expect(name).toHaveValue('renamed');
+        expect(await preventsClose(page)).toBe(true);
+        await name.press('Escape');
+        await expect(name).toHaveValue('brokerURL');
+        expect(await preventsClose(page)).toBe(false);
+
+        await name.fill('accepted');
+        await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+        await open();
+        await expect(name).toHaveValue('accepted');
+        await name.press('Enter');
+        await expect(name).toHaveValue('accepted');
+        expect(await preventsClose(page)).toBe(true);
+    });
+}
