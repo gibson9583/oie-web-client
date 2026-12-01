@@ -10,6 +10,7 @@
 import { React } from './react-platform.js';
 import { h, clear, select, icon, checkbox, toast, confirmDialog, promptDialog } from '@oie/web-ui';
 import * as api from '../core/api.js';
+import { captureEngineSession, engineContext } from '../core/engine-fetch.js';
 import { parseStringObjectMapXml } from '../core/message-xml.js';
 import {
     ConnectorForm, asBool, YES_NO, writeMapEntries, apiErrorMessage,
@@ -64,41 +65,54 @@ const PREDEFINED_NAMES = Object.keys(PREDEFINED_TEMPLATES);
 const isPredefined = (name: any) => Object.prototype.hasOwnProperty.call(PREDEFINED_TEMPLATES, name);
 const cloneMap = (m: any) => (m && typeof m === 'object' ? JSON.parse(JSON.stringify(m)) : { '@class': 'linked-hash-map' });
 
-/* Server templates fetched once and cached for the editor's lifetime; the cache
-   is invalidated on save/delete so the dropdown reflects the change. */
 type ServerTemplates = ReturnType<typeof parseStringObjectMapXml>;
-let templatesPromise: Promise<ServerTemplates> | null = null;
-function loadServerTemplates() {
-    if (!templatesPromise) {
-        // The engine's JSON bridge coerces string keys and property values before they reach the browser.
-        templatesPromise = api.getXml('/connectors/jms/templates')
-            .then(parseStringObjectMapXml)
-            .catch(() => new Map());   // servlet absent / unreachable -> predefined only
-    }
-    return templatesPromise;
-}
+let templateModel: { context: string; templates: ServerTemplates; pending: Promise<void> };
 
 /* "Connection Templates" control: a template dropdown + Load / Save / Delete. */
 function connectionTemplatesField() {
-    let selected = '';          // persists across form repaints (field built once)
-    let serverTemplates: ServerTemplates = new Map();
+    const context = engineContext();
+    if (templateModel?.context !== context) {
+        templateModel = { context, templates: new Map(), pending: Promise.resolve() };
+    }
+    const model = templateModel;
+    let wrap: HTMLElement;
     return {
         label: 'Connection Template', type: 'custom', span: true,
         render: (p: any, ctx: any) => {
-            const wrap = h('div', { class: 'flex items-center gap-1.5 flex-wrap' });
-            const names = () => PREDEFINED_NAMES.concat(Array.from(serverTemplates.keys()).filter(name => !isPredefined(name)));
-            const templateFor = (name: string) => (isPredefined(name) ? PREDEFINED_TEMPLATES[name] : serverTemplates.get(name));
+            if (wrap) return wrap; // Keep the mounted control when another form field changes.
+            wrap = h('div', { class: 'flex items-center gap-1.5 flex-wrap' });
+            let selected = '';
+            let ready = false;
+            let pendingUpdates = 0;
+            const assertSession = captureEngineSession();
+            const names = () => PREDEFINED_NAMES.concat(Array.from(model.templates.keys()).filter(name => !isPredefined(name)));
+            const templateFor = (name: string) => (isPredefined(name) ? PREDEFINED_TEMPLATES[name] : model.templates.get(name));
+
+            // Swing finishes each servlet call before the next panel reads or changes its shared list.
+            function updateModel(action: () => Promise<void>) {
+                pendingUpdates++;
+                paint();
+                model.pending = model.pending.then(() => {
+                    assertSession();
+                    return action();
+                }).catch(e => { toast(apiErrorMessage(e), 'error'); }).finally(() => {
+                    ready = true;
+                    pendingUpdates--;
+                    paint();
+                });
+                return model.pending;
+            }
 
             function paint() {
                 clear(wrap);
                 const sel = select(
                     [{ value: '', label: '— Select a template —' }, ...names().map(name => ({ value: name, label: name }))],
-                    selected, { onChange: (e: any) => { selected = e.target.value; paint(); } });
+                    selected, { disabled: !ready, onChange: (e: any) => { selected = e.target.value; paint(); } });
                 sel.style.width = '240px';
                 wrap.append(
                     sel,
                     h('button.btn', { type: 'button', disabled: !selected, onClick: applyTemplate }, 'Load'),
-                    h('button.btn', { type: 'button', onClick: saveTemplate }, 'Save'),
+                    h('button.btn', { type: 'button', disabled: pendingUpdates > 0, onClick: saveTemplate }, 'Save'),
                     h('button.btn', { type: 'button', disabled: !selected || isPredefined(selected), onClick: deleteTemplate }, icon('x'), 'Delete'));
             }
 
@@ -122,7 +136,7 @@ function connectionTemplatesField() {
                 const name = raw ? raw.trim() : '';
                 if (!name) return;
                 if (isPredefined(name)) { toast(`"${name}" is a reserved template and cannot be overwritten.`, 'warn'); return; }
-                if (serverTemplates.has(name) && !(await confirmDialog('Save Connection Template', `Overwrite the existing template "${name}"?`, { danger: true, okLabel: 'Overwrite' }))) return;
+                if (model.templates.has(name) && !(await confirmDialog('Save Connection Template', `Overwrite the existing template "${name}"?`, { danger: true, okLabel: 'Overwrite' }))) return;
                 const body = {
                     useJndi: asBool(p.useJndi),
                     jndiProviderUrl: p.jndiProviderUrl ?? '',
@@ -131,35 +145,32 @@ function connectionTemplatesField() {
                     connectionFactoryClass: p.connectionFactoryClass ?? '',
                     connectionProperties: cloneMap(p.connectionProperties)
                 };
-                try {
+                await updateModel(async () => {
                     await api.put(`/connectors/jms/templates/${encodeURIComponent(name)}`, body, { wrapKey: TEMPLATE_CLASS });
-                    templatesPromise = null;
-                    serverTemplates = await loadServerTemplates();
+                    model.templates.set(name, body);
                     selected = name;
-                    paint();
                     toast('Connection template saved');
-                } catch (e) { toast(apiErrorMessage(e), 'error'); }
+                });
             }
 
             async function deleteTemplate() {
                 const name = selected;
                 if (!name || isPredefined(name)) return;
                 if (!(await confirmDialog('Delete Template', `Delete the connection template "${name}"?`, { danger: true, okLabel: 'Delete' }))) return;
-                try {
+                await updateModel(async () => {
                     await api.del(`/connectors/jms/templates/${encodeURIComponent(name)}`);
                     const index = names().indexOf(name);
-                    templatesPromise = null;
-                    serverTemplates = await loadServerTemplates();
+                    model.templates.delete(name);
                     if (selected === name) {
                         const remaining = names();
                         selected = index < 0 ? '' : remaining[Math.min(index, remaining.length - 1)];
                     }
-                    paint();
-                } catch (e) { toast(apiErrorMessage(e), 'error'); }
+                });
             }
 
-            paint();
-            loadServerTemplates().then(list => { serverTemplates = list; paint(); });
+            updateModel(async () => {
+                model.templates = parseStringObjectMapXml(await api.getXml('/connectors/jms/templates'));
+            });
             return wrap;
         }
     };
