@@ -341,6 +341,7 @@ export function promptDialog(title, label, initial = '') {
         });
         input.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') {
+                e.preventDefault();
                 resolve(input.value);
                 m.close();
             }

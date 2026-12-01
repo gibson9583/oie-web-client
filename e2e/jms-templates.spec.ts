@@ -61,6 +61,7 @@ for (const connector of ['JMS Listener', 'JMS Sender'] as const) {
         const load = async (name: string) => {
             await sel.selectOption(name);
             await button('Load').click();
+            await dialog.getByRole('button', { name: 'Load', exact: true }).click();
         };
         await expect(options).toHaveText([...predefined, ...names]);
         await load('1');
@@ -101,6 +102,7 @@ test('deleting the last saved template refreshes the dropdown to the predefined 
     await expect(sel.locator('option')).toHaveText([...predefined, 'only_one']);
     await sel.selectOption('only_one');
     await sel.locator('..').getByRole('button', { name: 'Load', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Load', exact: true }).click();
     await expect(page.locator('[data-fkey="connectionFactoryClass"]').first()).toHaveValue('cf.only_one');
     await sel.selectOption('only_one');
     await sel.locator('..').getByRole('button', { name: 'Delete', exact: true }).click();
@@ -111,31 +113,73 @@ test('deleting the last saved template refreshes the dropdown to the predefined 
     expect(templates.size).toBe(0);
 });
 
-test('Delete uses the confirmed name when a pending Save selects another template', async ({ page }) => {
-    const templates: Templates = new Map([['Retired', template('cf.retired')]]);
-    const sel = await openPanel(page, 'JMS Sender', templates);
-    await sel.selectOption('Retired');
+test('Load and Save confirm before they replace connection settings or a saved template', async ({ page }) => {
+    const templates: Templates = new Map([['Broker', template('cf.broker')]]);
+    const sel = await openPanel(page, 'JMS Listener', templates);
     const dialog = page.getByRole('dialog');
     const button = (name: string) => sel.locator('..').getByRole('button', { name, exact: true });
-    let release!: () => void;
-    const pending = new Promise<void>(resolve => { release = resolve; });
-    await page.route(url => url.pathname === '/api' + templatesPath, async route => {
-        await pending;
-        await route.fallback();
-    }, { times: 1 });
-    try {
+    const field = page.locator('[data-fkey="connectionFactoryClass"]').first();
+    const puts: string[] = [];
+    page.on('request', req => { if (req.method() === 'PUT') puts.push(requestName(req)); });
+
+    await sel.selectOption('ActiveMQ');
+    await button('Load').click();
+    await expect(dialog).toContainText('Overwrite the current connection settings with the template "ActiveMQ"?');
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(field).toHaveValue('org.example.CF');
+    await sel.selectOption('Broker');
+    await button('Load').click();
+    await dialog.getByRole('button', { name: 'Load', exact: true }).click();
+    await expect(field).toHaveValue('cf.broker');
+
+    await field.fill('changed.Factory');
+    for (const [submit, choice] of [['OK', 'Cancel'], ['Enter', 'Overwrite']]) {
         await button('Save').click();
-        await dialog.getByRole('textbox').fill('Replacement');
-        const refresh = page.waitForRequest(req => new URL(req.url()).pathname === '/api' + templatesPath);
-        await dialog.getByRole('button', { name: 'OK', exact: true }).click();
-        await refresh;
-        await button('Delete').click();
-        await expect(dialog).toContainText('"Retired"');
-        release();
-        await expect(sel).toHaveValue('Replacement');
-        await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
-        await expect(sel.locator('option')).toHaveText([...predefined, 'Replacement']);
-        await expect(sel).toHaveValue('Replacement');
-        expect([...templates.keys()]).toEqual(['Replacement']);
-    } finally { release(); }
+        await expect(dialog.getByRole('textbox')).toHaveValue('Broker');
+        if (submit === 'Enter') await dialog.getByRole('textbox').press('Enter');
+        else await dialog.getByRole('button', { name: submit, exact: true }).click();
+        await expect(dialog).toContainText('Overwrite the existing template "Broker"?');
+        await dialog.getByRole('button', { name: choice, exact: true }).click();
+    }
+    await expect.poll(() => templates.get('Broker')?.connectionFactoryClass).toBe('changed.Factory');
+    expect(puts).toEqual(['Broker']);
+
+    await button('Save').click();
+    await dialog.getByRole('textbox').fill('Fresh');
+    await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(sel).toHaveValue('Fresh');
+    expect(puts).toEqual(['Broker', 'Fresh']);
 });
+
+for (const action of ['Load', 'Delete'] as const) {
+    test(`${action} uses the confirmed name when a pending Save selects another template`, async ({ page }) => {
+        const templates: Templates = new Map([['Retired', template('cf.retired')]]);
+        const sel = await openPanel(page, 'JMS Sender', templates);
+        await sel.selectOption('Retired');
+        const dialog = page.getByRole('dialog');
+        const button = (name: string) => sel.locator('..').getByRole('button', { name, exact: true });
+        let release!: () => void;
+        const pending = new Promise<void>(resolve => { release = resolve; });
+        await page.route(url => url.pathname === '/api' + templatesPath, async route => {
+            await pending;
+            await route.fallback();
+        }, { times: 1 });
+        try {
+            await button('Save').click();
+            await dialog.getByRole('textbox').fill('Replacement');
+            const refresh = page.waitForRequest(req => new URL(req.url()).pathname === '/api' + templatesPath);
+            await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+            await refresh;
+            await button(action).click();
+            await expect(dialog).toContainText('"Retired"');
+            release();
+            await expect(sel).toHaveValue('Replacement');
+            await dialog.getByRole('button', { name: action, exact: true }).click();
+            if (action === 'Load') await expect(page.locator('[data-fkey="connectionFactoryClass"]').first()).toHaveValue('cf.retired');
+            else await expect(sel.locator('option')).toHaveText([...predefined, 'Replacement']);
+            await expect(sel).toHaveValue('Replacement');
+            expect([...templates.keys()]).toEqual(action === 'Load' ? ['Retired', 'Replacement'] : ['Replacement']);
+        } finally { release(); }
+    });
+}

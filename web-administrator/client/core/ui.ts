@@ -428,7 +428,7 @@ export function promptDialog(title: string, label: string, initial = ''): Promis
             ]
         });
         input.addEventListener('keydown', (e: KeyboardEvent) => {
-            if (e.key === 'Enter') { resolve(input.value); m.close(); }
+            if (e.key === 'Enter') { e.preventDefault(); resolve(input.value); m.close(); }
         });
         // No deferred focus() here: modal() focuses the first form field as it
         // mounts. A setTimeout focus can land mid-keystroke and yank the caret

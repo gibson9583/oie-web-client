@@ -83,8 +83,11 @@ function connectionTemplatesField() {
                 sel.style.width = '240px';
                 wrap.append(sel, h('button.btn', { type: 'button', disabled: !selected, onClick: applyTemplate }, 'Load'), h('button.btn', { type: 'button', onClick: saveTemplate }, 'Save'), h('button.btn', { type: 'button', disabled: !selected || isPredefined(selected), onClick: deleteTemplate }, icon('x'), 'Delete'));
             }
-            function applyTemplate() {
-                const tpl = templateFor(selected);
+            async function applyTemplate() {
+                const name = selected;
+                if (!(await confirmDialog('Load Template', `Overwrite the current connection settings with the template "${name}"?`, { okLabel: 'Load' })))
+                    return;
+                const tpl = templateFor(name);
                 if (!tpl) {
                     toast('That template no longer exists on the server.', 'warn');
                     return;
@@ -107,6 +110,8 @@ function connectionTemplatesField() {
                     toast(`"${name}" is a reserved template and cannot be overwritten.`, 'warn');
                     return;
                 }
+                if (serverTemplates.has(name) && !(await confirmDialog('Save Connection Template', `Overwrite the existing template "${name}"?`, { danger: true, okLabel: 'Overwrite' })))
+                    return;
                 const body = {
                     useJndi: asBool(p.useJndi),
                     jndiProviderUrl: p.jndiProviderUrl ?? '',
