@@ -9,7 +9,7 @@
  * that have not reached the channel model yet.
  */
 const checks = new Map();
-/** Registers a synchronous dirty check and an optional draft commit for navigation. */
+/** Registers a synchronous dirty check and an optional draft commit for an explicit save. */
 export function registerUnsavedCheck(fn, commit) {
     checks.set(fn, commit);
     return () => checks.delete(fn);

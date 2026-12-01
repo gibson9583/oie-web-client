@@ -25,7 +25,7 @@ import { toast, confirmDialog, errorModal } from '@oie/web-ui';
 import { platform } from '@oie/web-shell';
 import * as store from '../../core/store.js';
 import * as router from '../../core/router.js';
-import { commitPendingEdits } from '../../core/unsaved.js';
+import { commitPendingEdits, hasUnsavedWork } from '../../core/unsaved.js';
 import { dataTypeDef, dataTypeList } from '../../datatypes/index.js';
 import { getPref } from '../../core/prefs.js';
 import { PluginSlot } from '../plugin-slot.jsx';
@@ -824,7 +824,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
     async function saveChannelUnlocked(deploy: any) {
         const isCurrent = channelSessionActive();
         if (!isCurrent()) return false;
-        commitPendingEdits();
+        if (!deploy) commitPendingEdits();
         const probs = allProblems();
         if (probs.length) {
             const s = firstProblemStep();
@@ -898,11 +898,14 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
         const isCurrent = channelSessionActive();
         if (!isCurrent()) return;
         if (actionRef.current || store.getState('editorSave')) return;
-        commitPendingEdits();
-        if (dirtyRef.current) return finish(true);
         actionRef.current = true;
-        setDeploying(true);
         try {
+            // An open property edit has not reached the saved channel.
+            if (hasUnsavedWork()) {
+                const confirmed = await confirmDialog('Deploy Channel', `Deploy “${channel.name}” with its saved settings?`, { okLabel: 'Deploy' });
+                if (!isCurrent() || !confirmed) return;
+            }
+            setDeploying(true);
             const ok = await withEditorSave(async () => {
                 await api.engine.deploy(channel.id);
                 return isCurrent();

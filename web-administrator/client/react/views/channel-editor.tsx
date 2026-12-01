@@ -2760,12 +2760,13 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         }
     }
 
-    function save() { return withEditorSave(saveUnlocked); }
+    function save() { return withEditorSave(() => saveUnlocked(true)); }
+    function saveForDeploy() { return withEditorSave(() => saveUnlocked(false)); }
 
-    async function saveUnlocked() {
+    async function saveUnlocked(acceptPendingEdits: boolean) {
         const isCurrent = channelSessionActive();
         if (!isCurrent()) return false;
-        commitPendingEdits();
+        if (acceptPendingEdits) commitPendingEdits();
         const problems = [...oie.validateChannel(channel), ...validateConnectors()];
         if (problems.length) {
             highlightInvalidFields();
@@ -2811,7 +2812,6 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         const isCurrent = channelSessionActive();
         if (!isCurrent()) return;
         if (store.getState('editorSave')) return;
-        commitPendingEdits();
         // Match the Swing channel-view deploy (Frame.doDeployFromChannelView):
         // unsaved changes prompt to save-and-deploy; otherwise a plain confirm.
         if (isDirty()) {
@@ -2819,7 +2819,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
                 `Save and deploy ${describeTargets('channel', [channel])}? Unsaved changes will be saved before deployment.`,
                 { okLabel: 'Save and Deploy' });
             if (!isCurrent() || !confirmed) return;
-            const saved = await save();
+            const saved = await saveForDeploy();
             if (!isCurrent() || !saved) return;
         } else {
             const confirmed = await confirmDialog('Deploy Channel', `Deploy ${describeTargets('channel', [channel])}?`, { okLabel: 'Deploy' });
@@ -2942,7 +2942,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
 
     /* ---- task surface ---- */
 
-    actionsRef.current = { save, validateConnector, validateChannelScripts, deploy, openDebugDeployModal: () => openDebugDeployModal(channel, save), exportChannel };
+    actionsRef.current = { save, validateConnector, validateChannelScripts, deploy, openDebugDeployModal: () => openDebugDeployModal(channel, saveForDeploy), exportChannel };
     apiRef.current = {
         taskState: () => ({
             dirty: isDirty(),
@@ -2951,7 +2951,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         }),
         handlers: {
             save, validateConnector, deploy,
-            openDebugDeployModal: () => openDebugDeployModal(channel, save),
+            openDebugDeployModal: () => openDebugDeployModal(channel, saveForDeploy),
             exportChannel, backToChannels,
             gotoElements, withCount,
             sourceImport: importSourceConnector,

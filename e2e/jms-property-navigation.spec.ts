@@ -1,10 +1,20 @@
-import type { Page } from '@playwright/test';
+import type { Page, Request } from '@playwright/test';
 import { test, expect } from './base.js';
 import { CASES, makeChannel } from './connector-fixtures.js';
 import { mockEngine } from './mock.js';
 
 const preventsClose = (page: Page) => page.evaluate(() =>
     !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+
+async function openSource(page: Page, route: string, editor: string) {
+    await page.evaluate(async path => {
+        const routerModule = '/core/router.js';
+        const router = await import(routerModule);
+        router.navigate(path);
+    }, route);
+    if (editor === 'guided') await page.locator('.wiz-steps').getByRole('button', { name: 'Source', exact: true }).click();
+    else await page.getByRole('tab', { name: 'Source', exact: true }).click();
+}
 
 for (const editor of ['edit', 'guided']) {
     test(`JMS name drafts are protected until accepted or discarded in ${editor}`, async ({ page }) => {
@@ -27,17 +37,8 @@ for (const editor of ['edit', 'guided']) {
             'GET /connectors/jms/templates': { 'linked-hash-map': {} }
         });
         await page.goto('/dashboard');
-        const openSource = async () => {
-            await page.evaluate(async path => {
-                const routerModule = '/core/router.js';
-                const router = await import(routerModule);
-                router.navigate(path);
-            }, route);
-            if (editor === 'guided') await page.locator('.wiz-steps').getByRole('button', { name: 'Source', exact: true }).click();
-            else await page.getByRole('tab', { name: 'Source', exact: true }).click();
-        };
         const name = page.getByPlaceholder('Name', { exact: true }).first();
-        await openSource();
+        await openSource(page, route, editor);
         await expect(name).toHaveValue('brokerURL');
         await name.click();
         await name.fill('CLIENTid');
@@ -52,12 +53,25 @@ for (const editor of ['edit', 'guided']) {
         await name.fill('renamed');
         await expect(name).toBeFocused();
         expect(await preventsClose(page)).toBe(true);
+        // An unfinished cell alone does not mark the Swing channel dirty.
+        await page.goBack();
+        await expect(page).toHaveURL(/\/dashboard$/);
+        await expect(name).toHaveCount(0);
+        expect(writes).toBe(0);
+        await openSource(page, route, editor);
+        await expect(name).toHaveValue('brokerURL');
+
+        const value = page.getByPlaceholder('Value', { exact: true }).last();
+        await value.fill('changed-client');
+        await name.fill('renamed');
         await page.goBack();
         const unsaved = page.getByRole('dialog', { name: editor === 'guided' ? 'Unsaved channel' : 'Unsaved Changes', exact: true });
         await unsaved.getByRole('button', { name: 'Cancel', exact: true }).click();
         await expect(page).toHaveURL(new RegExp(`${route}$`));
         await expect(name).toHaveValue('renamed');
-        expect(await preventsClose(page)).toBe(true);
+        await name.press('Escape');
+        await expect(name).toHaveValue('brokerURL');
+        await expect(value).toHaveValue('changed-client');
 
         await page.goBack();
         await unsaved.getByRole('button', { name: editor === 'guided' ? 'Discard' : "Don't Save", exact: true }).click();
@@ -65,7 +79,7 @@ for (const editor of ['edit', 'guided']) {
         await expect(name).toHaveCount(0);
         expect(await preventsClose(page)).toBe(false);
         expect(writes).toBe(0);
-        await openSource();
+        await openSource(page, route, editor);
         await expect(name).toHaveValue('brokerURL');
 
         await name.click();
@@ -89,6 +103,59 @@ for (const editor of ['edit', 'guided']) {
         const stored = (await write).postDataJSON().channel.sourceConnector.properties.connectionProperties.entry;
         expect(stored[0].string).toEqual(['saved-by-channel', 'primary']);
     });
+}
+
+for (const editor of ['edit', 'guided']) {
+    for (const dirty of [false, true]) {
+        test(`Deploy uses committed JMS property names in ${editor} with a ${dirty ? 'dirty' : 'clean'} channel`, async ({ page }) => {
+            const id = 'jms-property-deploy';
+            const listener = CASES.find(connector => connector.name === 'JMS Listener')!;
+            const channel = makeChannel(id, { source: {
+                transportName: listener.name,
+                properties: {
+                    ...listener.properties(),
+                    connectionProperties: { '@class': 'linked-hash-map', entry: [{ string: ['brokerURL', 'primary'] }] }
+                }
+            } });
+            const operations: string[] = [];
+            const savedProperties: string[][] = [];
+            await mockEngine(page, {
+                [`GET /channels/${id}`]: { channel },
+                [`PUT /channels/${id}`]: (request: Request) => {
+                    operations.push('save');
+                    const { sourceConnector } = request.postDataJSON().channel;
+                    savedProperties.push(sourceConnector.properties.connectionProperties.entry[0].string);
+                    return 'true';
+                },
+                [`POST /channels/${id}/_deploy`]: () => { operations.push('deploy'); return true; },
+                'GET /connectors/jms/templates': { 'linked-hash-map': {} }
+            });
+            await page.goto('/dashboard');
+            await openSource(page, `/channels/${id}/${editor}`, editor);
+            if (dirty) await page.getByPlaceholder('Value', { exact: true }).first().fill('changed');
+            const name = page.getByPlaceholder('Name', { exact: true }).first();
+            await name.fill('unfinished-name');
+            const deploy = page.getByRole('button', { name: editor === 'edit' ? 'Deploy Channel' : dirty ? 'Save & Deploy' : 'Deploy', exact: true });
+            await deploy.click();
+            if (editor === 'edit' || !dirty) {
+                const dialog = page.getByRole('dialog', { name: 'Deploy Channel', exact: true });
+                const confirm = dirty ? 'Save and Deploy' : 'Deploy';
+                await expect(dialog.getByRole('button', { name: confirm, exact: true })).toBeVisible();
+                expect(operations).toEqual([]);
+                if (!dirty) {
+                    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+                    await name.press('Escape');
+                    await expect(name).toHaveValue('brokerURL');
+                    await name.fill('unfinished-name');
+                    await deploy.click();
+                }
+                await dialog.getByRole('button', { name: confirm, exact: true }).click();
+            }
+            await expect(page).toHaveURL(/\/dashboard$/);
+            expect(operations).toEqual(dirty ? ['save', 'deploy'] : ['deploy']);
+            expect(savedProperties).toEqual(dirty ? [['brokerURL', 'changed']] : []);
+        });
+    }
 }
 
 for (const editor of ['edit', 'guided']) {

@@ -426,6 +426,30 @@ test('Load and Save confirm before they replace connection settings or a saved t
     expect(puts).toEqual(['Broker', 'Fresh']);
 });
 
+test('canceling a template overwrite returns keyboard focus to Save', async ({ page }) => {
+    const templates: Templates = new Map([['Broker', template('cf.broker')]]);
+    const requests = templateRequests(page);
+    const sel = await openPanel(page, 'JMS Listener', templates);
+    const save = sel.locator('..').getByRole('button', { name: 'Save', exact: true });
+    const dialog = page.getByRole('dialog', { name: 'Save Connection Template' });
+    await sel.selectOption('Broker');
+    await save.focus();
+
+    for (const key of ['Escape', 'Enter']) {
+        await page.keyboard.press('Enter');
+        await expect(dialog.getByRole('textbox')).toBeFocused();
+        await page.keyboard.press('Enter');
+        await expect(dialog.getByRole('button', { name: 'Overwrite' })).toBeVisible();
+        await expect(dialog.getByRole('textbox')).toHaveCount(0);
+        if (key === 'Enter') await dialog.getByRole('button', { name: 'Cancel' }).focus();
+        await page.keyboard.press(key);
+        await expect(dialog).toHaveCount(0);
+        await expect(save).toBeFocused();
+    }
+
+    expect(requests).toEqual([`GET /api${templatesPath}`]);
+});
+
 for (const action of ['Load', 'Delete'] as const) {
     test(`${action} uses the confirmed name when a pending Save selects another template`, async ({ page }) => {
         const templates: Templates = new Map([['Retired', template('cf.retired')]]);

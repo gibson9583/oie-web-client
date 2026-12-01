@@ -30,7 +30,7 @@ import { captureEngineSession, discardEngineResponses } from '../core/engine-fet
 import { migrateLegacyCache } from '../core/cache-migration.js';
 import { getAnchor, describeRef } from '../core/compare.js';
 import { registerLoginAuthenticators } from './login-authenticators.js';
-import { commitPendingEdits, hasUnsavedWork } from '../core/unsaved.js';
+import { hasUnsavedWork } from '../core/unsaved.js';
 import { purgeChannelDrafts } from '../core/channel-draft.js';
 import { queryClient } from './queries';
 import { resetPaneCollapsed } from './ui';
@@ -395,8 +395,6 @@ function startEngine() {
 
         router.setGuard(async (ctx: any) => {
             if (store.getState('editorSave')) return false;
-            // History navigation can reach the guard while an input still has focus.
-            commitPendingEdits();
             const guard = store.getState('navGuard');
             if (typeof guard === 'function') {
                 draftPrompt?.close();

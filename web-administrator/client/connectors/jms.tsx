@@ -234,10 +234,12 @@ function connectionTemplatesField() {
                     try { assertSession(); } catch { return; }
                     name = '';
                 }
+                let canceledOverwrite = false;
                 await updateModel(async () => {
                     if (model.templates.has(name)) {
                         if (!wrap.isConnected) return;
                         const overwrite = await confirmDialog('Save Connection Template', `Overwrite the existing template "${templateLabel(name)}"?`, { danger: true, okLabel: 'Overwrite' });
+                        canceledOverwrite = !overwrite;
                         if (!overwrite || !wrap.isConnected) return;
                     }
                     assertSession();
@@ -252,6 +254,15 @@ function connectionTemplatesField() {
                     model.templates.set(name, body);
                     selected = name;
                 }, name);
+                if (canceledOverwrite) {
+                    // The confirmation may have captured focus from the name prompt.
+                    // Wait until the dialog has closed and Save is enabled again.
+                    requestAnimationFrame(() => {
+                        if (save.isConnected && !save.disabled && document.activeElement === document.body) {
+                            save.focus({ preventScroll: true });
+                        }
+                    });
+                }
             }
 
             async function deleteTemplate() {

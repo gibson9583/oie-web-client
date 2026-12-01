@@ -10,7 +10,7 @@
 
 const checks = new Map<() => boolean, (() => void) | undefined>();
 
-/** Registers a synchronous dirty check and an optional draft commit for navigation. */
+/** Registers a synchronous dirty check and an optional draft commit for an explicit save. */
 export function registerUnsavedCheck(fn: () => boolean, commit?: () => void): () => void {
     checks.set(fn, commit);
     return () => checks.delete(fn);
