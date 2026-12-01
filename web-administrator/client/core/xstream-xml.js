@@ -3,14 +3,17 @@
 // XML parsers reject them. Its writer uses them for stored Java strings.
 const xstreamOnlyCharacters = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/gu;
 const numericReference = (character) => `&#${character.charCodeAt(0)};`;
+export function hasXStreamOnlyCharacters(text) {
+    return text.search(xstreamOnlyCharacters) !== -1;
+}
 export function requiresXStreamCharacterReferences(text) {
-    return text.includes('\r') || text.search(xstreamOnlyCharacters) !== -1;
+    return text.includes('\r') || hasXStreamOnlyCharacters(text);
 }
 /** Encode XStream attributes, repeated elements and text without normalizing line endings. */
 export function toXStreamXml(root, body, model, { allowXStreamCharacterReferences = false } = {}) {
     const escape = (value) => {
         const text = String(value ?? '');
-        if (/[\uD800-\uDFFF]/u.test(text) || (!allowXStreamCharacterReferences && text.search(xstreamOnlyCharacters) !== -1)) {
+        if (/[\uD800-\uDFFF]/u.test(text) || (!allowXStreamCharacterReferences && hasXStreamOnlyCharacters(text))) {
             throw new Error(`This ${model} contains a character the engine cannot reload.`);
         }
         const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')

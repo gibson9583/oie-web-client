@@ -181,8 +181,26 @@ let modalSeq = 0; // unique ids for aria-labelledby
 let dialogRenderer = null;
 /** Register the app's dialog renderer. Pass null to fall back to the DOM one. */
 export function setDialogRenderer(fn) { dialogRenderer = fn; }
-export function modal(opts) {
-    return dialogRenderer ? dialogRenderer(opts) : domModal(opts);
+export function modal({ signal, ...opts }) {
+    const render = dialogRenderer || domModal;
+    if (!signal)
+        return render(opts);
+    if (signal.aborted) {
+        opts.onClose?.();
+        return { el: document.createElement('div'), close() { } };
+    }
+    let closed = false;
+    const onAbort = () => handle.close();
+    const handle = render({ ...opts, onClose: () => {
+            closed = true;
+            signal.removeEventListener('abort', onAbort);
+            opts.onClose?.();
+        } });
+    if (signal.aborted)
+        handle.close();
+    else if (!closed)
+        signal.addEventListener('abort', onAbort, { once: true });
+    return handle;
 }
 function domModal({ title, body, buttons = [], size = '', onClose, label }) {
     const overlay = h('div.modal-overlay');
@@ -314,10 +332,11 @@ function syncAppHidden() {
     else
         app.removeAttribute('aria-hidden');
 }
-export function confirmDialog(title, message, { danger = false, okLabel = 'OK' } = {}) {
+export function confirmDialog(title, message, { danger = false, okLabel = 'OK', signal } = {}) {
     return new Promise(resolve => {
         modal({
             title,
+            signal,
             body: h('div', { style: { overflowWrap: 'anywhere' } }, String(message)),
             onClose: () => resolve(false),
             buttons: [
@@ -327,16 +346,23 @@ export function confirmDialog(title, message, { danger = false, okLabel = 'OK' }
         });
     });
 }
-export function promptDialog(title, label, initial = '') {
+export function promptDialog(title, label, initial = '', { signal, preserveInitialValue = false } = {}) {
     return new Promise(resolve => {
         const input = h('input', { type: 'text', value: initial });
+        let edited = false;
+        if (preserveInitialValue)
+            input.addEventListener('input', () => { edited = true; });
+        // Single-line inputs remove CR and LF from the DOM value. An untouched
+        // prompt can still refer to the exact engine value it was opened with.
+        const value = () => preserveInitialValue && !edited ? initial : input.value;
         const m = modal({
             title,
+            signal,
             body: h('div.field', h('label', { style: { overflowWrap: 'anywhere' } }, label), input),
             onClose: () => resolve(null),
             buttons: [
                 { label: 'Cancel', onClick: () => { resolve(null); } },
-                { label: 'OK', primary: true, onClick: () => { resolve(input.value); } }
+                { label: 'OK', primary: true, onClick: () => { resolve(value()); } }
             ]
         });
         input.addEventListener('keydown', (e) => {
@@ -344,7 +370,7 @@ export function promptDialog(title, label, initial = '') {
             if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229)
                 return;
             e.preventDefault();
-            resolve(input.value);
+            resolve(value());
             m.close();
         });
         // No deferred focus() here: modal() focuses the first form field as it

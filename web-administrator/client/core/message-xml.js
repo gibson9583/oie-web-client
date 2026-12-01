@@ -81,7 +81,7 @@ export function parseMessageDocument(text) {
     walk(root);
     return doc;
 }
-function readElement(node) {
+export function readXStreamElement(node, readScalar = scalar) {
     // A null prototype keeps arbitrary engine map/metadata names, including
     // __proto__ and constructor, as data without invoking object setters.
     const result = Object.create(null);
@@ -89,7 +89,7 @@ function readElement(node) {
         result['@' + attribute.name] = attribute.value;
     for (const child of node.children) {
         const key = child.tagName;
-        const value = readElement(child);
+        const value = readXStreamElement(child, readScalar);
         if (!Object.hasOwn(result, key))
             result[key] = value;
         else if (Array.isArray(result[key]))
@@ -101,7 +101,7 @@ function readElement(node) {
         .filter(child => child.nodeType === 3 || child.nodeType === 4)
         .map(child => child.textContent || '').join('');
     if (!node.children.length && !node.attributes.length)
-        return scalar(node, text);
+        return readScalar(node, text);
     if (text && (!node.children.length || text.trim()))
         result.$ = text;
     return result;
@@ -124,8 +124,8 @@ export function parseStringObjectMapXml(text, expectedRoot) {
             entries.set(name, null);
             continue;
         }
-        const object = readElement(value);
-        if (typeof object !== 'object')
+        const object = readXStreamElement(value);
+        if (!object || typeof object !== 'object')
             throw invalid();
         entries.set(name, object);
     }
@@ -134,7 +134,7 @@ export function parseStringObjectMapXml(text, expectedRoot) {
 function parseMessageElement(root) {
     if (root.tagName !== 'message')
         throw new Error('Engine returned invalid message XML');
-    const result = readElement(root);
+    const result = readXStreamElement(root);
     if (!result || typeof result !== 'object')
         throw new Error('Engine returned invalid message XML');
     return result;

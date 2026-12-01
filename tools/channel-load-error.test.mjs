@@ -51,9 +51,11 @@ for (const [label, path, resource, call] of [
                 assert.deepEqual({ message: error.message, status: error.status, body: error.body }, before);
                 return true;
             });
-            assert.equal(requests.length, 1, 'failure never triggers a fallback or a second read');
+            const triesXml = response.name === 'captured generic 500' || response.name === 'empty 500';
+            assert.equal(requests.length, triesXml ? 2 : 1);
             assert.equal(requests[0].path, path);
             assert.match(requests[0].accept, /^application\/json/);
+            if (triesXml) assert.deepEqual(requests[1], { path, accept: 'application/xml' });
         } finally {
             globalThis.fetch = originalFetch;
         }

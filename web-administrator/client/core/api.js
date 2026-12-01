@@ -15,10 +15,10 @@
  * attributes and any properties contributed by server-side plugins.
  */
 import * as oie from './oie.js';
-import { toXStreamXml } from './xstream-xml.js';
+import { hasXStreamOnlyCharacters, requiresXStreamCharacterReferences, toXStreamXml } from './xstream-xml.js';
 import { API_BASE } from './deployment.js';
 import { engineFetch, assertEngineResponse, captureEngineSession } from './engine-fetch.js';
-import { parseMessageDocument, parseMessageXml, parseMessageListXml } from './message-xml.js';
+import { parseMessageDocument, parseMessageXml, parseMessageListXml, readXStreamElement } from './message-xml.js';
 const BASE = API_BASE;
 const listeners = { sessionExpired: [], engineUnknown: [] };
 let sessionExpiredFired = false;
@@ -468,48 +468,156 @@ const responseName = (name, parent) => name === 'responseVariable' && parent ===
 const hasResponseName = (value, test, parent = '') => Array.isArray(value)
     ? value.some(item => hasResponseName(item, test, parent))
     : !!value && typeof value === 'object' && Object.entries(value).some(([key, child]) => responseName(key, parent) && test(child) || hasResponseName(child, test, key));
-// Only ambiguous JSON names need an additional XML read. Reject a changed
-// snapshot instead of combining a newer response name with an older channel.
-async function restoreResponseNames(channel) {
-    if (!hasResponseName(channel, value => typeof value !== 'string'))
-        return channel;
-    const root = parseMessageDocument(await getXml(`/channels/${enc(channel.id)}`)).documentElement;
-    const direct = (node, tag) => Array.from(node.children).find(child => child.tagName === tag);
-    const stamp = root.querySelector(':scope > exportData > metadata > lastModified > time')?.textContent;
-    if (root.tagName !== 'channel' || direct(root, 'id')?.textContent !== String(channel.id)
+const JMS_PROPERTIES = new Set([
+    'com.mirth.connect.connectors.jms.JmsReceiverProperties',
+    'com.mirth.connect.connectors.jms.JmsDispatcherProperties'
+]);
+// Java String fields on the stock JMS base, Listener and Sender property models.
+const JMS_TEXT_FIELDS = new Set(['jndiProviderUrl', 'jndiInitialContextFactory', 'jndiConnectionFactoryName',
+    'connectionFactoryClass', 'username', 'password', 'destinationName', 'clientId', 'selector', 'reconnectIntervalMillis', 'template']);
+const nonString = (value) => typeof value !== 'string';
+function hasJmsText(channel, test) {
+    return [channel?.sourceConnector, ...oie.destinationsOf(channel)].some(connector => {
+        const props = connector?.properties;
+        if (!JMS_PROPERTIES.has(props?.['@class']))
+            return false;
+        for (const key of JMS_TEXT_FIELDS) {
+            if (Object.hasOwn(props, key) && test(props[key]))
+                return true;
+        }
+        return asList(props.connectionProperties?.entry).some(entry => entry && Object.hasOwn(entry, 'string')
+            && (Array.isArray(entry.string) ? entry.string : [entry.string]).some(test));
+    });
+}
+const direct = (node, tag) => Array.from(node.children).find(child => child.tagName === tag);
+const needsJmsText = (channel) => hasJmsText(channel, value => typeof value !== 'string' || /[\r\n]/.test(value));
+// Reject a changed snapshot before merging XML String fields into the JSON
+// model used by the rest of the editor.
+function restoreChannelText(channel, root, restoreJms) {
+    const stamp = root?.querySelector(':scope > exportData > metadata > lastModified > time')?.textContent;
+    if (root?.tagName !== 'channel' || direct(root, 'id')?.textContent !== String(channel.id)
         || direct(root, 'revision')?.textContent !== String(channel.revision)
         || (stamp ?? '') !== String(channel.exportData?.metadata?.lastModified?.time ?? '')) {
-        throw new Error('Channel changed while reading response names. Reload the channel and retry.');
+        throw new Error(`Channel changed while reading ${restoreJms ? 'JMS connection settings' : 'response names'}. Reload the channel and retry.`);
     }
     const restored = cloneJson(channel);
-    const patch = (value, node) => {
+    const patch = (value, node, jmsMap = false) => {
         if (!value || typeof value !== 'object')
             return;
+        const jms = restoreJms && JMS_PROPERTIES.has(value['@class']);
+        if (jms && node.getAttribute('class') !== value['@class']) {
+            throw new Error('Engine returned inconsistent JMS connector XML.');
+        }
         for (const [key, child] of Object.entries(value)) {
             const nodes = Array.from(node.children).filter(item => item.tagName === key);
-            if (responseName(key, node.tagName)) {
-                if (nodes.length !== 1 || nodes[0].children.length || nodes[0].hasAttribute('reference')) {
-                    throw new Error('Engine returned invalid response name XML.');
+            const jmsMapValue = jmsMap && node.tagName === 'entry' && key === 'string';
+            const name = responseName(key, node.tagName);
+            if (name || (jms && JMS_TEXT_FIELDS.has(key)) || jmsMapValue) {
+                const repeated = jmsMapValue && Array.isArray(child);
+                if (nodes.length !== (repeated ? child.length : 1)
+                    || nodes.some(field => field.children.length || field.hasAttribute('reference'))) {
+                    throw new Error(`Engine returned invalid ${name ? 'response name' : 'JMS setting'} XML.`);
                 }
-                value[key] = nodes[0].textContent ?? '';
+                value[key] = repeated ? nodes.map(field => field.textContent ?? '') : nodes[0].textContent ?? '';
             }
             else
                 (Array.isArray(child) ? child : [child]).forEach((item, index) => {
                     if (nodes[index])
-                        patch(item, nodes[index]);
+                        patch(item, nodes[index], jmsMap || (jms && key === 'connectionProperties'));
                 });
         }
     };
     patch(restored, root);
-    if (hasResponseName(restored, value => typeof value !== 'string'))
+    if (hasResponseName(restored, nonString))
         throw new Error('Engine returned incomplete response name XML.');
+    if (hasJmsText(restored, nonString))
+        throw new Error('Engine returned incomplete JMS setting XML.');
     return restored;
+}
+async function restoreSingleChannelText(channel, path) {
+    const jms = needsJmsText(channel);
+    if (!jms && !hasResponseName(channel, nonString))
+        return channel;
+    const root = parseMessageDocument(await getXml(path ?? `/channels/${enc(channel.id)}`)).documentElement;
+    return restoreChannelText(channel, root, jms);
+}
+function channelNodes(root) {
+    const nodes = Array.from(root.children);
+    if (root.tagName !== 'list' || nodes.some(node => node.tagName !== 'channel')) {
+        throw new Error('Engine returned invalid channel list XML.');
+    }
+    return nodes;
+}
+async function restoreListedChannelText(channels, params) {
+    const affected = channels.map((channel, index) => ({ channel, index, jms: needsJmsText(channel) }))
+        .filter(({ channel, jms }) => jms || hasResponseName(channel, nonString));
+    if (!affected.length)
+        return channels;
+    if (affected.length === 1 || !affected.some(({ jms }) => jms)) {
+        return Promise.all(channels.map(channel => restoreSingleChannelText(channel)));
+    }
+    const xml = await getXml('/channels', params);
+    const nodes = channelNodes(parseMessageDocument(xml).documentElement);
+    const byId = new Map(nodes.map(node => [direct(node, 'id')?.textContent, node]));
+    if (nodes.length !== byId.size)
+        throw new Error('Engine returned ambiguous channel IDs in the XML list.');
+    const restored = [...channels];
+    for (const { channel, index, jms } of affected) {
+        restored[index] = restoreChannelText(channel, byId.get(channel.id), jms);
+    }
+    return restored;
+}
+function channelXmlScalar(node, text) {
+    const tag = node.tagName;
+    const parent = node.parentElement;
+    if (tag === 'string' || tag === 'id' || tag === 'channelId' || tag === 'name'
+        || responseName(tag, parent?.tagName ?? '')
+        || (JMS_TEXT_FIELDS.has(tag) && JMS_PROPERTIES.has(parent?.getAttribute('class') ?? '')))
+        return text;
+    if (!text)
+        return null;
+    if (text === 'true' || text === 'false')
+        return text === 'true';
+    if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(text)) {
+        const value = Number(text);
+        if (String(value) === text && (!Number.isInteger(value) || Number.isSafeInteger(value)))
+            return value;
+    }
+    return text;
+}
+// The stock JSON writer rejects native XStream control references. Only take
+// this fallback for a channel response that contains the affected JMS data.
+async function readJmsChannelXml(path, params, list) {
+    const root = parseMessageDocument(await getXml(path, params)).documentElement;
+    if (!list && root.tagName !== 'channel')
+        return undefined;
+    const nodes = list ? channelNodes(root) : [root];
+    const channels = nodes.map(node => readXStreamElement(node, channelXmlScalar));
+    if (channels.some(channel => hasJmsText(channel, value => typeof value === 'string' && hasXStreamOnlyCharacters(value)))) {
+        return list ? channels : channels[0];
+    }
+    return undefined;
 }
 async function readChannels(path, params, list = false) {
     const assertSession = captureEngineSession();
-    const value = await get(path, params);
+    let value;
+    try {
+        value = await get(path, params);
+    }
+    catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 500
+            || (error.body && (error.message !== 'Request failed.' || parseBody(error.body)?.detailedError)))
+            throw error;
+        assertSession();
+        const fallback = await readJmsChannelXml(path, params, list).catch(() => undefined);
+        assertSession();
+        if (fallback === undefined)
+            throw error;
+        return fallback;
+    }
     assertSession();
-    const result = list ? await Promise.all(asList(value, 'channel').map(restoreResponseNames)) : await restoreResponseNames(value);
+    const result = list ? await restoreListedChannelText(asList(value, 'channel'), params)
+        : await restoreSingleChannelText(value, path);
     assertSession();
     return result;
 }
@@ -518,11 +626,14 @@ function channelWire(channel) {
     if (hasResponseName(body, value => typeof value === 'string' && /[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/u.test(value))) {
         throw new Error('This response name contains a character the engine cannot reload. Choose a different response name.');
     }
-    if (!hasResponseName(body, value => typeof value === 'string' && value.includes('\r')))
+    const nativeJms = hasJmsText(body, value => typeof value === 'string' && requiresXStreamCharacterReferences(value));
+    if (!nativeJms && !hasResponseName(body, value => typeof value === 'string' && value.includes('\r'))) {
         return { body, options: { wrapKey: 'channel' } };
-    // JSON -> XML normalizes raw CR. Only these uncommon response names need
-    // an XML write; other writes stay JSON.
-    return { body: toXStreamXml('channel', body, 'channel'), options: { contentType: 'application/xml' } };
+    }
+    // The JSON-to-XML bridge normalizes raw CR. The engine's XML path also
+    // accepts its own character references for JMS strings.
+    return { body: toXStreamXml('channel', body, 'channel', { allowXStreamCharacterReferences: nativeJms }),
+        options: { contentType: 'application/xml' } };
 }
 export const channels = {
     list: (channelIds, pollingOnly) => readChannels('/channels', { channelId: channelIds, pollingOnly }, true),

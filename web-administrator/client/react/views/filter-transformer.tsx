@@ -54,7 +54,6 @@ import { normalizeLineEndings } from '../../core/content-highlight.js';
 import * as router from '../../core/router.js';
 import { routeUrl } from '../../core/deployment.js';
 import { registerUnsavedCheck } from '../../core/unsaved.js';
-import { commitJmsPropertyNameDrafts } from '../../connectors/react-forms.js';
 import { setActiveScope, clearActiveScope, referencesFor, dropTextFor, cleanDesc, templateCompletionCode } from '../../core/script-completions.js';
 import { serializeTemplate, validateScript } from '../../core/serialize.js';
 import { dataTypeDef, dataTypeList, normalizeDataTypeProperties } from '../../datatypes/index.js';
@@ -1390,7 +1389,6 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
     async function saveChannelUnlocked() {
         const isCurrent = channelSessionActive();
         if (!isCurrent()) return false;
-        if (commitJmsPropertyNameDrafts(channel)) store.setState('editingChannelDirty', true);
         persist();
         const problems = oie.validateChannel(channel);
         if (problems.length) {

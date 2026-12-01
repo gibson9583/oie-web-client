@@ -25,7 +25,6 @@ import { platform } from '@oie/web-shell';
 import { h, modal, toast, taskButton, icon } from '../core/ui.js';
 import { destinationMappingsFor } from '../core/mappings.js';
 import { createCodeEditor } from '../core/codeeditor.js';
-import { destinationsOf } from '../core/oie.js';
 import { registerUnsavedCheck } from '../core/unsaved.js';
 import * as api from '../core/api.js';
 import { getPath, setPath, mapEntries, writeMapEntries, asBool, postConnectorProperties, successToast, apiErrorMessage } from './forms.js';
@@ -274,38 +273,26 @@ function propertyNameKey(name) {
         return (Array.from(upper).length === 1 ? upper : ch).toLowerCase();
     }).join('');
 }
-const propertyNameDrafts = new WeakMap();
-function validDraftRow(rows, draft) {
-    if (!draft?.text)
-        return undefined;
-    // Swing checks all committed names, including this row's original name.
-    const key = propertyNameKey(draft.text);
-    if (rows.some(([existing]) => propertyNameKey(existing) === key))
-        return undefined;
-    return rows.find(([name]) => name === draft.name);
+const propertyDrafts = new WeakMap();
+/** Selecting a different destination replaces the property table in Swing. */
+export function discardJmsPropertyDraft(properties) {
+    const map = properties?.connectionProperties;
+    if (map && typeof map === 'object')
+        propertyDrafts.delete(map);
 }
-/** Accept the current channel's JMS name drafts, including unmounted panels. */
-export function commitJmsPropertyNameDrafts(channel) {
-    let changed = false;
-    for (const connector of [channel.sourceConnector, ...destinationsOf(channel)]) {
-        const properties = connector?.properties;
-        const map = properties?.connectionProperties;
-        if (!map || typeof map !== 'object')
-            continue;
-        const draft = propertyNameDrafts.get(map);
-        if (!draft)
-            continue;
-        const rows = Array.from(new Map(mapEntries(map)));
-        const row = validDraftRow(rows, draft);
-        if (!row)
-            continue;
-        row[0] = draft.text;
-        propertyNameDrafts.delete(map);
-        properties.connectionProperties = writeMapEntries({ ...map }, rows, 'string', true);
-        draft.repaint?.();
-        changed = true;
+function changedDraftRow(rows, draft) {
+    if (!draft)
+        return undefined;
+    const row = rows.find(([name]) => name === draft.name);
+    if (!row || row[draft.column] === draft.text)
+        return undefined;
+    if (draft.column === 0) {
+        // Swing checks all committed names, including this row's original name.
+        const key = propertyNameKey(draft.text);
+        if (!key || rows.some(([existing]) => propertyNameKey(existing) === key))
+            return undefined;
     }
-    return changed;
+    return row;
 }
 function KeyValueEditor({ properties, field, onChange, disabled }) {
     const [, tick] = useReducer((n) => n + 1, 0);
@@ -329,47 +316,63 @@ function KeyValueEditor({ properties, field, onChange, disabled }) {
         lastMapRef.current = written;
         onChange();
     };
-    const draft = field.uniquePropertyNames ? propertyNameDrafts.get(owner) : undefined;
     // A loaded template can replace the map before its new rows render.
-    const currentDraft = () => getPath(properties, field.key) === currentMap ? propertyNameDrafts.get(owner) : undefined;
-    const hasValidDraft = () => !!validDraftRow(rows, currentDraft());
+    const currentDraft = () => field.uniquePropertyNames && getPath(properties, field.key) === currentMap
+        ? propertyDrafts.get(owner) : undefined;
+    const draft = currentDraft();
+    const hasDraftChanges = () => !!changedDraftRow(rows, currentDraft());
     const finishDraft = (accept) => {
         const pending = currentDraft();
         if (!pending)
             return;
-        propertyNameDrafts.delete(owner);
-        const row = accept ? validDraftRow(rows, pending) : undefined;
+        propertyDrafts.delete(owner);
+        const row = accept ? changedDraftRow(rows, pending) : undefined;
         if (row) {
-            row[0] = pending.text;
+            row[pending.column] = pending.text;
             commit();
         }
         tick();
     };
     useLayoutEffect(() => {
-        if (draft && !disabled && hasValidDraft()) {
-            // Explicit Save can update a mounted table without retaining any
-            // React callbacks with a draft after the table is hidden.
-            draft.repaint = tick;
-            const unregister = registerUnsavedCheck(hasValidDraft);
-            return () => { delete draft.repaint; unregister(); };
-        }
+        if (draft && !disabled && hasDraftChanges())
+            return registerUnsavedCheck(hasDraftChanges);
     });
+    // Swing accepts a cell on Enter or when editing another cell. Controls
+    // outside the table use committed rows and leave the cell edit pending.
+    const renderCell = (row, column) => {
+        const label = column === 0 ? 'Name' : 'Value';
+        const matches = (pending) => pending?.name === row[0] && pending.column === column;
+        const beginDraft = () => {
+            if (matches(currentDraft()))
+                return;
+            finishDraft(true);
+            propertyDrafts.set(owner, { name: row[0], column, text: row[column] });
+            tick();
+        };
+        return React.createElement("input", { type: "text", value: draft && matches(draft) ? draft.text : row[column], placeholder: label, className: column === 0 ? 'flex-1' : 'flex-[2]', disabled: disabled, onChange: e => {
+                if (field.uniquePropertyNames) {
+                    propertyDrafts.set(owner, { name: row[0], column, text: e.target.value });
+                }
+                else {
+                    row[column] = e.target.value;
+                    commit();
+                }
+                tick();
+            }, onFocus: field.uniquePropertyNames ? beginDraft : undefined, onClick: field.uniquePropertyNames ? beginDraft : undefined, onKeyDown: field.uniquePropertyNames ? e => {
+                if ((e.key !== 'Enter' && e.key !== 'Escape') || !matches(currentDraft())
+                    || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)
+                    return;
+                e.preventDefault();
+                finishDraft(e.key === 'Enter');
+            } : undefined });
+    };
     return (React.createElement("div", { style: disabled ? { opacity: 0.6 } : undefined },
         rows.map((row, i) => (React.createElement("div", { key: i, className: "flex gap-1.5 mb-1.5" },
-            field.uniquePropertyNames ?
-                React.createElement("input", { type: "text", value: draft?.name === row[0] ? draft.text : row[0], placeholder: "Name", className: "flex-1", disabled: disabled, onChange: e => { propertyNameDrafts.set(owner, { name: row[0], text: e.target.value }); tick(); }, onFocus: () => { if (propertyNameDrafts.get(owner)?.name !== row[0])
-                        finishDraft(true); }, onKeyDown: e => {
-                        if (propertyNameDrafts.get(owner)?.name !== row[0] || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229
-                            || (e.key !== 'Enter' && e.key !== 'Escape'))
-                            return;
-                        e.preventDefault();
-                        finishDraft(e.key === 'Enter');
-                    } }) :
-                React.createElement("input", { type: "text", value: row[0], placeholder: "Name", className: "flex-1", disabled: disabled, onChange: (e) => { row[0] = e.target.value; tick(); commit(); } }),
-            React.createElement("input", { type: "text", value: row[1], placeholder: "Value", className: "flex-[2]", disabled: disabled, onFocus: field.uniquePropertyNames ? () => finishDraft(true) : undefined, onChange: (e) => { row[1] = e.target.value; tick(); commit(); } }),
-            React.createElement("button", { type: "button", className: "icon-btn", title: "Remove", disabled: disabled, onClick: () => {
-                    if (field.uniquePropertyNames && propertyNameDrafts.get(owner)?.name === row[0])
-                        propertyNameDrafts.delete(owner);
+            renderCell(row, 0),
+            renderCell(row, 1),
+            React.createElement("button", { type: "button", className: "icon-btn", title: "Remove", disabled: disabled || !!draft, onClick: () => {
+                    if (currentDraft())
+                        return;
                     rows.splice(i, 1);
                     commit();
                     tick();

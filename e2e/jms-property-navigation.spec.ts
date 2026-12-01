@@ -91,23 +91,69 @@ for (const editor of ['edit', 'guided']) {
         await prompt.dismiss();
         await expect(name).toHaveValue('kept-on-reload');
 
-        // Tab to the Value cell accepts the name. A subsequent explicit channel
-        // Save also includes a valid name whose cell is still being edited.
+        // Tab to the Value cell accepts the name. A subsequent explicit Save
+        // uses the committed name and leaves an unfinished name out of the PUT.
         await name.press('Tab');
         await expect(page.getByPlaceholder('Value', { exact: true }).first()).toBeFocused();
         await name.press('Escape');
         await expect(name).toHaveValue('kept-on-reload');
-        await name.fill('saved-by-channel');
+        await name.fill('unfinished-on-save');
         const write = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === `/api/channels/${id}`);
         await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
         const stored = (await write).postDataJSON().channel.sourceConnector.properties.connectionProperties.entry;
-        expect(stored[0].string).toEqual(['saved-by-channel', 'primary']);
+        expect(stored[0].string).toEqual(['kept-on-reload', 'primary']);
     });
 }
 
 for (const editor of ['edit', 'guided']) {
-    for (const dirty of [false, true]) {
-        test(`Deploy uses committed JMS property names in ${editor} with a ${dirty ? 'dirty' : 'clean'} channel`, async ({ page }) => {
+    test(`JMS value drafts can be canceled or accepted in ${editor}`, async ({ page }) => {
+        const id = 'jms-property-value-draft';
+        const listener = CASES.find(connector => connector.name === 'JMS Listener')!;
+        const channel = makeChannel(id, { source: {
+            transportName: listener.name,
+            properties: {
+                ...listener.properties(),
+                connectionProperties: { '@class': 'linked-hash-map', entry: [{ string: ['brokerURL', 'primary'] }] }
+            }
+        } });
+        await mockEngine(page, {
+            [`GET /channels/${id}`]: { channel },
+            [`PUT /channels/${id}`]: 'true',
+            'GET /connectors/jms/templates': { 'linked-hash-map': {} }
+        });
+        await page.goto('/dashboard');
+        await openSource(page, `/channels/${id}/${editor}`, editor);
+        const value = page.getByPlaceholder('Value', { exact: true });
+        const save = page.getByRole('button', { name: 'Save Changes', exact: true });
+        await value.fill('unfinished');
+        await expect(save).toHaveCount(0);
+        expect(await preventsClose(page)).toBe(true);
+        await value.dispatchEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true });
+        await expect(save).toHaveCount(0);
+        await value.press('Escape');
+        await expect(value).toHaveValue('primary');
+        expect(await preventsClose(page)).toBe(false);
+
+        await value.fill('');
+        await value.press('Enter');
+        await expect(save).toBeVisible();
+        await value.fill('second unfinished value');
+        const write = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === `/api/channels/${id}`);
+        await save.click();
+        const stored = (await write).postDataJSON().channel.sourceConnector.properties.connectionProperties.entry;
+        expect(stored).toEqual([{ string: ['brokerURL', ''] }]);
+        if (editor === 'edit') {
+            await expect(page.getByText(`Saved ${channel.name}`, { exact: true })).toBeVisible();
+            await expect(value).toHaveValue('second unfinished value');
+            await value.press('Escape');
+            await expect(value).toHaveValue('');
+        }
+    });
+}
+
+for (const editor of ['edit', 'guided']) {
+    for (const [dirty, field] of [[false, 'Name'], [false, 'Value'], [true, 'Name'], [true, 'Value']] as const) {
+        test(`Deploy leaves an unfinished JMS ${field.toLowerCase()} out of a ${dirty ? 'dirty' : 'clean'} ${editor} channel`, async ({ page }) => {
             const id = 'jms-property-deploy';
             const listener = CASES.find(connector => connector.name === 'JMS Listener')!;
             const channel = makeChannel(id, { source: {
@@ -132,9 +178,13 @@ for (const editor of ['edit', 'guided']) {
             });
             await page.goto('/dashboard');
             await openSource(page, `/channels/${id}/${editor}`, editor);
-            if (dirty) await page.getByPlaceholder('Value', { exact: true }).first().fill('changed');
-            const name = page.getByPlaceholder('Name', { exact: true }).first();
-            await name.fill('unfinished-name');
+            if (dirty) {
+                const value = page.getByPlaceholder('Value', { exact: true }).first();
+                await value.fill('changed');
+                await value.press('Enter');
+            }
+            const cell = page.getByPlaceholder(field, { exact: true }).first();
+            await cell.fill('unfinished');
             const deploy = page.getByRole('button', { name: editor === 'edit' ? 'Deploy Channel' : dirty ? 'Save & Deploy' : 'Deploy', exact: true });
             await deploy.click();
             const dialog = page.getByRole('dialog', { name: 'Deploy Channel', exact: true });
@@ -142,7 +192,7 @@ for (const editor of ['edit', 'guided']) {
             await expect(dialog.getByRole('button', { name: confirm, exact: true })).toBeVisible();
             expect(operations).toEqual([]);
             await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-            await expect(name).toHaveValue('unfinished-name');
+            await expect(cell).toHaveValue('unfinished');
             expect(operations).toEqual([]);
             await deploy.click();
             await dialog.getByRole('button', { name: confirm, exact: true }).click();
@@ -195,7 +245,7 @@ test('guided Deploy confirms from Review and closes the confirmation when the ed
 });
 
 for (const editor of ['edit', 'guided']) {
-    test(`explicit Save accepts names from the hidden JMS panels in ${editor}`, async ({ page }) => {
+    test(`explicit Save uses committed cells from the hidden JMS panels in ${editor}`, async ({ page }) => {
         const id = 'jms-property-save-hidden';
         const listener = CASES.find(connector => connector.name === 'JMS Listener')!;
         const sender = CASES.find(connector => connector.name === 'JMS Sender')!;
@@ -219,11 +269,12 @@ for (const editor of ['edit', 'guided']) {
             ? page.getByRole('tab', { name: label, exact: true })
             : page.locator('.wiz-steps').getByRole('button', { name: label, exact: true });
 
-        await page.getByPlaceholder('Value', { exact: true }).fill('committed');
+        const value = page.getByPlaceholder('Value', { exact: true });
+        await value.fill('committed');
         await name.fill('sourceBroker');
         await tab('Destinations').click();
         if (editor === 'edit') await page.getByRole('cell', { name: sender.name, exact: true }).first().click();
-        await name.fill('destinationBroker');
+        await value.fill('destination draft');
         await tab(editor === 'edit' ? 'Summary' : 'Review').click();
         await expect(name).toHaveCount(0);
 
@@ -231,22 +282,28 @@ for (const editor of ['edit', 'guided']) {
         const save = editor === 'edit' ? page : page.getByRole('main');
         await save.getByRole('button', { name: 'Save Changes', exact: true }).click();
         const saved = (await write).postDataJSON().channel;
-        expect(saved.sourceConnector.properties.connectionProperties.entry[0].string).toEqual(['sourceBroker', 'committed']);
+        expect(saved.sourceConnector.properties.connectionProperties.entry[0].string).toEqual(['brokerURL', 'committed']);
         const dest = saved.destinationConnectors.connector;
-        expect((Array.isArray(dest) ? dest[0] : dest).properties.connectionProperties.entry[0].string).toEqual(['destinationBroker', 'primary']);
+        expect((Array.isArray(dest) ? dest[0] : dest).properties.connectionProperties.entry[0].string).toEqual(['brokerURL', 'primary']);
         if (editor === 'guided') {
             await expect(page).toHaveURL(/\/channels$/);
         } else {
             await expect(page.getByText(`Saved ${channel.name}`, { exact: true })).toBeVisible();
             await tab('Source').click();
-            await name.press('Escape');
             await expect(name).toHaveValue('sourceBroker');
+            await name.press('Escape');
+            await expect(name).toHaveValue('brokerURL');
+            await tab('Destinations').click();
+            await page.getByRole('cell', { name: sender.name, exact: true }).first().click();
+            await expect(value).toHaveValue('destination draft');
+            await value.press('Escape');
+            await expect(value).toHaveValue('primary');
             expect(await preventsClose(page)).toBe(false);
         }
     });
 }
 
-test('Save Channel from a standalone filter accepts the hidden JMS name', async ({ page }) => {
+test('Save Channel from a standalone filter uses the committed JMS name', async ({ page }) => {
     const id = 'jms-property-save-from-filter';
     const listener = CASES.find(connector => connector.name === 'JMS Listener')!;
     const channel = makeChannel(id, { source: {
@@ -270,12 +327,12 @@ test('Save Channel from a standalone filter accepts the hidden JMS name', async 
     const write = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === `/api/channels/${id}`);
     await page.getByRole('button', { name: 'Save Channel', exact: true }).click();
     const saved = (await write).postDataJSON().channel;
-    expect(saved.sourceConnector.properties.connectionProperties.entry[0].string).toEqual(['sourceBroker', 'committed']);
+    expect(saved.sourceConnector.properties.connectionProperties.entry[0].string).toEqual(['brokerURL', 'committed']);
 });
 
 for (const editor of ['edit', 'guided']) {
     for (const connector of ['JMS Listener', 'JMS Sender']) {
-        test(`removing a JMS property drops its draft before Add in ${editor} (${connector})`, async ({ page }) => {
+        test(`Remove stays disabled during a JMS cell edit in ${editor} (${connector})`, async ({ page }) => {
             const id = 'jms-property-remove';
             const source = connector === 'JMS Listener';
             const panel = source ? 'Source' : 'Destinations';
@@ -308,19 +365,29 @@ for (const editor of ['edit', 'guided']) {
             else await page.locator('.wiz-steps').getByRole('button', { name: panel, exact: true }).click();
             const table = page.locator('label.cform-label').filter({ hasText: /^Connection Properties:/ }).locator('xpath=following-sibling::div[1]');
             const name = table.getByPlaceholder('Name', { exact: true });
+            const cell = (source ? name : table.getByPlaceholder('Value', { exact: true })).first();
+            const remove = table.getByRole('button', { name: 'Remove', exact: true });
             await expect(name).toHaveValue('Property 1');
-            await name.fill('discarded draft');
+            await cell.focus();
+            await expect(remove).toBeDisabled();
+            expect(await preventsClose(page)).toBe(false);
+            await cell.fill('unfinished draft');
+            await expect(remove).toBeDisabled();
             await table.getByRole('button', { name: 'Add', exact: true }).click();
             await expect(name.last()).toHaveValue('Property 2');
-            await table.getByRole('button', { name: 'Remove', exact: true }).last().click();
-            await expect(name).toHaveValue('discarded draft');
+            await expect(remove.first()).toBeDisabled();
+            await expect(remove.last()).toBeDisabled();
             await tab(editor === 'edit' ? 'Summary' : 'Filter').click();
             await expect(name).toHaveCount(0);
             if (editor === 'edit') await openClassic();
             else await tab('Settings').click();
-            await expect(name).toHaveValue('discarded draft');
+            await expect(cell).toHaveValue('unfinished draft');
+            await expect(remove.first()).toBeDisabled();
 
-            await table.getByRole('button', { name: 'Remove', exact: true }).click();
+            await cell.press('Escape');
+            await expect(cell).toHaveValue(source ? 'Property 1' : 'old');
+            await remove.last().click();
+            await remove.first().click();
             await expect(name).toHaveCount(0);
             await table.getByRole('button', { name: 'Add', exact: true }).click();
             await expect(name).toHaveValue('Property 1');
@@ -385,5 +452,45 @@ for (const tab of ['Source', 'Destinations']) {
         await name.press('Enter');
         await expect(name).toHaveValue('accepted');
         expect(await preventsClose(page)).toBe(true);
+    });
+}
+
+for (const editor of ['edit', 'guided']) {
+    test(`selecting another destination discards the active JMS cell edit in ${editor}`, async ({ page }) => {
+        const id = 'jms-property-destination-change';
+        const sender = CASES.find(connector => connector.name === 'JMS Sender')!;
+        const channel = makeChannel(id, { destination: {
+            transportName: sender.name,
+            properties: {
+                ...sender.properties(),
+                connectionProperties: { '@class': 'linked-hash-map', entry: [{ string: ['brokerURL', 'primary'] }] }
+            }
+        } });
+        const second = structuredClone(channel.destinationConnectors.connector[0]);
+        second.metaDataId = 2;
+        second.name = 'Destination 2';
+        second.properties.connectionProperties.entry = [{ string: ['brokerURL', 'secondary'] }];
+        channel.destinationConnectors.connector.push(second);
+        channel.nextMetaDataId = 3;
+        await mockEngine(page, {
+            [`GET /channels/${id}`]: { channel },
+            'GET /connectors/jms/templates': { 'linked-hash-map': {} }
+        });
+        await page.goto(`/channels/${id}/${editor}`);
+        const destinations = editor === 'edit'
+            ? page.getByRole('tab', { name: 'Destinations', exact: true })
+            : page.locator('.wiz-steps').getByRole('button', { name: 'Destinations', exact: true });
+        await destinations.click();
+        const destination = (number: number) => editor === 'edit'
+            ? page.getByRole('cell', { name: sender.name, exact: true }).nth(number - 1)
+            : page.getByTitle(`${number}: Destination ${number} — ${sender.name}`, { exact: true });
+        const value = page.getByPlaceholder('Value', { exact: true });
+        await expect(value).toHaveValue('primary');
+        await value.fill('unfinished');
+        await destination(2).click();
+        await expect(value).toHaveValue('secondary');
+        await destination(1).click();
+        await expect(value).toHaveValue('primary');
+        await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toHaveCount(0);
     });
 }

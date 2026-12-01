@@ -1,6 +1,8 @@
 import { describeTargets } from './action-targets.js';
+import { useLayoutEffect, useRef } from 'react';
 import { confirmDialog } from '@oie/web-ui';
 import * as store from '../core/store.js';
+import { currentPath } from '../core/router.js';
 import { saveChannelModel } from '../core/channel-save.js';
 import { captureEngineSession } from '../core/engine-fetch.js';
 import { channelDependencyState, persistLibraryAssociations, persistChannelDependencies } from '../core/channel-dependencies.js';
@@ -13,6 +15,24 @@ export function channelSessionActive(): () => boolean {
     return () => {
         try { assertSession(); return true; }
         catch { return false; }
+    };
+}
+
+/** Tie deployment dialogs and their continuations to the initiating editor. */
+export function useChannelEditorOperation(channel: object) {
+    const lifetime = useRef<AbortController | null>(null);
+    useLayoutEffect(() => {
+        const controller = new AbortController();
+        lifetime.current = controller;
+        return () => controller.abort();
+    }, []);
+    return () => {
+        const signal = lifetime.current?.signal;
+        const path = currentPath();
+        const sessionActive = channelSessionActive();
+        const isCurrent = () => !!signal && !signal.aborted && store.getState('editingChannel') === channel
+            && currentPath() === path && sessionActive();
+        return { signal, isCurrent };
     };
 }
 

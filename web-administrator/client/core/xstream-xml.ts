@@ -3,8 +3,12 @@
 const xstreamOnlyCharacters = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/gu;
 const numericReference = (character: string) => `&#${character.charCodeAt(0)};`;
 
+export function hasXStreamOnlyCharacters(text: string): boolean {
+    return text.search(xstreamOnlyCharacters) !== -1;
+}
+
 export function requiresXStreamCharacterReferences(text: string): boolean {
-    return text.includes('\r') || text.search(xstreamOnlyCharacters) !== -1;
+    return text.includes('\r') || hasXStreamOnlyCharacters(text);
 }
 
 /** Encode XStream attributes, repeated elements and text without normalizing line endings. */
@@ -12,7 +16,7 @@ export function toXStreamXml(root: string, body: unknown, model: string,
     { allowXStreamCharacterReferences = false }: { allowXStreamCharacterReferences?: boolean } = {}): string {
     const escape = (value: unknown) => {
         const text = String(value ?? '');
-        if (/[\uD800-\uDFFF]/u.test(text) || (!allowXStreamCharacterReferences && text.search(xstreamOnlyCharacters) !== -1)) {
+        if (/[\uD800-\uDFFF]/u.test(text) || (!allowXStreamCharacterReferences && hasXStreamOnlyCharacters(text))) {
             throw new Error(`This ${model} contains a character the engine cannot reload.`);
         }
         const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')

@@ -128,6 +128,7 @@ function connectionTemplatesField() {
             let selected = '';
             let ready = false;
             let pendingUpdates = 0;
+            let lifecycle;
             const assertSession = captureEngineSession();
             const names = () => PREDEFINED_NAMES.concat(Array.from(model.templates.keys()).filter(name => !isPredefined(name)));
             const templateFor = (name) => (isPredefined(name) ? PREDEFINED_TEMPLATES[name] : model.templates.get(name));
@@ -182,17 +183,34 @@ function connectionTemplatesField() {
                 selected = sel.value;
                 syncControls();
             }
+            function active(signal) {
+                if (signal.aborted || !wrap.isConnected)
+                    return false;
+                try {
+                    assertSession();
+                    return true;
+                }
+                catch {
+                    return false;
+                }
+            }
+            function warn(body, signal) {
+                return new Promise(resolve => modal({
+                    title: 'Warning', body, buttons: [{ label: 'OK', primary: true }], onClose: resolve, signal
+                }));
+            }
             async function applyTemplate() {
+                const { signal } = lifecycle;
                 const name = selected;
-                if (!available(name))
+                if (!active(signal) || !available(name))
                     return;
-                if (!(await confirmDialog('Load Template', `Overwrite the current connection settings with the template "${templateLabel(name)}"?`, { okLabel: 'Load' })))
+                if (!(await confirmDialog('Load Template', `Overwrite the current connection settings with the template "${templateLabel(name)}"?`, { okLabel: 'Load', signal })))
                     return;
-                if (!wrap.isConnected || model.writing.has(name))
+                if (!active(signal) || model.writing.has(name))
                     return;
                 const tpl = templateFor(name);
                 if (!tpl) {
-                    toast(`The template "${templateLabel(name)}" no longer exists on the server.`, 'warn');
+                    await warn(`The template "${templateLabel(name)}" no longer exists on the server.`, signal);
                     return;
                 }
                 Object.assign(p, connectionFields(tpl));
@@ -201,46 +219,41 @@ function connectionTemplatesField() {
                 ctx.repaint(); // re-render the form so the loaded fields + map show
             }
             async function saveTemplate() {
-                if (!ready || pendingUpdates || !wrap.isConnected)
+                const { signal } = lifecycle;
+                if (!ready || pendingUpdates || !active(signal))
                     return;
                 let name = selected && !isPredefined(selected) ? selected : '';
                 for (;;) {
-                    const raw = await promptDialog('Save Connection Template', 'Template name', name);
+                    // Swing's single-line text field replaces line feeds with spaces.
+                    const initialName = name.replaceAll('\n', ' ');
+                    const displayedName = templateLabel(initialName);
+                    const label = displayedName === initialName ? 'Template name' : `Template name (${displayedName})`;
+                    const raw = await promptDialog('Save Connection Template', label, initialName, { signal, preserveInitialValue: true });
+                    if (raw === null || !active(signal))
+                        return;
                     // Swing uses Java String.trim(), which preserves nonbreaking spaces in a name.
-                    name = raw?.replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '') ?? '';
-                    if (!name || !wrap.isConnected)
+                    name = raw.replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '');
+                    if (!name)
                         return;
                     const reserved = isPredefined(name);
                     // Browsers remove dot segments before the request reaches the engine.
                     if (!reserved && !isDotSegment(name))
                         break;
-                    await new Promise(resolve => modal({
-                        title: 'Warning',
-                        body: reserved
-                            ? `"${name}" is a reserved template and cannot be overwritten. Please enter a different template name.`
-                            : `The browser cannot save a template named "${name}". Please enter a different template name.`,
-                        buttons: [{ label: 'OK', primary: true }],
-                        onClose: resolve
-                    }));
-                    if (!wrap.isConnected)
+                    await warn(reserved
+                        ? `"${name}" is a reserved template and cannot be overwritten. Please enter a different template name.`
+                        : `The browser cannot save a template named "${name}". Please enter a different template name.`, signal);
+                    if (!active(signal))
                         return;
-                    // Signing out dismisses session dialogs before the editor necessarily unmounts.
-                    try {
-                        assertSession();
-                    }
-                    catch {
-                        return;
-                    }
                     name = '';
                 }
                 let canceledOverwrite = false;
                 await updateModel(async () => {
                     if (model.templates.has(name)) {
-                        if (!wrap.isConnected)
+                        if (!active(signal))
                             return;
-                        const overwrite = await confirmDialog('Save Connection Template', `Overwrite the existing template "${templateLabel(name)}"?`, { danger: true, okLabel: 'Overwrite' });
+                        const overwrite = await confirmDialog('Save Connection Template', `Overwrite the existing template "${templateLabel(name)}"?`, { danger: true, okLabel: 'Overwrite', signal });
                         canceledOverwrite = !overwrite;
-                        if (!overwrite || !wrap.isConnected)
+                        if (!overwrite || !active(signal))
                             return;
                     }
                     assertSession();
@@ -261,23 +274,24 @@ function connectionTemplatesField() {
                     // The confirmation may have captured focus from the name prompt.
                     // Wait until the dialog has closed and Save is enabled again.
                     requestAnimationFrame(() => {
-                        if (save.isConnected && !save.disabled && document.activeElement === document.body) {
+                        if (active(signal) && !save.disabled && document.activeElement === document.body) {
                             save.focus({ preventScroll: true });
                         }
                     });
                 }
             }
             async function deleteTemplate() {
+                const { signal } = lifecycle;
                 const name = selected;
-                if (!available(name) || isPredefined(name))
+                if (!active(signal) || !available(name) || isPredefined(name))
                     return;
                 if (isDotSegment(name)) {
-                    toast(`The browser cannot delete the template "${name}". Use the Swing client to delete it.`, 'warn');
+                    await warn(`The browser cannot delete the template "${name}". Use the Swing client to delete it.`, signal);
                     return;
                 }
-                if (!(await confirmDialog('Delete Template', `Delete the connection template "${templateLabel(name)}"?`, { danger: true, okLabel: 'Delete' })))
+                if (!(await confirmDialog('Delete Template', `Delete the connection template "${templateLabel(name)}"?`, { danger: true, okLabel: 'Delete', signal })))
                     return;
-                if (!wrap.isConnected || !available(name))
+                if (!active(signal) || !available(name))
                     return;
                 await updateModel(async () => {
                     if (!model.templates.has(name))
@@ -292,6 +306,7 @@ function connectionTemplatesField() {
                 }, name);
             }
             subscribe = () => {
+                const controller = lifecycle = new AbortController();
                 // Panels that reopen before the read settles can use one snapshot.
                 // Writes split the queue so later panels read after earlier writes.
                 if (!model.reading) {
@@ -311,16 +326,16 @@ function connectionTemplatesField() {
                     model.pending = read.result.catch(() => { });
                 }
                 const read = model.reading;
-                let active = true;
+                let subscribed = true;
                 read.subscribers++;
-                read.result.catch(e => { if (active)
+                read.result.catch(e => { if (subscribed)
                     showError(e); }).finally(() => {
-                    if (!active)
+                    if (!subscribed)
                         return;
                     ready = true;
                     syncOptions();
                 });
-                return () => { active = false; read.subscribers--; };
+                return () => { subscribed = false; read.subscribers--; controller.abort(); };
             };
             syncOptions();
             return wrap;

@@ -6,8 +6,8 @@ export declare function ConnectorMappingProvider({ channel, connector, children 
     children: import('react').ReactNode;
 }): import("react").JSX.Element;
 export * from './forms.js';
-/** Accept the current channel's JMS name drafts, including unmounted panels. */
-export declare function commitJmsPropertyNameDrafts(channel: OieObject): boolean;
+/** Selecting a different destination replaces the property table in Swing. */
+export declare function discardJmsPropertyDraft(properties: OieObject | undefined): void;
 export declare function ConnectorForm({ properties, fields, onChange }: {
     properties: any;
     fields: FormField[];

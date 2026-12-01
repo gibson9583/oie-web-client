@@ -155,6 +155,7 @@ for (const connector of ['JMS Listener', 'JMS Sender'] as const) {
         await expect(values.first()).toHaveValue('primary');
         await expect(names).toHaveCount(6);
         await values.first().fill('updated');
+        await values.first().press('Enter');
         const save = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === '/api/channels/jms-templates');
         await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
         const channel = (await save).postDataJSON().channel;
@@ -320,6 +321,7 @@ test('template Save copies imported properties into a LinkedHashMap in displayed
     await table.getByRole('button', { name: 'Add', exact: true }).click();
     await table.getByPlaceholder('Name', { exact: true }).last().fill('aaa');
     await table.getByPlaceholder('Value', { exact: true }).last().fill('second');
+    await table.getByPlaceholder('Value', { exact: true }).last().press('Enter');
     await sel.locator('..').getByRole('button', { name: 'Save', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Save Connection Template' });
     await dialog.getByRole('textbox').fill('Copy');
@@ -470,6 +472,79 @@ test('canceling a template overwrite returns keyboard focus to Save', async ({ p
 
     expect(requests).toEqual([`GET /api${templatesPath}`]);
 });
+
+test('accepting an untouched template name follows the Swing single-line prompt', async ({ page }) => {
+    const cases = [
+        { selected: 'Carriage\rReturn', input: 'CarriageReturn', target: 'Carriage\rReturn', label: 'Carriage[carriage return]Return' },
+        { selected: 'Line\nBreak', input: 'Line Break', target: 'Line Break', label: 'Line Break' },
+        { selected: '  Padded  ', input: '  Padded  ', target: 'Padded', label: 'Padded' }
+    ];
+    const names = new Set(cases.flatMap(({ selected, target }) => [selected, target]));
+    const templates: Templates = new Map(Array.from(names, name => [name, template('cf.old')]));
+    const requests = templateRequests(page);
+    const picker = await openPanel(page, 'JMS Listener', templates);
+    const save = picker.locator('..').getByRole('button', { name: 'Save', exact: true });
+    const dialog = page.getByRole('dialog', { name: 'Save Connection Template' });
+    await page.locator('[data-fkey="connectionFactoryClass"]').first().fill('cf.new');
+
+    for (const { selected, input, target, label } of cases) {
+        await picker.selectOption(selected);
+        await save.click();
+        const textbox = dialog.getByRole('textbox');
+        await expect(textbox).toHaveValue(input);
+        await textbox.press('Enter');
+        await expect(dialog).toContainText(`Overwrite the existing template "${label}"?`);
+        await dialog.getByRole('button', { name: 'Overwrite', exact: true }).click();
+        await expect(save).toBeEnabled();
+        await expect(picker).toHaveValue(target);
+        expect(templates.get(target)?.connectionFactoryClass).toBe('cf.new');
+        if (target !== selected) expect(templates.get(selected)?.connectionFactoryClass).toBe('cf.old');
+    }
+    expect([...templates.keys()]).toEqual([...names]);
+    expect(requests).toEqual([`GET /api${templatesPath}`, ...cases.map(({ target }) => `PUT /api${templatesPath}/${encodeURIComponent(target)}`)]);
+});
+
+for (const dialogStage of ['Name', 'Overwrite', 'Load', 'Delete', 'Warning'] as const) {
+    test(`browser Back closes the JMS template ${dialogStage} dialog`, async ({ page }) => {
+        const templates: Templates = new Map([['Broker', template('cf.original')]]);
+        const requests = templateRequests(page);
+        const picker = await openPanel(page, 'JMS Listener', templates);
+        await page.getByRole('button', { name: 'Back to Channels', exact: true }).click();
+        await expect(page).toHaveURL(/\/channels$/);
+        await page.evaluate(async path => {
+            const routerModule = '/core/router.js';
+            const router = await import(routerModule);
+            router.navigate(path);
+        }, '/channels/jms-templates/edit');
+        await page.getByRole('tab', { name: 'Source', exact: true }).click();
+        await picker.selectOption('Broker');
+        const button = (name: string) => picker.locator('..').getByRole('button', { name, exact: true });
+        const dialog = page.getByRole('dialog');
+        const action = dialogStage === 'Load' || dialogStage === 'Delete' ? dialogStage : 'Save';
+        await button(action).click();
+        if (dialogStage === 'Overwrite') {
+            await dialog.getByRole('textbox').press('Enter');
+            await expect(dialog.getByRole('button', { name: 'Overwrite', exact: true })).toBeVisible();
+        } else if (dialogStage === 'Warning') {
+            await dialog.getByRole('textbox').fill('ActiveMQ');
+            await dialog.getByRole('textbox').press('Enter');
+            await expect(dialog).toContainText('reserved template');
+        } else {
+            await expect(dialog).toBeVisible();
+        }
+
+        await page.goBack();
+        await expect(page).toHaveURL(/\/channels$/);
+        await expect(dialog).toHaveCount(0);
+        await expect(picker).toHaveCount(0);
+        await page.goForward();
+        await page.getByRole('tab', { name: 'Source', exact: true }).click();
+        await expect(picker).toBeEnabled();
+        await expect(dialog).toHaveCount(0);
+        expect(requests.every(request => request.startsWith('GET '))).toBe(true);
+        expect(templates.get('Broker')?.connectionFactoryClass).toBe('cf.original');
+    });
+}
 
 for (const action of ['Load', 'Delete'] as const) {
     test(`${action} uses the confirmed name when a pending Save selects another template`, async ({ page }) => {

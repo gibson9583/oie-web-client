@@ -5,7 +5,7 @@
    @attribute/$text shape consumed by the existing message/map viewers. */
 import type { Message } from './wire-types.js';
 
-type Value = string | number | boolean | ObjectValue;
+type Value = string | number | boolean | null | ObjectValue;
 interface ObjectValue { [key: string]: Value | Value[] }
 
 /** Shield XStream's XML-forbidden character references for DOMParser. Literal
@@ -90,14 +90,14 @@ export function parseMessageDocument(text: string): XMLDocument {
     return doc;
 }
 
-function readElement(node: Element): Value {
+export function readXStreamElement(node: Element, readScalar: (node: Element, text: string) => Value = scalar): Value {
     // A null prototype keeps arbitrary engine map/metadata names, including
     // __proto__ and constructor, as data without invoking object setters.
     const result: ObjectValue = Object.create(null);
     for (const attribute of node.attributes) result['@' + attribute.name] = attribute.value;
     for (const child of node.children) {
         const key = child.tagName;
-        const value = readElement(child);
+        const value = readXStreamElement(child, readScalar);
         if (!Object.hasOwn(result, key)) result[key] = value;
         else if (Array.isArray(result[key])) (result[key] as Value[]).push(value);
         else result[key] = [result[key] as Value, value];
@@ -105,7 +105,7 @@ function readElement(node: Element): Value {
     const text = Array.from(node.childNodes)
         .filter(child => child.nodeType === 3 || child.nodeType === 4)
         .map(child => child.textContent || '').join('');
-    if (!node.children.length && !node.attributes.length) return scalar(node, text);
+    if (!node.children.length && !node.attributes.length) return readScalar(node, text);
     if (text && (!node.children.length || text.trim())) result.$ = text;
     return result;
 }
@@ -126,8 +126,8 @@ export function parseStringObjectMapXml(text: string, expectedRoot?: string): Ma
             entries.set(name, null);
             continue;
         }
-        const object = readElement(value);
-        if (typeof object !== 'object') throw invalid();
+        const object = readXStreamElement(value);
+        if (!object || typeof object !== 'object') throw invalid();
         entries.set(name, object);
     }
     return entries;
@@ -135,7 +135,7 @@ export function parseStringObjectMapXml(text: string, expectedRoot?: string): Ma
 
 function parseMessageElement(root: Element): Message {
     if (root.tagName !== 'message') throw new Error('Engine returned invalid message XML');
-    const result = readElement(root);
+    const result = readXStreamElement(root);
     if (!result || typeof result !== 'object') throw new Error('Engine returned invalid message XML');
     return result as Message;
 }

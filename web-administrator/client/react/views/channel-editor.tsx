@@ -3,7 +3,7 @@ import { loadErrorMessage } from '../load-error.js';
 import { channelEditState, loadChannelForEdit } from '../../core/channel-save.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
 import { channelEditorOrigin } from '../channel-editor-return.js';
-import { persistChannelEdits, confirmLibraryOverwrite, channelSessionActive } from '../channel-persistence.js';
+import { persistChannelEdits, confirmLibraryOverwrite, channelSessionActive, useChannelEditorOperation } from '../channel-persistence.js';
 import { channelDependencyState, copyLibrarySelection, copyDependencySelection, dependencySelection, librarySelection, refreshLibraryChoices, refreshDependencyChoices, hasDependencyChanges, hasLibraryChanges, persistChannelDependencies, persistLibraryAssociations } from '../../core/channel-dependencies.js';
 /*
  * Channel editor — parity with the Swing Administrator's channel setup pane,
@@ -102,7 +102,7 @@ const DEFAULT_ATTACHMENT_SCRIPT = '// Modify the message variable below to creat
    lives in core/mappings.js (shared with the wizard rail and the code-view vars). */
 export { DESTINATION_MAPPINGS } from '../../core/mappings.js';
 import { destinationMappingsFor, SCRIPT_REFERENCE } from '../../core/mappings.js';
-import { commitJmsPropertyNameDrafts, ConnectorMappingProvider } from '../../connectors/react-forms.js';
+import { ConnectorMappingProvider, discardJmsPropertyDraft } from '../../connectors/react-forms.js';
 
 /* Summary text shown next to the Advanced Queue Settings button, replicating
    the Swing DestinationSettingsPanel.updateAdvancedSettingsLabel(). */
@@ -1110,8 +1110,7 @@ function openAdvancedQueueSettings(dcp: any, markDirty: any, onDone: any) {
    source filter/transformer, destination filter/transformer, destination
    connector, destination response transformer
    (DebuggerUtil.parseDebugOptions). */
-function openDebugDeployModal(channel: any, save: any) {
-    const isCurrent = channelSessionActive();
+function openDebugDeployModal(channel: any, save: () => Promise<boolean>, { signal, isCurrent }: { signal?: AbortSignal; isCurrent: () => boolean }) {
     if (!isCurrent()) return;
     const options = [
         { label: 'Deploy/Undeploy/Preprocessor/Postprocessor scripts' },
@@ -1124,6 +1123,7 @@ function openDebugDeployModal(channel: any, save: any) {
     ];
     const state = options.map(() => false);
     modal({
+        signal,
         title: 'Debug Channel Deploy Options',
         body: h('div',
             h('div.hint', { class: 'mb-2.5' },
@@ -2157,12 +2157,16 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
     // drives re-renders.
     const [, setSelectedIdState] = useState<any>(initialDestinationId ?? null);
     const selectedIdRef = useRef<any>(initialDestinationId ?? null);
-    const setSelectedId = (id: any) => { selectedIdRef.current = id; setSelectedIdState(id); };
     const tableHostRef = useRef<any>(null);
     const tableRef = useRef<any>(null);
 
     const dests = () => oie.destinationsOf(channel);
     const selectedDest = () => dests().find(d => String(d.metaDataId) === String(selectedIdRef.current));
+    const setSelectedId = (id: any) => {
+        if (String(id) !== String(selectedIdRef.current)) discardJmsPropertyDraft(selectedDest()?.properties);
+        selectedIdRef.current = id;
+        setSelectedIdState(id);
+    };
 
     // Last focused insertable control (may be {monaco} or {el}); tracked so a
     // mapping click can insert after focus moved to the mapping list.
@@ -2597,6 +2601,8 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     }
     const setup = setupRef.current;
     const { channel, version, tagState } = setup;
+    const editorOperation = useChannelEditorOperation(channel);
+    const deployingRef = useRef(false);
     const isNewRef = { get current() { return setup.isNew; } };
     usePaletteContext({
         kind: 'channel', surface: 'editor',
@@ -2760,13 +2766,11 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         }
     }
 
-    function save() { return withEditorSave(() => saveUnlocked(true)); }
-    function saveForDeploy() { return withEditorSave(() => saveUnlocked(false)); }
+    function save() { return withEditorSave(saveUnlocked); }
 
-    async function saveUnlocked(acceptPendingEdits: boolean) {
+    async function saveUnlocked() {
         const isCurrent = channelSessionActive();
         if (!isCurrent()) return false;
-        if (acceptPendingEdits && commitJmsPropertyNameDrafts(channel)) markDirty();
         const problems = [...oie.validateChannel(channel), ...validateConnectors()];
         if (problems.length) {
             highlightInvalidFields();
@@ -2809,25 +2813,24 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     }
 
     async function deploy() {
-        const isCurrent = channelSessionActive();
-        if (!isCurrent()) return;
-        if (store.getState('editorSave')) return;
-        // Match the Swing channel-view deploy (Frame.doDeployFromChannelView):
-        // unsaved changes prompt to save-and-deploy; otherwise a plain confirm.
-        if (isDirty()) {
-            const confirmed = await confirmDialog('Deploy Channel',
-                `Save and deploy ${describeTargets('channel', [channel])}? Unsaved changes will be saved before deployment.`,
-                { okLabel: 'Save and Deploy' });
-            if (!isCurrent() || !confirmed) return;
-            const saved = await saveForDeploy();
-            if (!isCurrent() || !saved) return;
-        } else {
-            const confirmed = await confirmDialog('Deploy Channel', `Deploy ${describeTargets('channel', [channel])}?`, { okLabel: 'Deploy' });
-            if (!isCurrent() || !confirmed) return;
-        }
+        const { signal, isCurrent } = editorOperation();
+        if (!isCurrent() || deployingRef.current || store.getState('editorSave')) return;
+        deployingRef.current = true;
         try {
-            await api.engine.deploy(channel.id);
-            if (!isCurrent()) return;
+            // Swing confirms both paths and saves committed changes before deploying.
+            const saveFirst = isDirty();
+            const target = describeTargets('channel', [channel]);
+            const confirmed = await confirmDialog('Deploy Channel', saveFirst
+                ? `Save and deploy ${target}? Unsaved changes will be saved before deployment.`
+                : `Deploy ${target}?`, { okLabel: saveFirst ? 'Save and Deploy' : 'Deploy', signal });
+            if (!confirmed || !isCurrent()) return;
+            if (saveFirst && (!(await save()) || !isCurrent())) return;
+            const deployed = await withEditorSave(async () => {
+                if (!isCurrent()) return false;
+                await api.engine.deploy(channel.id);
+                return true;
+            }, 'Deploying channel…');
+            if (!deployed || !isCurrent()) return;
             // Switch to the Dashboard to watch deployment (matches Swing).
             toast(`Deploying ${channel.name}`);
             router.navigate('/dashboard');
@@ -2835,6 +2838,8 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
             // A deploy failure returns the engine's full exception — far too
             // long for a corner toast; show the detail modal and stay here.
             if (isCurrent()) errorModal('Channel Deployment Failed', e, channel.name);
+        } finally {
+            deployingRef.current = false;
         }
     }
 
@@ -2942,7 +2947,8 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
 
     /* ---- task surface ---- */
 
-    actionsRef.current = { save, validateConnector, validateChannelScripts, deploy, openDebugDeployModal: () => openDebugDeployModal(channel, saveForDeploy), exportChannel };
+    const debugDeploy = () => openDebugDeployModal(channel, save, editorOperation());
+    actionsRef.current = { save, validateConnector, validateChannelScripts, deploy, openDebugDeployModal: debugDeploy, exportChannel };
     apiRef.current = {
         taskState: () => ({
             dirty: isDirty(),
@@ -2951,7 +2957,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         }),
         handlers: {
             save, validateConnector, deploy,
-            openDebugDeployModal: () => openDebugDeployModal(channel, saveForDeploy),
+            openDebugDeployModal: debugDeploy,
             exportChannel, backToChannels,
             gotoElements, withCount,
             sourceImport: importSourceConnector,
