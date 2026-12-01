@@ -25,6 +25,8 @@ export interface FormField {
     numeric?: boolean;
     step?: number;
     mapShape?: 'string' | 'list';
+    /** Use Swing property-table name editing in the React ConnectorForm. */
+    uniquePropertyNames?: boolean;
     /** Full-width control (label above). */
     span?: boolean;
     tooltip?: string;
@@ -62,7 +64,7 @@ export declare function requireFields(properties: any, specs: RequiredFieldSpec[
 }>;
 export declare function listenerAddressField(hostKey: string, label?: string): FormField;
 export declare function mapEntries(map: any): Array<[string, string]>;
-export declare function writeMapEntries(map: any, rows: Array<[string, string]>, shape?: 'string' | 'list'): any;
+export declare function writeMapEntries(map: any, rows: Array<[string, string]>, shape?: 'string' | 'list', keepEmptyKeys?: boolean): any;
 export declare function buildForm(host: HTMLElement, properties: any, fields: FormField[], onChange: () => void): {
     repaint: () => void;
 };

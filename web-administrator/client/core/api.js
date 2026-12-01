@@ -15,6 +15,7 @@
  * attributes and any properties contributed by server-side plugins.
  */
 import * as oie from './oie.js';
+import { toXStreamXml } from './xstream-xml.js';
 import { API_BASE } from './deployment.js';
 import { engineFetch, assertEngineResponse, captureEngineSession } from './engine-fetch.js';
 import { parseMessageDocument, parseMessageXml, parseMessageListXml } from './message-xml.js';
@@ -528,28 +529,7 @@ function channelWire(channel) {
         return { body, options: { wrapKey: 'channel' } };
     // JSON -> XML normalizes raw CR. Only these uncommon response names need
     // an XML write; other writes stay JSON.
-    const escape = (value) => {
-        const text = String(value ?? '');
-        if (/[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/u.test(text))
-            throw new Error('This channel contains a character the engine cannot reload.');
-        return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;').replace(/[\t\n\r]/g, c => `&#${c.charCodeAt(0)};`);
-    };
-    const name = (key) => {
-        if (!/^[A-Za-z_][\w.:-]*$/.test(key))
-            throw new Error('Invalid channel XML field name.');
-        return key;
-    };
-    const xml = (tag, value) => {
-        if (Array.isArray(value))
-            return value.map(item => xml(tag, item)).join('');
-        const entries = value && typeof value === 'object' ? Object.entries(value) : [];
-        const attributes = entries.filter(([key]) => key.startsWith('@')).map(([key, child]) => ` ${name(key.slice(1))}="${escape(child)}"`).join('');
-        const text = value && typeof value === 'object'
-            ? entries.filter(([key]) => !key.startsWith('@')).map(([key, child]) => key === '$' ? escape(child) : xml(key, child)).join('') : escape(value);
-        return `<${name(tag)}${attributes}>${text}</${tag}>`;
-    };
-    return { body: xml('channel', body), options: { contentType: 'application/xml' } };
+    return { body: toXStreamXml('channel', body, 'channel'), options: { contentType: 'application/xml' } };
 }
 export const channels = {
     list: (channelIds, pollingOnly) => readChannels('/channels', { channelId: channelIds, pollingOnly }, true),

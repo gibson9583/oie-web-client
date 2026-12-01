@@ -107,16 +107,20 @@ function readElement(node) {
     return result;
 }
 /** XStream Map<String, Object> in server order, with exact Java String keys and fields. */
-export function parseStringObjectMapXml(text) {
+export function parseStringObjectMapXml(text, expectedRoot) {
     const root = parseMessageDocument(text).documentElement;
+    const invalid = () => new Error('Engine returned invalid template map XML');
+    if ((expectedRoot && root.tagName !== expectedRoot) || Array.from(root.childNodes).some(node => (node.nodeType === 3 || node.nodeType === 4) && node.textContent?.trim()))
+        throw invalid();
     const entries = new Map();
     for (const entry of root.children) {
         const [key, value] = entry.children;
-        if (entry.tagName !== 'entry' || key?.tagName !== 'string' || !value)
-            continue;
+        if (entry.tagName !== 'entry' || entry.children.length !== 2 || key.tagName !== 'string' || key.children.length)
+            throw invalid();
         const object = readElement(value);
-        if (typeof object === 'object')
-            entries.set(key.textContent ?? '', object);
+        if (typeof object !== 'object')
+            throw invalid();
+        entries.set(key.textContent ?? '', object);
     }
     return entries;
 }

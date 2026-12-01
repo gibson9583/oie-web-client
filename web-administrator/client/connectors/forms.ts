@@ -33,6 +33,8 @@ export interface FormField {
     numeric?: boolean;
     step?: number,
     mapShape?: 'string' | 'list';
+    /** Use Swing property-table name editing in the React ConnectorForm. */
+    uniquePropertyNames?: boolean;
     /** Full-width control (label above). */
     span?: boolean;
     tooltip?: string;
@@ -168,10 +170,10 @@ export function mapEntries(map: any): Array<[string, string]> {
     return out;
 }
 
-export function writeMapEntries(map: any, rows: Array<[string, string]>, shape: 'string' | 'list' = 'string'): any {
+export function writeMapEntries(map: any, rows: Array<[string, string]>, shape: 'string' | 'list' = 'string', keepEmptyKeys = false): any {
     const target = map && typeof map === 'object' ? map : {};
     if (!target['@class']) target['@class'] = 'linked-hash-map';
-    const clean = rows.filter(([k]) => k !== '' && k !== null && k !== undefined);
+    const clean = keepEmptyKeys ? rows : rows.filter(([k]) => k !== '' && k !== null && k !== undefined);
     if (!clean.length) {
         delete target.entry;
         return target;

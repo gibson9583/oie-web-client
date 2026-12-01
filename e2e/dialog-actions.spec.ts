@@ -1,6 +1,27 @@
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
 
+test('Enter confirming an IME candidate keeps a name prompt open for the completed text', async ({ page }) => {
+    let writes = 0;
+    await mockEngine(page, {
+        'POST /channelgroups/_bulkUpdate': () => { writes++; return true; }
+    });
+    await page.goto('/channels');
+    await page.getByRole('button', { name: 'New Group', exact: true }).click();
+    const box = page.getByRole('dialog', { name: 'New Group' }).getByRole('textbox');
+    await box.fill('にほん');
+    // WebKit can already have dispatched compositionend on the confirming keydown.
+    for (const ime of [{ isComposing: true, keyCode: 13 }, { isComposing: false, keyCode: 229 }]) {
+        await box.dispatchEvent('keydown', { key: 'Enter', ...ime });
+        await expect(box).toBeFocused();
+        expect(writes).toBe(0);
+    }
+    await box.fill('日本');
+    await box.press('Enter');
+    await expect(page.getByText('Created group 日本', { exact: true })).toBeVisible();
+    expect(writes).toBe(1);
+});
+
 for (const kind of ['channel', 'alert'] as const) {
     for (const multiple of [false, true]) {
         test(`${kind} deletion names exactly the confirmed targets (${multiple ? 'multiple' : 'single'})`, async ({ page }) => {

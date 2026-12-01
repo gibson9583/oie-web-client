@@ -127,11 +127,11 @@ export function mapEntries(map) {
     }
     return out;
 }
-export function writeMapEntries(map, rows, shape = 'string') {
+export function writeMapEntries(map, rows, shape = 'string', keepEmptyKeys = false) {
     const target = map && typeof map === 'object' ? map : {};
     if (!target['@class'])
         target['@class'] = 'linked-hash-map';
-    const clean = rows.filter(([k]) => k !== '' && k !== null && k !== undefined);
+    const clean = keepEmptyKeys ? rows : rows.filter(([k]) => k !== '' && k !== null && k !== undefined);
     if (!clean.length) {
         delete target.entry;
         return target;

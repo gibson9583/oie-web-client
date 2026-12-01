@@ -340,11 +340,12 @@ export function promptDialog(title, label, initial = '') {
             ]
         });
         input.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                resolve(input.value);
-                m.close();
-            }
+            // WebKit can end composition just before the candidate-confirming Enter (key code 229).
+            if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229)
+                return;
+            e.preventDefault();
+            resolve(input.value);
+            m.close();
         });
         // No deferred focus() here: modal() focuses the first form field as it
         // mounts. A setTimeout focus can land mid-keystroke and yank the caret

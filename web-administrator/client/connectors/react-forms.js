@@ -262,6 +262,43 @@ function DomNode({ node }) {
     return React.createElement("span", { ref: ref, className: "[display:contents]" });
 }
 /* ---- key/value (XStream linked-hash-map) editor ----------------------------- */
+// Java equalsIgnoreCase folds each code point separately. A Java char mapping
+// cannot expand sharp S into "SS", and dotted/dotless I both fold to i.
+function propertyNameKey(name) {
+    return Array.from(name, ch => {
+        const upper = ch.toUpperCase();
+        if (upper === 'İ')
+            return 'i';
+        return (Array.from(upper).length === 1 ? upper : ch).toLowerCase();
+    }).join('');
+}
+function PropertyNameInput({ row, rows, commit, disabled }) {
+    const [draft, setDraft] = useState(null);
+    const edit = draft?.row === row ? draft : null;
+    const setName = (name) => {
+        if (row[0] !== name) {
+            row[0] = name;
+            commit();
+        }
+    };
+    return React.createElement("input", { type: "text", value: edit?.text ?? row[0], placeholder: "Name", className: "flex-1", disabled: disabled, onChange: e => {
+            const text = e.target.value;
+            const original = edit?.original ?? row[0];
+            const key = propertyNameKey(text);
+            // Swing compares with every committed name, including the original
+            // name of this cell. Keep channel and template saves valid mid-edit.
+            const taken = rows.some(other => propertyNameKey(other === row ? original : other[0]) === key);
+            setName(text && !taken ? text : original);
+            setDraft({ row, original, text });
+        }, onBlur: () => setDraft(null), onKeyDown: e => {
+            if (!edit || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || (e.key !== 'Enter' && e.key !== 'Escape'))
+                return;
+            e.preventDefault();
+            if (e.key === 'Escape')
+                setName(edit.original);
+            setDraft(null);
+        } });
+}
 function KeyValueEditor({ properties, field, onChange, disabled }) {
     const [, tick] = useReducer((n) => n + 1, 0);
     // rows live in a ref so edits mutate the same array across renders, exactly
@@ -272,23 +309,37 @@ function KeyValueEditor({ properties, field, onChange, disabled }) {
     const lastMapRef = useRef(undefined);
     const currentMap = getPath(properties, field.key);
     if (rowsRef.current === null || currentMap !== lastMapRef.current) {
-        rowsRef.current = mapEntries(currentMap);
+        const entries = mapEntries(currentMap);
+        rowsRef.current = field.uniquePropertyNames ? Array.from(new Map(entries)) : entries;
         lastMapRef.current = currentMap;
     }
     const rows = rowsRef.current;
     const commit = () => {
-        const written = writeMapEntries(getPath(properties, field.key), rows, field.mapShape || 'string');
+        const written = writeMapEntries(getPath(properties, field.key), rows, field.mapShape || 'string', field.uniquePropertyNames);
         setPath(properties, field.key, written);
         lastMapRef.current = written;
         onChange();
     };
     return (React.createElement("div", { style: disabled ? { opacity: 0.6 } : undefined },
         rows.map((row, i) => (React.createElement("div", { key: i, className: "flex gap-1.5 mb-1.5" },
-            React.createElement("input", { type: "text", value: row[0], placeholder: "Name", className: "flex-1", disabled: disabled, onChange: (e) => { row[0] = e.target.value; tick(); commit(); } }),
+            field.uniquePropertyNames ? React.createElement(PropertyNameInput, { row: row, rows: rows, commit: commit, disabled: disabled }) :
+                React.createElement("input", { type: "text", value: row[0], placeholder: "Name", className: "flex-1", disabled: disabled, onChange: (e) => { row[0] = e.target.value; tick(); commit(); } }),
             React.createElement("input", { type: "text", value: row[1], placeholder: "Value", className: "flex-[2]", disabled: disabled, onChange: (e) => { row[1] = e.target.value; tick(); commit(); } }),
             React.createElement("button", { type: "button", className: "icon-btn", title: "Remove", disabled: disabled, onClick: () => { rows.splice(i, 1); commit(); tick(); } },
                 React.createElement(Icon, { name: "x" }))))),
-        React.createElement("button", { type: "button", className: "btn", disabled: disabled, onClick: () => { rows.push(['', '']); tick(); } }, "Add")));
+        React.createElement("button", { type: "button", className: "btn", disabled: disabled, onClick: () => {
+                if (field.uniquePropertyNames) {
+                    const used = new Set(rows.map(([key]) => propertyNameKey(key)));
+                    let index = 1;
+                    while (used.has(`property ${index}`))
+                        index++;
+                    rows.push([`Property ${index}`, '']);
+                    commit();
+                }
+                else
+                    rows.push(['', '']);
+                tick();
+            } }, "Add")));
 }
 /* ---- one form row (control + label), React port of renderRow ---------------- */
 function FieldRow({ properties, field, onChange, repaint }) {
