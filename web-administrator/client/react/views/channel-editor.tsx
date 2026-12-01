@@ -47,7 +47,7 @@ import * as store from '../../core/store.js';
 import { captureEngineSession } from '../../core/engine-fetch.js';
 import * as router from '../../core/router.js';
 import { routeUrl } from '../../core/deployment.js';
-import { registerUnsavedCheck } from '../../core/unsaved.js';
+import { commitPendingEdits, registerUnsavedCheck } from '../../core/unsaved.js';
 import { validateScript } from '../../core/serialize.js';
 import { channelResponseVariables, loadCustomResponseVariables } from '../../core/channel-response.js';
 import { setActiveScope, clearActiveScope } from '../../core/script-completions.js';
@@ -2765,6 +2765,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     async function saveUnlocked() {
         const isCurrent = channelSessionActive();
         if (!isCurrent()) return false;
+        commitPendingEdits();
         const problems = [...oie.validateChannel(channel), ...validateConnectors()];
         if (problems.length) {
             highlightInvalidFields();
@@ -2809,6 +2810,8 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     async function deploy() {
         const isCurrent = channelSessionActive();
         if (!isCurrent()) return;
+        if (store.getState('editorSave')) return;
+        commitPendingEdits();
         // Match the Swing channel-view deploy (Frame.doDeployFromChannelView):
         // unsaved changes prompt to save-and-deploy; otherwise a plain confirm.
         if (isDirty()) {

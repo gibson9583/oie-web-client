@@ -70,7 +70,7 @@ async function openPanel(page: Page, connector: Connector, templates: Templates,
 for (const connector of ['JMS Listener', 'JMS Sender'] as const) {
     test(`${connector} leaves a clean channel clean when a property rename is canceled or rejected`, async ({ page }) => {
         const initial = { connectionProperties: template('', [['brokerURL', 'tcp://example.invalid'], ['clientID', '1.00']]).connectionProperties };
-        const templates: Templates = new Map();
+        const templates: Templates = new Map([['Same property name', template('cf.loaded', [['newBroker', 'loaded']])]]);
         const picker = await openPanel(page, connector, templates, undefined, initial);
         const name = page.getByPlaceholder('Name', { exact: true }).first();
         const saveChannel = page.getByRole('button', { name: 'Save Changes', exact: true });
@@ -96,7 +96,20 @@ for (const connector of ['JMS Listener', 'JMS Sender'] as const) {
         await dialog.getByRole('textbox').fill('Copy');
         await dialog.getByRole('button', { name: 'OK', exact: true }).click();
         await expect(picker).toHaveValue('Copy');
-        expect(templates.get('Copy')?.connectionProperties.entry?.[0].string[0]).toBe('broker');
+        expect(templates.get('Copy')?.connectionProperties.entry?.[0].string[0]).toBe('newBroker');
+        await name.press('Escape');
+        await expect(name).toHaveValue('newBroker');
+
+        await name.fill('stale-name');
+        await picker.selectOption('Same property name');
+        const load = picker.locator('..').getByRole('button', { name: 'Load', exact: true });
+        const loadDialog = page.getByRole('dialog', { name: 'Load Template' });
+        await load.click();
+        await loadDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+        await expect(name).toHaveValue('stale-name');
+        await load.click();
+        await loadDialog.getByRole('button', { name: 'Load', exact: true }).click();
+        await expect(name).toHaveValue('newBroker');
     });
 
     test(`${connector} keeps property names unique through template and channel saves`, async ({ page }) => {
@@ -198,6 +211,52 @@ for (const connector of ['JMS Listener', 'JMS Sender'] as const) {
         await expect(field('connectionFactoryClass')).toHaveValue('cf.1');
     });
 }
+
+test('template options and confirmations distinguish invisible whitespace without changing the name', async ({ page }) => {
+    const names = ['Broker A', 'Broker  A', 'Broker\tA', 'Broker\u00a0A', 'Broker[2 spaces]A', 'Broker [Production]'];
+    const labels = ['Broker A', 'Broker[2 spaces]A', 'Broker[tab]A', 'Broker[nonbreaking space]A', 'Broker[[2 spaces]A', 'Broker [Production]'];
+    const templates: Templates = new Map(names.map((name, i) => [name, template(`cf.${i}`)]));
+    const sel = await openPanel(page, 'JMS Listener', templates);
+    const picker = page.getByRole('combobox', { name: 'Connection Template' });
+    const button = (name: string) => sel.locator('..').getByRole('button', { name, exact: true });
+    const dialog = page.getByRole('dialog');
+    await expect(picker.locator('option')).toHaveText([...predefined, ...labels]);
+    for (const [index, label] of labels.entries()) {
+        await expect(picker.getByRole('option', { name: label, exact: true })).toHaveAttribute('value', names[index]);
+    }
+
+    await picker.selectOption({ label: labels[1] });
+    await expect(picker).toHaveValue(names[1]);
+    await button('Load').click();
+    await expect(dialog).toContainText(`template "${labels[1]}"?`);
+    await dialog.getByRole('button', { name: 'Load', exact: true }).click();
+    await expect(page.locator('[data-fkey="connectionFactoryClass"]').first()).toHaveValue('cf.1');
+
+    await button('Save').click();
+    await expect(dialog.getByRole('textbox')).toHaveValue(names[1]);
+    await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(dialog).toContainText(`existing template "${labels[1]}"?`);
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+    await button('Delete').click();
+    await expect(dialog).toContainText(`connection template "${labels[1]}"?`);
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(picker).toHaveValue(names[2]);
+    expect([...templates.keys()]).toEqual(names.filter((_, index) => index !== 1));
+});
+
+test('successive choices keep keyboard focus in the connection template selector', async ({ page }) => {
+    const sel = await openPanel(page, 'JMS Listener', new Map([['Broker', template('cf.broker')]]));
+    await expect(sel).toBeEnabled();
+    await sel.focus();
+    await expect(sel).toBeFocused();
+    await sel.selectOption('ActiveMQ');
+    await expect(sel).toHaveValue('ActiveMQ');
+    await expect(sel).toBeFocused();
+    await sel.selectOption('JBoss Messaging / MQ');
+    await expect(sel).toHaveValue('JBoss Messaging / MQ');
+    await expect(sel).toBeFocused();
+});
 
 for (const source of ['factory field', 'property map']) {
     test(`copying a JMS template preserves carriage returns from its ${source}`, async ({ page }) => {
@@ -486,6 +545,65 @@ test('a list failure after leaving the panel does not open a dialog over Summary
     await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
+test('reopening JMS panels shares an in-flight template read', async ({ page }) => {
+    const held = pause(), received = pause();
+    let reads = 0;
+    const sel = await openPanel(page, 'JMS Listener', new Map([['Broker', template('cf.broker')]]), req => {
+        if (req.method() === 'GET' && ++reads === 1) {
+            received.release();
+            return held.waiting;
+        }
+    });
+    const summary = page.getByRole('tab', { name: 'Summary', exact: true });
+    const source = page.getByRole('tab', { name: 'Source', exact: true });
+    try {
+        await received.waiting;
+        for (let i = 0; i < 2; i++) {
+            await summary.click();
+            await expect(sel).toHaveCount(0);
+            await source.click();
+            await expect(sel).toBeDisabled();
+        }
+    } finally { held.release(); }
+    await expect(sel).toBeEnabled();
+    await expect(sel.locator('option')).toHaveText([...predefined, 'Broker']);
+    expect(reads).toBe(1);
+});
+
+test('a template read queued behind a write is skipped when its panel closes', async ({ page }) => {
+    const held = pause(), received = pause();
+    const templates: Templates = new Map([['Broker', template('cf.broker')]]);
+    const requests = templateRequests(page);
+    const sel = await openPanel(page, 'JMS Listener', templates, req => {
+        if (req.method() === 'PUT') {
+            received.release();
+            return held.waiting;
+        }
+    });
+    const summary = page.getByRole('tab', { name: 'Summary', exact: true });
+    const source = page.getByRole('tab', { name: 'Source', exact: true });
+    const dialog = page.getByRole('dialog');
+    try {
+        await sel.locator('..').getByRole('button', { name: 'Save', exact: true }).click();
+        await dialog.getByRole('textbox').fill('Copy');
+        await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+        await received.waiting;
+        await summary.click();
+        await source.click();
+        await expect(sel).toBeDisabled();
+        await summary.click();
+        await expect(sel).toHaveCount(0);
+    } finally { held.release(); }
+    await expect.poll(() => templates.has('Copy')).toBe(true);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    // Wait for the write to settle while the panel remains closed.
+    await page.waitForLoadState('networkidle');
+    expect(requests).toEqual([`GET /api${templatesPath}`, `PUT /api${templatesPath}/Copy`]);
+    await source.click();
+    await expect(sel.locator('option')).toHaveText([...predefined, 'Broker', 'Copy']);
+    expect(requests).toEqual([`GET /api${templatesPath}`, `PUT /api${templatesPath}/Copy`, `GET /api${templatesPath}`]);
+});
+
 for (const [action, method] of [['Save', 'PUT'], ['Delete', 'DELETE']] as const) {
     test(`a rejected ${action} keeps the selected template and its old settings`, async ({ page }) => {
         const templates: Templates = new Map([['Broker', template('cf.old')], ['Other', template('cf.other')]]);
@@ -734,4 +852,39 @@ test('a failed template write remains visible after moving to Summary in the sam
     await expect(sel.locator('option')).toHaveText(predefined);
     await expect(sel).toBeEnabled();
     expect(requests).toEqual([`GET ${path}`, `DELETE ${path}/Broker`, `GET ${path}`]);
+});
+
+test('dot-segment names can be loaded without issuing a normalized write', async ({ page }) => {
+    const writes: string[] = [];
+    page.on('request', req => {
+        const path = new URL(req.url()).pathname;
+        if (path.startsWith('/api/connectors/jms/') && ['PUT', 'DELETE'].includes(req.method())) writes.push(path);
+    });
+    const names = ['.', '..'];
+    const templates: Templates = new Map(names.map(name => [name, template(`factory${name}`)]));
+    const picker = await openPanel(page, 'JMS Listener', templates);
+    const action = (name: string) => picker.locator('..').getByRole('button', { name, exact: true });
+    const dialog = page.getByRole('dialog');
+    const button = (name: string) => dialog.getByRole('button', { name, exact: true });
+
+    for (const name of names) {
+        await picker.selectOption(name);
+        await action('Load').click();
+        await button('Load').click();
+        await expect(page.locator('[data-fkey="connectionFactoryClass"]').first()).toHaveValue(`factory${name}`);
+
+        await action('Delete').click();
+        await expect(dialog).toContainText('Use the Swing client to delete it.');
+        await button('Close').last().click();
+
+        await action('Save').click();
+        await expect(dialog.getByRole('textbox')).toHaveValue(name);
+        await dialog.getByRole('textbox').press('Enter');
+        await expect(dialog).toContainText('Please enter a different template name.');
+        await button('OK').click();
+        await expect(dialog.getByRole('textbox')).toHaveValue('');
+        await button('Cancel').click();
+    }
+    expect(writes).toEqual([]);
+    expect([...templates.keys()]).toEqual(names);
 });

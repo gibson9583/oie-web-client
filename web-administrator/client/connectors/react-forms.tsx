@@ -363,48 +363,9 @@ function propertyNameKey(name: string): string {
     }).join('');
 }
 
-type PropertyRow = [string, string];
 type PropertyNameDraft = { name: string; text: string };
 
 const propertyNameDrafts = new WeakMap<object, PropertyNameDraft>();
-
-function PropertyNameInput({ row, rows, owner, commit, disabled }: {
-    row: PropertyRow; rows: PropertyRow[]; owner: object; commit: () => void; disabled?: boolean;
-}) {
-    const [, tick] = useReducer((n) => n + 1, 0);
-    const stored = propertyNameDrafts.get(owner);
-    const edit = stored?.name === row[0] ? stored : null;
-    const text = edit?.text;
-    const setDraft = (next: PropertyNameDraft | null) => {
-        if (next) propertyNameDrafts.set(owner, next);
-        else if (propertyNameDrafts.get(owner) === edit) propertyNameDrafts.delete(owner);
-        tick();
-    };
-    const isValid = () => {
-        if (!text) return false;
-        const key = propertyNameKey(text);
-        // Swing checks all committed names, including this row's original name.
-        return !rows.some(([name]) => propertyNameKey(name) === key);
-    };
-    const finishEdit = (accept: boolean) => {
-        if (accept && text && isValid()) {
-            row[0] = text;
-            commit();
-        }
-        setDraft(null);
-    };
-    useLayoutEffect(() => {
-        if (!disabled && isValid()) return registerUnsavedCheck(isValid, () => finishEdit(true));
-    });
-    return <input type="text" value={text ?? row[0]} placeholder="Name" className="flex-1" disabled={disabled}
-        onChange={e => setDraft({ name: row[0], text: e.target.value })}
-        onBlur={() => finishEdit(true)}
-        onKeyDown={e => {
-            if (!edit || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || (e.key !== 'Enter' && e.key !== 'Escape')) return;
-            e.preventDefault();
-            finishEdit(e.key === 'Enter');
-        }} />;
-}
 
 function KeyValueEditor({ properties, field, onChange, disabled }: { properties: any; field: FormField; onChange: () => void; disabled?: boolean }) {
     const [, tick] = useReducer((n) => n + 1, 0);
@@ -428,17 +389,65 @@ function KeyValueEditor({ properties, field, onChange, disabled }: { properties:
         lastMapRef.current = written;
         onChange();
     };
+    const draft = field.uniquePropertyNames ? propertyNameDrafts.get(owner) : undefined;
+    // A loaded template can replace the map before its new rows render.
+    const currentDraft = () => getPath(properties, field.key!) === currentMap ? propertyNameDrafts.get(owner) : undefined;
+    const isValidName = (name: string) => {
+        if (!name) return false;
+        const key = propertyNameKey(name);
+        // Swing checks all committed names, including this row's original name.
+        return !rows.some(([existing]) => propertyNameKey(existing) === key);
+    };
+    const hasValidDraft = () => {
+        const pending = currentDraft();
+        return !!pending && rows.some(([name]) => name === pending.name) && isValidName(pending.text);
+    };
+    const finishDraft = (accept: boolean) => {
+        const pending = currentDraft();
+        if (!pending) return;
+        propertyNameDrafts.delete(owner);
+        const row = rows.find(([name]) => name === pending.name);
+        if (accept && row && isValidName(pending.text)) {
+            row[0] = pending.text;
+            commit();
+        }
+        tick();
+    };
+    useLayoutEffect(() => {
+        if (field.uniquePropertyNames && !disabled && hasValidDraft()) {
+            return registerUnsavedCheck(hasValidDraft, () => {
+                if (hasValidDraft()) finishDraft(true);
+            });
+        }
+    });
     return (
         <div style={disabled ? { opacity: 0.6 } : undefined}>
             {rows.map((row, i) => (
                 <div key={i} className="flex gap-1.5 mb-1.5">
-                    {field.uniquePropertyNames ? <PropertyNameInput row={row} rows={rows} owner={owner} commit={commit} disabled={disabled} /> :
+                    {/* Swing accepts a name on Enter or when editing another cell; moving
+                        focus out of the table (including to template controls) leaves it open. */}
+                    {field.uniquePropertyNames ?
+                        <input type="text" value={draft?.name === row[0] ? draft.text : row[0]} placeholder="Name" className="flex-1" disabled={disabled}
+                            onChange={e => { propertyNameDrafts.set(owner, { name: row[0], text: e.target.value }); tick(); }}
+                            onFocus={() => { if (propertyNameDrafts.get(owner)?.name !== row[0]) finishDraft(true); }}
+                            onKeyDown={e => {
+                                if (propertyNameDrafts.get(owner)?.name !== row[0] || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229
+                                    || (e.key !== 'Enter' && e.key !== 'Escape')) return;
+                                e.preventDefault();
+                                finishDraft(e.key === 'Enter');
+                            }} /> :
                         <input type="text" value={row[0]} placeholder="Name" className="flex-1" disabled={disabled}
                             onChange={(e) => { row[0] = e.target.value; tick(); commit(); }} />}
                     <input type="text" value={row[1]} placeholder="Value" className="flex-[2]" disabled={disabled}
+                        onFocus={field.uniquePropertyNames ? () => finishDraft(true) : undefined}
                         onChange={(e) => { row[1] = e.target.value; tick(); commit(); }} />
                     <button type="button" className="icon-btn" title="Remove" disabled={disabled}
-                        onClick={() => { rows.splice(i, 1); commit(); tick(); }}><Icon name="x" /></button>
+                        onClick={() => {
+                            if (field.uniquePropertyNames && propertyNameDrafts.get(owner)?.name === row[0]) propertyNameDrafts.delete(owner);
+                            rows.splice(i, 1);
+                            commit();
+                            tick();
+                        }}><Icon name="x" /></button>
                 </div>
             ))}
             <button type="button" className="btn" disabled={disabled} onClick={() => {

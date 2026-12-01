@@ -23,7 +23,7 @@ for (const editor of ['edit', 'guided']) {
         let writes = 0;
         await mockEngine(page, {
             [`GET /channels/${id}`]: { channel },
-            [`PUT /channels/${id}`]: () => { writes++; return ''; },
+            [`PUT /channels/${id}`]: () => { writes++; return 'true'; },
             'GET /connectors/jms/templates': { 'linked-hash-map': {} }
         });
         await page.goto('/dashboard');
@@ -76,7 +76,82 @@ for (const editor of ['edit', 'guided']) {
         expect(prompt.type()).toBe('beforeunload');
         await prompt.dismiss();
         await expect(name).toHaveValue('kept-on-reload');
+
+        // Tab to the Value cell accepts the name. A subsequent explicit channel
+        // Save also includes a valid name whose cell is still being edited.
+        await name.press('Tab');
+        await expect(page.getByPlaceholder('Value', { exact: true }).first()).toBeFocused();
+        await name.press('Escape');
+        await expect(name).toHaveValue('kept-on-reload');
+        await name.fill('saved-by-channel');
+        const write = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === `/api/channels/${id}`);
+        await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+        const stored = (await write).postDataJSON().channel.sourceConnector.properties.connectionProperties.entry;
+        expect(stored[0].string).toEqual(['saved-by-channel', 'primary']);
     });
+}
+
+for (const editor of ['edit', 'guided']) {
+    for (const connector of ['JMS Listener', 'JMS Sender']) {
+        test(`removing a JMS property drops its draft before Add in ${editor} (${connector})`, async ({ page }) => {
+            const id = 'jms-property-remove';
+            const source = connector === 'JMS Listener';
+            const panel = source ? 'Source' : 'Destinations';
+            const meta = CASES.find(item => item.name === connector)!;
+            const channel = makeChannel(id, { [source ? 'source' : 'destination']: {
+                transportName: connector,
+                properties: {
+                    ...meta.properties(),
+                    connectionProperties: { '@class': 'linked-hash-map', entry: { string: ['Property 1', 'old'] } }
+                }
+            } });
+            await mockEngine(page, {
+                [`GET /channels/${id}`]: { channel },
+                [`PUT /channels/${id}`]: 'true',
+                'GET /connectors/jms/templates': { 'linked-hash-map': {} }
+            });
+            await page.goto('/dashboard');
+            await page.evaluate(async path => {
+                const routerModule = '/core/router.js';
+                const router = await import(routerModule);
+                router.navigate(path);
+            }, `/channels/${id}/${editor}`);
+
+            const tab = (label: string) => page.getByRole('tab', { name: label, exact: true });
+            const openClassic = async () => {
+                await tab(panel).click();
+                if (!source) await page.getByRole('cell', { name: connector, exact: true }).first().click();
+            };
+            if (editor === 'edit') await openClassic();
+            else await page.locator('.wiz-steps').getByRole('button', { name: panel, exact: true }).click();
+            const table = page.locator('label.cform-label').filter({ hasText: /^Connection Properties:/ }).locator('xpath=following-sibling::div[1]');
+            const name = table.getByPlaceholder('Name', { exact: true });
+            await expect(name).toHaveValue('Property 1');
+            await name.fill('discarded draft');
+            await table.getByRole('button', { name: 'Add', exact: true }).click();
+            await expect(name.last()).toHaveValue('Property 2');
+            await table.getByRole('button', { name: 'Remove', exact: true }).last().click();
+            await expect(name).toHaveValue('discarded draft');
+            await tab(editor === 'edit' ? 'Summary' : 'Filter').click();
+            await expect(name).toHaveCount(0);
+            if (editor === 'edit') await openClassic();
+            else await tab('Settings').click();
+            await expect(name).toHaveValue('discarded draft');
+
+            await table.getByRole('button', { name: 'Remove', exact: true }).click();
+            await expect(name).toHaveCount(0);
+            await table.getByRole('button', { name: 'Add', exact: true }).click();
+            await expect(name).toHaveValue('Property 1');
+            await page.getByRole('button', { name: 'Back to Channels', exact: true }).click();
+            const dialog = page.getByRole('dialog', { name: editor === 'edit' ? 'Unsaved Changes' : 'Unsaved channel', exact: true });
+            const write = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === `/api/channels/${id}`);
+            await dialog.getByRole('button', { name: editor === 'edit' ? 'Save Changes' : 'Save', exact: true }).click();
+            const saved = (await write).postDataJSON().channel;
+            const dest = saved.destinationConnectors.connector;
+            const properties = (source ? saved.sourceConnector : Array.isArray(dest) ? dest[0] : dest).properties;
+            expect(properties.connectionProperties.entry).toEqual([{ string: ['Property 1', ''] }]);
+        });
+    }
 }
 
 for (const tab of ['Source', 'Destinations']) {

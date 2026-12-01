@@ -8,10 +8,10 @@
  * connection-field schema and defaults are reused VERBATIM.
  */
 import { React } from './react-platform.js';
-import { h, clear, select, icon, checkbox, toast, modal, confirmDialog, promptDialog } from '@oie/web-ui';
+import { h, select, icon, checkbox, toast, modal, confirmDialog, promptDialog } from '@oie/web-ui';
 import * as api from '../core/api.js';
 import { captureEngineSession, engineContext } from '../core/engine-fetch.js';
-import { toXStreamXml } from '../core/xstream-xml.js';
+import { requiresXStreamCharacterReferences, toXStreamXml } from '../core/xstream-xml.js';
 import { parseStringObjectMapXml } from '../core/message-xml.js';
 import { ConnectorForm, asBool, YES_NO, mapEntries, writeMapEntries, apiErrorMessage, defaultSourceProperties, defaultDestinationProperties, requireFields } from './react-forms.js';
 /* JmsConnectorProperties constructor defaults (shared by listener/sender). */
@@ -58,6 +58,7 @@ const PREDEFINED_TEMPLATES = {
 };
 const PREDEFINED_NAMES = Object.keys(PREDEFINED_TEMPLATES);
 const isPredefined = (name) => Object.prototype.hasOwnProperty.call(PREDEFINED_TEMPLATES, name);
+const isDotSegment = (name) => name === '.' || name === '..';
 function cloneMap(map) {
     // Swing copies the property-table rows into a LinkedHashMap. For imports
     // with repeated keys, that keeps the first position and the last value.
@@ -72,17 +73,38 @@ function connectionFields(properties) {
         connectionFactoryClass: String(properties.connectionFactoryClass ?? '')
     };
 }
-// The engine's JSON-to-XML bridge normalizes raw CR. A character reference on
-// the XML wire preserves CR and CRLF in a copied factory field or map entry.
-function containsCarriageReturn(value) {
+// Bypass the JSON-to-XML bridge when the engine needs character references.
+function needsTemplateXml(value) {
     if (typeof value === 'string')
-        return value.includes('\r');
-    return value !== null && typeof value === 'object' && Object.values(value).some(containsCarriageReturn);
+        return requiresXStreamCharacterReferences(value);
+    return value !== null && typeof value === 'object' && Object.values(value).some(needsTemplateXml);
 }
 let templateModel;
 async function readTemplates() {
     const xml = await api.getXml('/connectors/jms/templates');
     return parseStringObjectMapXml(xml, 'linked-hash-map');
+}
+// Native options and dialog text collapse whitespace. Use readable markers for
+// unusual whitespace and escape literal brackets that could start a marker.
+function templateLabel(name) {
+    const whitespaceOrMarker = /\[(?=\[|(?:space|\d+ spaces|tab|line feed|carriage return|nonbreaking space|zero width space|U\+[0-9A-F]{4})\])| +|[\p{White_Space}\u200b\ufeff]/gu;
+    return name.replace(whitespaceOrMarker, (part, offset) => {
+        if (part === '[')
+            return '[[';
+        if (part[0] === ' ') {
+            if (part.length === 1 && offset > 0 && offset < name.length - 1)
+                return part;
+            return part.length === 1 ? '[space]' : `[${part.length} spaces]`;
+        }
+        switch (part) {
+            case '\t': return '[tab]';
+            case '\n': return '[line feed]';
+            case '\r': return '[carriage return]';
+            case '\u00a0': return '[nonbreaking space]';
+            case '\u200b': return '[zero width space]';
+            default: return `[U+${part.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}]`;
+        }
+    });
 }
 /* "Connection Templates" control: a template dropdown + Load / Save / Delete. */
 function connectionTemplatesField() {
@@ -92,8 +114,10 @@ function connectionTemplatesField() {
     }
     const model = templateModel;
     let wrap;
+    let subscribe;
     return {
         label: 'Connection Template', type: 'custom', span: true,
+        mount: () => subscribe(),
         render: (p, ctx) => {
             if (wrap)
                 return wrap; // Keep the mounted control when another form field changes.
@@ -105,55 +129,67 @@ function connectionTemplatesField() {
             const names = () => PREDEFINED_NAMES.concat(Array.from(model.templates.keys()).filter(name => !isPredefined(name)));
             const templateFor = (name) => (isPredefined(name) ? PREDEFINED_TEMPLATES[name] : model.templates.get(name));
             const available = (name) => (isPredefined(name) || model.templates.has(name)) && !model.writing.has(name);
+            const sel = select([], '', {
+                'aria-label': 'Connection Template',
+                style: { width: '240px' },
+                onChange: () => { selected = sel.value; syncControls(); }
+            });
+            const load = h('button.btn', { type: 'button', onClick: applyTemplate }, 'Load');
+            const save = h('button.btn', { type: 'button', onClick: saveTemplate }, 'Save');
+            const del = h('button.btn', { type: 'button', onClick: deleteTemplate }, icon('x'), 'Delete');
+            wrap.append(sel, load, save, del);
+            function showError(e) {
+                // Session expiry already explains the failure on the sign-in screen.
+                try {
+                    assertSession();
+                }
+                catch {
+                    return;
+                }
+                toast(apiErrorMessage(e), 'error');
+            }
             // Swing finishes each servlet call before the next panel reads or changes its shared list.
             function updateModel(action, name) {
-                if (name) {
-                    if (model.writing.has(name))
-                        return;
-                    model.writing.add(name);
-                }
+                if (model.writing.has(name))
+                    return;
+                model.writing.add(name);
+                model.reading = undefined;
                 pendingUpdates++;
-                paint();
+                syncControls();
                 model.pending = model.pending.then(() => {
                     assertSession();
                     return action();
-                }).catch(e => {
-                    if (!name && !wrap.isConnected)
-                        return;
-                    // Session expiry already explains the failure on the sign-in screen.
-                    try {
-                        assertSession();
-                    }
-                    catch {
-                        return;
-                    }
-                    toast(apiErrorMessage(e), 'error');
-                }).finally(() => {
-                    if (name)
-                        model.writing.delete(name);
-                    ready = true;
+                }).catch(showError).finally(() => {
+                    model.writing.delete(name);
                     pendingUpdates--;
-                    paint();
+                    syncOptions();
                 });
                 return model.pending;
             }
-            function paint() {
-                clear(wrap);
-                const sel = select([{ value: '', label: '— Select a template —' }, ...names().map(name => ({ value: name, label: name }))], selected, { disabled: !ready, onChange: (e) => { selected = e.target.value; paint(); } });
-                sel.style.width = '240px';
-                wrap.append(sel, h('button.btn', { type: 'button', disabled: !available(selected), onClick: applyTemplate }, 'Load'), h('button.btn', { type: 'button', disabled: pendingUpdates > 0, onClick: saveTemplate }, 'Save'), h('button.btn', { type: 'button', disabled: !available(selected) || isPredefined(selected), onClick: deleteTemplate }, icon('x'), 'Delete'));
+            function syncControls() {
+                sel.disabled = !ready;
+                load.disabled = !available(selected);
+                save.disabled = !ready || pendingUpdates > 0;
+                del.disabled = !available(selected) || isPredefined(selected);
+            }
+            function syncOptions() {
+                const options = names();
+                sel.replaceChildren(h('option', { value: '' }, '— Select a template —'), ...options.map(name => h('option', { value: name }, templateLabel(name))));
+                sel.value = options.includes(selected) ? selected : '';
+                selected = sel.value;
+                syncControls();
             }
             async function applyTemplate() {
                 const name = selected;
                 if (!available(name))
                     return;
-                if (!(await confirmDialog('Load Template', `Overwrite the current connection settings with the template "${name}"?`, { okLabel: 'Load' })))
+                if (!(await confirmDialog('Load Template', `Overwrite the current connection settings with the template "${templateLabel(name)}"?`, { okLabel: 'Load' })))
                     return;
                 if (!wrap.isConnected || model.writing.has(name))
                     return;
                 const tpl = templateFor(name);
                 if (!tpl) {
-                    toast(`The template "${name}" no longer exists on the server.`, 'warn');
+                    toast(`The template "${templateLabel(name)}" no longer exists on the server.`, 'warn');
                     return;
                 }
                 Object.assign(p, connectionFields(tpl));
@@ -162,7 +198,7 @@ function connectionTemplatesField() {
                 ctx.repaint(); // re-render the form so the loaded fields + map show
             }
             async function saveTemplate() {
-                if (pendingUpdates || !wrap.isConnected)
+                if (!ready || pendingUpdates || !wrap.isConnected)
                     return;
                 let name = selected && !isPredefined(selected) ? selected : '';
                 for (;;) {
@@ -171,11 +207,15 @@ function connectionTemplatesField() {
                     name = raw?.replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '') ?? '';
                     if (!name || !wrap.isConnected)
                         return;
-                    if (!isPredefined(name))
+                    const reserved = isPredefined(name);
+                    // Browsers remove dot segments before the request reaches the engine.
+                    if (!reserved && !isDotSegment(name))
                         break;
                     await new Promise(resolve => modal({
                         title: 'Warning',
-                        body: `"${name}" is a reserved template and cannot be overwritten. Please enter a different template name.`,
+                        body: reserved
+                            ? `"${name}" is a reserved template and cannot be overwritten. Please enter a different template name.`
+                            : `The browser cannot save a template named "${name}". Please enter a different template name.`,
                         buttons: [{ label: 'OK', primary: true }],
                         onClose: resolve
                     }));
@@ -194,15 +234,15 @@ function connectionTemplatesField() {
                     if (model.templates.has(name)) {
                         if (!wrap.isConnected)
                             return;
-                        const overwrite = await confirmDialog('Save Connection Template', `Overwrite the existing template "${name}"?`, { danger: true, okLabel: 'Overwrite' });
+                        const overwrite = await confirmDialog('Save Connection Template', `Overwrite the existing template "${templateLabel(name)}"?`, { danger: true, okLabel: 'Overwrite' });
                         if (!overwrite || !wrap.isConnected)
                             return;
                     }
                     assertSession();
                     const body = { ...connectionFields(p), connectionProperties: cloneMap(p.connectionProperties) };
                     const path = `/connectors/jms/templates/${encodeURIComponent(name)}`;
-                    if (containsCarriageReturn(body)) {
-                        await api.putXml(path, toXStreamXml(TEMPLATE_CLASS, body, 'JMS template'));
+                    if (needsTemplateXml(body)) {
+                        await api.putXml(path, toXStreamXml(TEMPLATE_CLASS, body, 'JMS template', { allowXStreamCharacterReferences: true }));
                     }
                     else {
                         await api.put(path, body, { wrapKey: TEMPLATE_CLASS });
@@ -216,7 +256,11 @@ function connectionTemplatesField() {
                 const name = selected;
                 if (!available(name) || isPredefined(name))
                     return;
-                if (!(await confirmDialog('Delete Template', `Delete the connection template "${name}"?`, { danger: true, okLabel: 'Delete' })))
+                if (isDotSegment(name)) {
+                    toast(`The browser cannot delete the template "${name}". Use the Swing client to delete it.`, 'warn');
+                    return;
+                }
+                if (!(await confirmDialog('Delete Template', `Delete the connection template "${templateLabel(name)}"?`, { danger: true, okLabel: 'Delete' })))
                     return;
                 if (!wrap.isConnected || !available(name))
                     return;
@@ -232,25 +276,59 @@ function connectionTemplatesField() {
                     }
                 }, name);
             }
-            updateModel(async () => { model.templates = await readTemplates(); });
+            subscribe = () => {
+                // Panels that reopen before the read settles can use one snapshot.
+                // Writes split the queue so later panels read after earlier writes.
+                if (!model.reading) {
+                    const read = {
+                        subscribers: 0,
+                        result: model.pending.then(async () => {
+                            if (!read.subscribers)
+                                return;
+                            assertSession();
+                            model.templates = await readTemplates();
+                        }).finally(() => {
+                            if (model.reading === read)
+                                model.reading = undefined;
+                        })
+                    };
+                    model.reading = read;
+                    model.pending = read.result.catch(() => { });
+                }
+                const read = model.reading;
+                let active = true;
+                read.subscribers++;
+                read.result.catch(e => { if (active)
+                    showError(e); }).finally(() => {
+                    if (!active)
+                        return;
+                    ready = true;
+                    syncOptions();
+                });
+                return () => { active = false; read.subscribers--; };
+            };
+            syncOptions();
             return wrap;
         }
     };
 }
 /* Connection fields shared by listener and sender. */
-function jmsConnectionFields() {
-    return [
-        { section: 'Connection Settings' },
-        connectionTemplatesField(),
-        { key: 'useJndi', label: 'Use JNDI', type: 'radio', options: YES_NO, refresh: true },
-        { key: 'jndiProviderUrl', label: 'Provider URL', type: 'text', width: '420px', disabled: (p) => !usingJndi(p) },
-        { key: 'jndiInitialContextFactory', label: 'Initial Context Factory', type: 'text', width: '420px', disabled: (p) => !usingJndi(p) },
-        { key: 'jndiConnectionFactoryName', label: 'Connection Factory Name', type: 'text', width: '320px', disabled: (p) => !usingJndi(p) },
-        { key: 'connectionFactoryClass', label: 'Connection Factory Class', type: 'text', width: '420px', disabled: usingJndi },
-        { key: 'connectionProperties', label: 'Connection Properties', type: 'keyvalue', uniquePropertyNames: true },
-        { key: 'username', label: 'Username', type: 'text', width: '220px' },
-        { key: 'password', label: 'Password', type: 'password', width: '220px' }
-    ];
+function JmsConnectionForm({ properties, onChange, fields }) {
+    const templateField = React.useMemo(connectionTemplatesField, [properties]);
+    React.useEffect(() => templateField.mount(), [templateField]);
+    return React.createElement(ConnectorForm, { properties: properties, onChange: onChange, fields: [
+            { section: 'Connection Settings' },
+            templateField,
+            { key: 'useJndi', label: 'Use JNDI', type: 'radio', options: YES_NO, refresh: true },
+            { key: 'jndiProviderUrl', label: 'Provider URL', type: 'text', width: '420px', disabled: (p) => !usingJndi(p) },
+            { key: 'jndiInitialContextFactory', label: 'Initial Context Factory', type: 'text', width: '420px', disabled: (p) => !usingJndi(p) },
+            { key: 'jndiConnectionFactoryName', label: 'Connection Factory Name', type: 'text', width: '320px', disabled: (p) => !usingJndi(p) },
+            { key: 'connectionFactoryClass', label: 'Connection Factory Class', type: 'text', width: '420px', disabled: usingJndi },
+            { key: 'connectionProperties', label: 'Connection Properties', type: 'keyvalue', uniquePropertyNames: true },
+            { key: 'username', label: 'Username', type: 'text', width: '220px' },
+            { key: 'password', label: 'Password', type: 'password', width: '220px' },
+            ...fields
+        ] });
 }
 const jmsListener = {
     defaults(version) {
@@ -265,8 +343,7 @@ const jmsListener = {
         }, jmsConnectorDefaults());
     },
     component({ properties, onChange }) {
-        return (React.createElement(ConnectorForm, { properties: properties, onChange: onChange, fields: [
-                ...jmsConnectionFields(),
+        return (React.createElement(JmsConnectionForm, { properties: properties, onChange: onChange, fields: [
                 { section: 'Destination Settings' },
                 {
                     // Swing renders durableTopicCheckbox as a MirthCheckBox appended INLINE onto the
@@ -316,8 +393,7 @@ const jmsSender = {
         }, jmsConnectorDefaults());
     },
     component({ properties, onChange }) {
-        return (React.createElement(ConnectorForm, { properties: properties, onChange: onChange, fields: [
-                ...jmsConnectionFields(),
+        return (React.createElement(JmsConnectionForm, { properties: properties, onChange: onChange, fields: [
                 { section: 'Destination Settings' },
                 { key: 'topic', label: 'Destination Type', type: 'radio', disabled: usingJndi, options: [
                         { value: false, label: 'Queue' },

@@ -274,43 +274,6 @@ function propertyNameKey(name) {
     }).join('');
 }
 const propertyNameDrafts = new WeakMap();
-function PropertyNameInput({ row, rows, owner, commit, disabled }) {
-    const [, tick] = useReducer((n) => n + 1, 0);
-    const stored = propertyNameDrafts.get(owner);
-    const edit = stored?.name === row[0] ? stored : null;
-    const text = edit?.text;
-    const setDraft = (next) => {
-        if (next)
-            propertyNameDrafts.set(owner, next);
-        else if (propertyNameDrafts.get(owner) === edit)
-            propertyNameDrafts.delete(owner);
-        tick();
-    };
-    const isValid = () => {
-        if (!text)
-            return false;
-        const key = propertyNameKey(text);
-        // Swing checks all committed names, including this row's original name.
-        return !rows.some(([name]) => propertyNameKey(name) === key);
-    };
-    const finishEdit = (accept) => {
-        if (accept && text && isValid()) {
-            row[0] = text;
-            commit();
-        }
-        setDraft(null);
-    };
-    useLayoutEffect(() => {
-        if (!disabled && isValid())
-            return registerUnsavedCheck(isValid, () => finishEdit(true));
-    });
-    return React.createElement("input", { type: "text", value: text ?? row[0], placeholder: "Name", className: "flex-1", disabled: disabled, onChange: e => setDraft({ name: row[0], text: e.target.value }), onBlur: () => finishEdit(true), onKeyDown: e => {
-            if (!edit || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || (e.key !== 'Enter' && e.key !== 'Escape'))
-                return;
-            e.preventDefault();
-            finishEdit(e.key === 'Enter');
-        } });
-}
 function KeyValueEditor({ properties, field, onChange, disabled }) {
     const [, tick] = useReducer((n) => n + 1, 0);
     // rows live in a ref so edits mutate the same array across renders, exactly
@@ -333,12 +296,60 @@ function KeyValueEditor({ properties, field, onChange, disabled }) {
         lastMapRef.current = written;
         onChange();
     };
+    const draft = field.uniquePropertyNames ? propertyNameDrafts.get(owner) : undefined;
+    // A loaded template can replace the map before its new rows render.
+    const currentDraft = () => getPath(properties, field.key) === currentMap ? propertyNameDrafts.get(owner) : undefined;
+    const isValidName = (name) => {
+        if (!name)
+            return false;
+        const key = propertyNameKey(name);
+        // Swing checks all committed names, including this row's original name.
+        return !rows.some(([existing]) => propertyNameKey(existing) === key);
+    };
+    const hasValidDraft = () => {
+        const pending = currentDraft();
+        return !!pending && rows.some(([name]) => name === pending.name) && isValidName(pending.text);
+    };
+    const finishDraft = (accept) => {
+        const pending = currentDraft();
+        if (!pending)
+            return;
+        propertyNameDrafts.delete(owner);
+        const row = rows.find(([name]) => name === pending.name);
+        if (accept && row && isValidName(pending.text)) {
+            row[0] = pending.text;
+            commit();
+        }
+        tick();
+    };
+    useLayoutEffect(() => {
+        if (field.uniquePropertyNames && !disabled && hasValidDraft()) {
+            return registerUnsavedCheck(hasValidDraft, () => {
+                if (hasValidDraft())
+                    finishDraft(true);
+            });
+        }
+    });
     return (React.createElement("div", { style: disabled ? { opacity: 0.6 } : undefined },
         rows.map((row, i) => (React.createElement("div", { key: i, className: "flex gap-1.5 mb-1.5" },
-            field.uniquePropertyNames ? React.createElement(PropertyNameInput, { row: row, rows: rows, owner: owner, commit: commit, disabled: disabled }) :
+            field.uniquePropertyNames ?
+                React.createElement("input", { type: "text", value: draft?.name === row[0] ? draft.text : row[0], placeholder: "Name", className: "flex-1", disabled: disabled, onChange: e => { propertyNameDrafts.set(owner, { name: row[0], text: e.target.value }); tick(); }, onFocus: () => { if (propertyNameDrafts.get(owner)?.name !== row[0])
+                        finishDraft(true); }, onKeyDown: e => {
+                        if (propertyNameDrafts.get(owner)?.name !== row[0] || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229
+                            || (e.key !== 'Enter' && e.key !== 'Escape'))
+                            return;
+                        e.preventDefault();
+                        finishDraft(e.key === 'Enter');
+                    } }) :
                 React.createElement("input", { type: "text", value: row[0], placeholder: "Name", className: "flex-1", disabled: disabled, onChange: (e) => { row[0] = e.target.value; tick(); commit(); } }),
-            React.createElement("input", { type: "text", value: row[1], placeholder: "Value", className: "flex-[2]", disabled: disabled, onChange: (e) => { row[1] = e.target.value; tick(); commit(); } }),
-            React.createElement("button", { type: "button", className: "icon-btn", title: "Remove", disabled: disabled, onClick: () => { rows.splice(i, 1); commit(); tick(); } },
+            React.createElement("input", { type: "text", value: row[1], placeholder: "Value", className: "flex-[2]", disabled: disabled, onFocus: field.uniquePropertyNames ? () => finishDraft(true) : undefined, onChange: (e) => { row[1] = e.target.value; tick(); commit(); } }),
+            React.createElement("button", { type: "button", className: "icon-btn", title: "Remove", disabled: disabled, onClick: () => {
+                    if (field.uniquePropertyNames && propertyNameDrafts.get(owner)?.name === row[0])
+                        propertyNameDrafts.delete(owner);
+                    rows.splice(i, 1);
+                    commit();
+                    tick();
+                } },
                 React.createElement(Icon, { name: "x" }))))),
         React.createElement("button", { type: "button", className: "btn", disabled: disabled, onClick: () => {
                 if (field.uniquePropertyNames) {
