@@ -4,18 +4,22 @@
  * dirty state register a SYNCHRONOUS check alongside their navGuard; the shell's
  * single beforeunload listener consults them. navGuard itself can't serve this:
  * it is async and may open dialogs (forbidden inside beforeunload), and its mere
- * presence doesn't mean anything is dirty. The channel editor and wizard need no
- * registration — their shared 'editingChannelDirty' store flag is checked by the
- * shell directly.
+ * presence doesn't mean anything is dirty. The shell checks committed channel
+ * edits through 'editingChannelDirty' and uses this registry for focused drafts
+ * that have not reached the channel model yet.
  */
-const checks = new Set();
-/** Registers a synchronous () => boolean dirty check; returns the unregister fn. */
-export function registerUnsavedCheck(fn) {
-    checks.add(fn);
+const checks = new Map();
+/** Registers a synchronous dirty check and an optional draft commit for navigation. */
+export function registerUnsavedCheck(fn, commit) {
+    checks.set(fn, commit);
     return () => checks.delete(fn);
 }
+export function commitPendingEdits() {
+    for (const commit of [...checks.values()])
+        commit?.();
+}
 export function hasUnsavedWork() {
-    for (const fn of checks) {
+    for (const fn of checks.keys()) {
         try {
             if (fn())
                 return true;

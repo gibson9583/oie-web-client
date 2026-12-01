@@ -12,7 +12,7 @@ import { h, clear, select, icon, checkbox, toast, modal, confirmDialog, promptDi
 import * as api from '../core/api.js';
 import { captureEngineSession, engineContext } from '../core/engine-fetch.js';
 import { toXStreamXml } from '../core/xstream-xml.js';
-import { parseStringObjectMapXml } from '../core/message-xml.js';
+import { parseMessageDocument, parseStringObjectMapXml } from '../core/message-xml.js';
 import {
     ConnectorForm, asBool, YES_NO, mapEntries, writeMapEntries, apiErrorMessage,
     defaultSourceProperties, defaultDestinationProperties, requireFields
@@ -65,13 +65,19 @@ const PREDEFINED_TEMPLATES: Record<string, any> = {
 const PREDEFINED_NAMES = Object.keys(PREDEFINED_TEMPLATES);
 const isPredefined = (name: any) => Object.prototype.hasOwnProperty.call(PREDEFINED_TEMPLATES, name);
 function cloneMap(map: any) {
-    const copy = map && typeof map === 'object' ? JSON.parse(JSON.stringify(map)) : { '@class': 'linked-hash-map' };
-    // A locally imported channel can still contain repeated XStream entries.
-    // LinkedHashMap keeps the first position and the last value for an exact key.
-    const rows = mapEntries(copy);
-    const unique = new Map(rows);
-    if (unique.size !== rows.length) copy.entry = Array.from(unique, string => ({ string }));
-    return copy;
+    // Swing copies the property-table rows into a LinkedHashMap. For imports
+    // with repeated keys, that keeps the first position and the last value.
+    return writeMapEntries(null, Array.from(new Map(mapEntries(map))), 'string', true);
+}
+
+function connectionFields(properties: Record<string, unknown>): Record<string, string | boolean> {
+    return {
+        useJndi: asBool(properties.useJndi),
+        jndiProviderUrl: String(properties.jndiProviderUrl ?? ''),
+        jndiInitialContextFactory: String(properties.jndiInitialContextFactory ?? ''),
+        jndiConnectionFactoryName: String(properties.jndiConnectionFactoryName ?? ''),
+        connectionFactoryClass: String(properties.connectionFactoryClass ?? '')
+    };
 }
 
 // The engine's JSON-to-XML bridge normalizes raw CR. A character reference on
@@ -83,6 +89,24 @@ function containsCarriageReturn(value: unknown): boolean {
 
 type ServerTemplates = ReturnType<typeof parseStringObjectMapXml>;
 let templateModel: { context: string; templates: ServerTemplates; pending: Promise<void>; writing: Set<string>; uncertain: Set<string> };
+
+async function readTemplates(): Promise<ServerTemplates> {
+    const xml = await api.getXml('/connectors/jms/templates');
+    return parseStringObjectMapXml(xml, 'linked-hash-map');
+}
+
+async function readStoredTemplates(): Promise<ServerTemplates> {
+    // The JMS list endpoint initializes missing settings. Verification must only
+    // read, including when the database reader does not yet see the write.
+    const xml = await api.getXml('/extensions/JMS/properties', { propertyKeys: 'templates' });
+    const root = parseMessageDocument(xml).documentElement;
+    const property = root.tagName === 'properties'
+        && Array.from(root.children).find(child => child.tagName === 'property' && child.getAttribute('name') === 'templates');
+    if (!property || property.children.length || !property.textContent) {
+        throw new Error('The engine did not return its saved JMS template list. Retry the template list to check the result.');
+    }
+    return parseStringObjectMapXml(property.textContent, 'linked-hash-map');
+}
 
 /* "Connection Templates" control: a template dropdown + Load / Save / Delete. */
 function connectionTemplatesField() {
@@ -112,11 +136,11 @@ function connectionTemplatesField() {
                 selected = remaining[Math.min(index, remaining.length - 1)] ?? '';
             }
 
-            async function refreshTemplates() {
+            async function refreshTemplates(read = model.uncertain.size ? readStoredTemplates : readTemplates) {
                 try {
-                    const xml = await api.getXml('/connectors/jms/templates');
+                    const templates = await read();
                     const index = names().indexOf(selected);
-                    model.templates = parseStringObjectMapXml(xml, 'linked-hash-map');
+                    model.templates = templates;
                     selectAfterRemoval(index);
                 } catch (e) {
                     refreshFailed = true;
@@ -133,18 +157,21 @@ function connectionTemplatesField() {
                 return true;
             }
 
-            // A lost acknowledgement can follow a committed write. Reconcile before this
-            // tab loads or mutates that name again, retaining other usable templates.
-            async function writeTemplate(name: string, request: Promise<unknown>) {
+            // The JMS servlet returns names from its in-memory map, even if the
+            // database rejects the write. An error can also follow a committed
+            // write. Read the persisted map before using the affected name again.
+            async function writeTemplate(name: string, request: Promise<unknown>): Promise<ServerTemplates | undefined> {
                 try {
                     await request;
-                    return true;
                 } catch (e) {
-                    if (!reportError(e)) return false;
+                    if (!reportError(e)) return;
                     model.uncertain.add(name);
-                    try { await refreshTemplates(); } catch { /* Retry is available on the panel. */ }
-                    return false;
+                    try { await refreshTemplates(readStoredTemplates); } catch { /* Retry is available on the panel. */ }
+                    return;
                 }
+                model.uncertain.add(name);
+                await refreshTemplates(readStoredTemplates);
+                return model.templates;
             }
 
             // Swing finishes each servlet call before the next panel reads or changes its shared list.
@@ -192,11 +219,7 @@ function connectionTemplatesField() {
                 if (!wrap.isConnected || model.writing.has(name) || model.uncertain.has(name)) return;
                 const tpl = templateFor(name);
                 if (!tpl) { toast('That template no longer exists on the server.', 'warn'); return; }
-                p.useJndi = asBool(tpl.useJndi);
-                p.jndiProviderUrl = String(tpl.jndiProviderUrl ?? '');
-                p.jndiInitialContextFactory = String(tpl.jndiInitialContextFactory ?? '');
-                p.jndiConnectionFactoryName = String(tpl.jndiConnectionFactoryName ?? '');
-                p.connectionFactoryClass = String(tpl.connectionFactoryClass ?? '');
+                Object.assign(p, connectionFields(tpl));
                 p.connectionProperties = cloneMap(tpl.connectionProperties);
                 ctx.onChange();
                 ctx.repaint();   // re-render the form so the loaded fields + map show
@@ -222,14 +245,9 @@ function connectionTemplatesField() {
                     try { assertSession(); } catch { return; }
                     name = '';
                 }
-                const body = {
-                    useJndi: asBool(p.useJndi),
-                    jndiProviderUrl: p.jndiProviderUrl ?? '',
-                    jndiInitialContextFactory: p.jndiInitialContextFactory ?? '',
-                    jndiConnectionFactoryName: p.jndiConnectionFactoryName ?? '',
-                    connectionFactoryClass: p.connectionFactoryClass ?? '',
-                    connectionProperties: cloneMap(p.connectionProperties)
-                };
+                const fields = connectionFields(p);
+                const properties = cloneMap(p.connectionProperties);
+                const body = { ...fields, connectionProperties: properties };
                 await updateModel(async () => {
                     // Another editor may have created this name since the last good list.
                     if (!model.templates.has(name) || model.uncertain.has(name)) await refreshTemplates();
@@ -243,9 +261,15 @@ function connectionTemplatesField() {
                     const request = containsCarriageReturn(body)
                         ? api.putXml(path, toXStreamXml(TEMPLATE_CLASS, body, 'JMS template'))
                         : api.put(path, body, { wrapKey: TEMPLATE_CLASS });
-                    const saved = await writeTemplate(name, request);
-                    if (!saved) return;
-                    model.templates.set(name, body);
+                    const persisted = await writeTemplate(name, request);
+                    if (!persisted) return;
+                    const saved = persisted.get(name);
+                    if (!saved) throw unverified(name, `The engine did not list template "${name}" after Save.`);
+                    const savedFields = connectionFields(saved);
+                    if (Object.entries(fields).some(([key, value]) => savedFields[key] !== value)
+                        || JSON.stringify(mapEntries(saved.connectionProperties)) !== JSON.stringify(mapEntries(properties))) {
+                        throw unverified(name, `The engine returned different settings for template "${name}" after Save.`);
+                    }
                     selected = name;
                     toast('Connection template saved');
                 }, name);
@@ -258,12 +282,14 @@ function connectionTemplatesField() {
                 if (!wrap.isConnected || !available(name)) return;
                 await updateModel(async () => {
                     if (!model.templates.has(name) || model.uncertain.has(name)) return;
-                    const deleted = await writeTemplate(name, api.del(`/connectors/jms/templates/${encodeURIComponent(name)}`));
-                    if (!deleted) return;
-                    const index = names().indexOf(name);
-                    model.templates.delete(name);
-                    selectAfterRemoval(index);
+                    const persisted = await writeTemplate(name, api.del(`/connectors/jms/templates/${encodeURIComponent(name)}`));
+                    if (persisted?.has(name)) throw unverified(name, `The engine still lists template "${name}" after Delete.`);
                 }, name);
+            }
+
+            function unverified(name: string, message: string) {
+                model.uncertain.add(name);
+                return new Error(`${message} Retry the template list to check the result.`);
             }
 
             updateModel(refreshTemplates);

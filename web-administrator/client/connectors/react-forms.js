@@ -18,13 +18,14 @@
  * servlets) are still CALLED from handlers; the buttons that opened modals are
  * provided here as small React components (PortsInUseButton/ConnectorTestButton).
  */
-import { React, useReducer, useRef, useEffect, useMemo, useState } from './react-platform.js';
+import { React, useReducer, useRef, useEffect, useLayoutEffect, useMemo, useState } from './react-platform.js';
 import { platform } from '@oie/web-shell';
 // Import UI helpers from the core modules directly (NOT @oie/web-ui): pkg-ui
 // re-exports this module, so importing pkg-ui here would be a cycle.
 import { h, modal, toast, taskButton, icon } from '../core/ui.js';
 import { destinationMappingsFor } from '../core/mappings.js';
 import { createCodeEditor } from '../core/codeeditor.js';
+import { registerUnsavedCheck } from '../core/unsaved.js';
 import * as api from '../core/api.js';
 import { getPath, setPath, mapEntries, writeMapEntries, asBool, postConnectorProperties, successToast, apiErrorMessage } from './forms.js';
 let mappingContext;
@@ -275,28 +276,30 @@ function propertyNameKey(name) {
 function PropertyNameInput({ row, rows, commit, disabled }) {
     const [draft, setDraft] = useState(null);
     const edit = draft?.row === row ? draft : null;
-    const setName = (name) => {
-        if (row[0] !== name) {
-            row[0] = name;
+    const text = edit?.text;
+    const isValid = () => {
+        if (!text)
+            return false;
+        const key = propertyNameKey(text);
+        // Swing checks all committed names, including this row's original name.
+        return !rows.some(([name]) => propertyNameKey(name) === key);
+    };
+    const finishEdit = (accept) => {
+        if (accept && text && isValid()) {
+            row[0] = text;
             commit();
         }
+        setDraft(null);
     };
-    return React.createElement("input", { type: "text", value: edit?.text ?? row[0], placeholder: "Name", className: "flex-1", disabled: disabled, onChange: e => {
-            const text = e.target.value;
-            const original = edit?.original ?? row[0];
-            const key = propertyNameKey(text);
-            // Swing compares with every committed name, including the original
-            // name of this cell. Keep channel and template saves valid mid-edit.
-            const taken = rows.some(other => propertyNameKey(other === row ? original : other[0]) === key);
-            setName(text && !taken ? text : original);
-            setDraft({ row, original, text });
-        }, onBlur: () => setDraft(null), onKeyDown: e => {
+    useLayoutEffect(() => {
+        if (!disabled && isValid())
+            return registerUnsavedCheck(isValid, () => finishEdit(true));
+    });
+    return React.createElement("input", { type: "text", value: text ?? row[0], placeholder: "Name", className: "flex-1", disabled: disabled, onChange: e => setDraft({ row, text: e.target.value }), onBlur: () => finishEdit(true), onKeyDown: e => {
             if (!edit || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || (e.key !== 'Enter' && e.key !== 'Escape'))
                 return;
             e.preventDefault();
-            if (e.key === 'Escape')
-                setName(edit.original);
-            setDraft(null);
+            finishEdit(e.key === 'Enter');
         } });
 }
 function KeyValueEditor({ properties, field, onChange, disabled }) {
