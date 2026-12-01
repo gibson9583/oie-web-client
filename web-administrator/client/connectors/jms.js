@@ -104,7 +104,7 @@ function connectionTemplatesField() {
             const assertSession = captureEngineSession();
             const names = () => PREDEFINED_NAMES.concat(Array.from(model.templates.keys()).filter(name => !isPredefined(name)));
             const templateFor = (name) => (isPredefined(name) ? PREDEFINED_TEMPLATES[name] : model.templates.get(name));
-            const available = (name) => !!templateFor(name) && !model.writing.has(name);
+            const available = (name) => (isPredefined(name) || model.templates.has(name)) && !model.writing.has(name);
             // Swing finishes each servlet call before the next panel reads or changes its shared list.
             function updateModel(action, name) {
                 if (name) {
@@ -153,7 +153,7 @@ function connectionTemplatesField() {
                     return;
                 const tpl = templateFor(name);
                 if (!tpl) {
-                    toast('That template no longer exists on the server.', 'warn');
+                    toast(`The template "${name}" no longer exists on the server.`, 'warn');
                     return;
                 }
                 Object.assign(p, connectionFields(tpl));

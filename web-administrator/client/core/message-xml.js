@@ -106,7 +106,7 @@ function readElement(node) {
         result.$ = text;
     return result;
 }
-/** XStream Map<String, Object> in server order, with exact Java String keys and fields. */
+/** XStream Map<String, Object> in server order, with exact Java String keys and fields and nullable values. */
 export function parseStringObjectMapXml(text, expectedRoot) {
     const root = parseMessageDocument(text).documentElement;
     const invalid = () => new Error('Engine returned invalid template map XML');
@@ -117,10 +117,17 @@ export function parseStringObjectMapXml(text, expectedRoot) {
         const [key, value] = entry.children;
         if (entry.tagName !== 'entry' || entry.children.length !== 2 || key.tagName !== 'string' || key.children.length)
             throw invalid();
+        const name = key.textContent ?? '';
+        if (value.tagName === 'null') {
+            if (value.hasAttributes() || value.hasChildNodes())
+                throw invalid();
+            entries.set(name, null);
+            continue;
+        }
         const object = readElement(value);
         if (typeof object !== 'object')
             throw invalid();
-        entries.set(key.textContent ?? '', object);
+        entries.set(name, object);
     }
     return entries;
 }

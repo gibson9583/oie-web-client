@@ -14,7 +14,7 @@ const template = (factory: string, properties: string[][] = []) => ({
         ...(properties.length ? { entry: properties.map(string => ({ string })) } : {})
     }
 });
-type Templates = Map<string, ReturnType<typeof template>>;
+type Templates = Map<string, ReturnType<typeof template> | null>;
 type Connector = 'JMS Listener' | 'JMS Sender';
 const requestName = (req: Request) => decodeURIComponent(new URL(req.url()).pathname.split('/').pop()!);
 
@@ -45,7 +45,7 @@ async function openPanel(page: Page, connector: Connector, templates: Templates,
     const channel = makeChannel(id, { source: settings('JMS Listener'), destination: settings('JMS Sender') });
     const reply = async (req: Request, body: object) => (await beforeReply?.(req)) ?? body;
     const templateMap = () => ({ entry: Array.from(templates, ([name, value]) =>
-        ({ string: name, [JMS]: { '@version': '4.7.0', ...value } })) });
+        value === null ? { string: name, null: null } : { string: name, [JMS]: { '@version': '4.7.0', ...value } }) });
     await mockEngine(page, {
         [`GET /channels/${id}`]: { channel },
         [`GET ${templatesPath}`]: (req: Request) => {
@@ -265,6 +265,67 @@ test('deleting the last saved template selects the last predefined template', as
     await expect(sel).toHaveValue('JBoss Messaging / MQ');
     await expect(sel.locator('..').getByRole('button', { name: 'Delete', exact: true })).toBeDisabled();
     expect(templates.size).toBe(0);
+});
+
+test('saved null JMS template values remain selectable alongside usable templates', async ({ page }) => {
+    const broken = 'Broken & archived';
+    const retired = 'Retired & empty';
+    const templates: Templates = new Map([[broken, null], [retired, null], ['Broker', template('cf.broker')]]);
+    const requests = templateRequests(page);
+    const sel = await openPanel(page, 'JMS Listener', templates);
+    const button = (name: string) => sel.locator('..').getByRole('button', { name, exact: true });
+    const dialog = page.getByRole('dialog');
+    const factory = page.locator('[data-fkey="connectionFactoryClass"]').first();
+    await expect(sel.locator('option')).toHaveText([...predefined, broken, retired, 'Broker']);
+
+    await sel.selectOption('Broker');
+    await button('Load').click();
+    await dialog.getByRole('button', { name: 'Load', exact: true }).click();
+    await expect(factory).toHaveValue('cf.broker');
+
+    await sel.selectOption(broken);
+    await button('Load').click();
+    await dialog.getByRole('button', { name: 'Load', exact: true }).click();
+    await expect(dialog).toContainText(`The template "${broken}" no longer exists on the server.`);
+    await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(factory).toHaveValue('cf.broker');
+
+    await button('Save').click();
+    await expect(dialog.getByRole('textbox')).toHaveValue(broken);
+    await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(dialog).toContainText(`Overwrite the existing template "${broken}"?`);
+    await expect.poll(() => templates.get(broken)).toBeNull();
+    await dialog.getByRole('button', { name: 'Overwrite', exact: true }).click();
+    await expect.poll(() => templates.get(broken)?.connectionFactoryClass).toBe('cf.broker');
+    await expect(button('Save')).toBeEnabled();
+
+    await sel.selectOption(retired);
+    await button('Delete').click();
+    await expect(dialog).toContainText(`Delete the connection template "${retired}"?`);
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(sel.locator('option')).toHaveText([...predefined, broken, 'Broker']);
+    await expect(sel).toHaveValue('Broker');
+    expect(templates.has(retired)).toBe(false);
+    expect(requests).toEqual([
+        `GET /api${templatesPath}`,
+        `PUT /api${templatesPath}/${encodeURIComponent(broken)}`,
+        `DELETE /api${templatesPath}/${encodeURIComponent(retired)}`
+    ]);
+});
+
+test('a nonempty XStream null value fails the refresh and retains the previous list', async ({ page }) => {
+    const sel = await openPanel(page, 'JMS Listener', new Map([['Broker', template('cf.broker')]]));
+    await expect(sel.locator('option')).toHaveText([...predefined, 'Broker']);
+    await page.route(`**/api${templatesPath}`, route => route.fulfill({
+        contentType: 'application/xml',
+        body: '<linked-hash-map><entry><string>Invalid</string><null>text</null></entry></linked-hash-map>'
+    }), { times: 1 });
+    await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+    await page.getByRole('tab', { name: 'Source', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Error', exact: true });
+    await expect(dialog).toContainText('Engine returned invalid template map XML');
+    await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(sel.locator('option')).toHaveText([...predefined, 'Broker']);
 });
 
 test('Load and Save confirm before they replace connection settings or a saved template', async ({ page }) => {
