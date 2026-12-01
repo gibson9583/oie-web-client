@@ -104,7 +104,7 @@ function writeTemplate(assertSession, write) {
     lastWrite = result.then(() => { }, () => { });
     return result;
 }
-function useConnectionTemplatesField() {
+function useConnectionTemplatesField(withEditorLock) {
     const templates = React.useSyncExternalStore(subscribeTemplates, templateSnapshot);
     const [choice, setChoice] = React.useState('');
     const intent = React.useRef(null);
@@ -123,7 +123,12 @@ function useConnectionTemplatesField() {
             const sel = select([{ value: '', label: '— Select a template —' }, ...names.map(name => ({ value: name, label: name }))], selected, { onChange: (e) => { intent.current = null; setChoice(e.target.value); } });
             sel.style.width = '240px';
             wrap.append(sel, h('button.btn', { type: 'button', disabled: !selected, onClick: applyTemplate }, 'Load'), h('button.btn', { type: 'button', onClick: saveTemplate }, 'Save'), h('button.btn', { type: 'button', disabled: !selected || isPredefined(selected), onClick: deleteTemplate }, icon('x'), 'Delete'));
-            async function applyTemplate() {
+            function applyTemplate() {
+                if (isPredefined(selected) || !withEditorLock)
+                    return loadTemplate();
+                return withEditorLock(loadTemplate, 'Loading connection template…');
+            }
+            async function loadTemplate() {
                 const action = intent.current = Symbol();
                 let tpl = PREDEFINED_TEMPLATES[selected];
                 if (!isPredefined(selected)) {
@@ -218,10 +223,10 @@ function useConnectionTemplatesField() {
     };
 }
 /* Connection fields shared by listener and sender. */
-function useJmsConnectionFields() {
+function useJmsConnectionFields(withEditorLock) {
     return [
         { section: 'Connection Settings' },
-        useConnectionTemplatesField(),
+        useConnectionTemplatesField(withEditorLock),
         { key: 'useJndi', label: 'Use JNDI', type: 'radio', options: YES_NO, refresh: true },
         { key: 'jndiProviderUrl', label: 'Provider URL', type: 'text', width: '420px', disabled: (p) => !usingJndi(p) },
         { key: 'jndiInitialContextFactory', label: 'Initial Context Factory', type: 'text', width: '420px', disabled: (p) => !usingJndi(p) },
@@ -244,9 +249,9 @@ const jmsListener = {
             durableTopic: false
         }, jmsConnectorDefaults());
     },
-    component: function JmsListenerForm({ properties, onChange }) {
+    component: function JmsListenerForm({ properties, onChange, withEditorLock }) {
         return (React.createElement(ConnectorForm, { properties: properties, onChange: onChange, fields: [
-                ...useJmsConnectionFields(),
+                ...useJmsConnectionFields(withEditorLock),
                 { section: 'Destination Settings' },
                 {
                     // Swing renders durableTopicCheckbox as a MirthCheckBox appended INLINE onto the
@@ -295,9 +300,9 @@ const jmsSender = {
             template: '${message.encodedData}'
         }, jmsConnectorDefaults());
     },
-    component: function JmsSenderForm({ properties, onChange }) {
+    component: function JmsSenderForm({ properties, onChange, withEditorLock }) {
         return (React.createElement(ConnectorForm, { properties: properties, onChange: onChange, fields: [
-                ...useJmsConnectionFields(),
+                ...useJmsConnectionFields(withEditorLock),
                 { section: 'Destination Settings' },
                 { key: 'topic', label: 'Destination Type', type: 'radio', disabled: usingJndi, options: [
                         { value: false, label: 'Queue' },

@@ -10,6 +10,7 @@
 import { React } from './react-platform.js';
 import { h, select, icon, checkbox, toast, confirmDialog, promptDialog } from '@oie/web-ui';
 import * as api from '../core/api.js';
+import type { ConnectorPanel } from '../core/platform.js';
 import { captureEngineSession } from '../core/engine-fetch.js';
 import { parseStringObjectMapXml, toXStreamXml } from '../core/message-xml.js';
 import {
@@ -112,7 +113,8 @@ function writeTemplate(assertSession: () => void, write: () => Promise<unknown>)
     return result;
 }
 
-function useConnectionTemplatesField() {
+type EditorLock = Parameters<ConnectorPanel['component']>[0]['withEditorLock'];
+function useConnectionTemplatesField(withEditorLock: EditorLock) {
     const templates = React.useSyncExternalStore(subscribeTemplates, templateSnapshot);
     const [choice, setChoice] = React.useState('');
     const intent = React.useRef<symbol | null>(null);
@@ -137,7 +139,12 @@ function useConnectionTemplatesField() {
                 h('button.btn', { type: 'button', onClick: saveTemplate }, 'Save'),
                 h('button.btn', { type: 'button', disabled: !selected || isPredefined(selected), onClick: deleteTemplate }, icon('x'), 'Delete'));
 
-            async function applyTemplate() {
+            function applyTemplate() {
+                if (isPredefined(selected) || !withEditorLock) return loadTemplate();
+                return withEditorLock(loadTemplate, 'Loading connection template…');
+            }
+
+            async function loadTemplate() {
                 const action = intent.current = Symbol();
                 let tpl = PREDEFINED_TEMPLATES[selected];
                 if (!isPredefined(selected)) {
@@ -203,10 +210,10 @@ function useConnectionTemplatesField() {
 }
 
 /* Connection fields shared by listener and sender. */
-function useJmsConnectionFields() {
+function useJmsConnectionFields(withEditorLock: EditorLock) {
     return [
         { section: 'Connection Settings' },
-        useConnectionTemplatesField(),
+        useConnectionTemplatesField(withEditorLock),
         { key: 'useJndi', label: 'Use JNDI', type: 'radio', options: YES_NO, refresh: true },
         { key: 'jndiProviderUrl', label: 'Provider URL', type: 'text', width: '420px', disabled: (p: any) => !usingJndi(p) },
         { key: 'jndiInitialContextFactory', label: 'Initial Context Factory', type: 'text', width: '420px', disabled: (p: any) => !usingJndi(p) },
@@ -230,10 +237,10 @@ const jmsListener = {
             durableTopic: false
         }, jmsConnectorDefaults());
     },
-    component: function JmsListenerForm({ properties, onChange }: any) {
+    component: function JmsListenerForm({ properties, onChange, withEditorLock }: any) {
         return (
             <ConnectorForm properties={properties} onChange={onChange} fields={[
-                ...useJmsConnectionFields(),
+                ...useJmsConnectionFields(withEditorLock),
                 { section: 'Destination Settings' },
                 {
                     // Swing renders durableTopicCheckbox as a MirthCheckBox appended INLINE onto the
@@ -284,10 +291,10 @@ const jmsSender = {
             template: '${message.encodedData}'
         }, jmsConnectorDefaults());
     },
-    component: function JmsSenderForm({ properties, onChange }: any) {
+    component: function JmsSenderForm({ properties, onChange, withEditorLock }: any) {
         return (
             <ConnectorForm properties={properties} onChange={onChange} fields={[
-                ...useJmsConnectionFields(),
+                ...useJmsConnectionFields(withEditorLock),
                 { section: 'Destination Settings' },
                 { key: 'topic', label: 'Destination Type', type: 'radio', disabled: usingJndi, options: [
                     { value: false, label: 'Queue' },

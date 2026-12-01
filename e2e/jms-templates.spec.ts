@@ -25,7 +25,7 @@ async function saveAs(page: Page, select: Locator, name: string) {
     await dialog.getByRole('button', { name: 'OK', exact: true }).click();
 }
 
-async function openPanel(page: Page, connector: Connector, templates: Templates) {
+async function openPanel(page: Page, connector: Connector, templates: Templates, guided = false) {
     const c = CASES.find(x => x.name === connector)!;
     const source = c.mode === 'SOURCE';
     const id = 'jms-templates';
@@ -47,9 +47,14 @@ async function openPanel(page: Page, connector: Connector, templates: Templates)
             return { set: { string: [...templates.keys()] } };
         }
     });
-    await page.goto(`/channels/${id}/edit`);
-    await page.getByRole('tab', { name: source ? 'Source' : 'Destinations', exact: true }).click();
-    if (!source) await page.getByRole('cell', { name: connector, exact: true }).first().click();
+    if (guided) {
+        await page.goto(`/channels/${id}/guided`);
+        await page.locator('.wiz-step', { hasText: source ? 'Source' : 'Destinations' }).click();
+    } else {
+        await page.goto(`/channels/${id}/edit`);
+        await page.getByRole('tab', { name: source ? 'Source' : 'Destinations', exact: true }).click();
+        if (!source) await page.getByRole('cell', { name: connector, exact: true }).first().click();
+    }
     return page.locator('select').filter({ has: page.locator('option', { hasText: 'Select a template' }) });
 }
 
@@ -206,6 +211,11 @@ test('failed template writes and refreshes recover without dropping the last val
     const sel = await openPanel(page, 'JMS Listener', templates);
     await sel.selectOption('Seed');
     const failed = { status: 503, body: 'temporary outage' };
+    await page.route(url => url.pathname === '/api' + templatesPath, route => route.fulfill(failed), { times: 1 });
+    await sel.locator('..').getByRole('button', { name: 'Load', exact: true }).click();
+    await expect(page.getByText('temporary outage', { exact: true })).toBeVisible();
+    await expect(page.locator('.content-row')).toHaveJSProperty('inert', false);
+    await page.getByRole('dialog', { name: 'Error', exact: true }).getByRole('button', { name: 'Close', exact: true }).last().click();
     await page.route(url => url.pathname === '/api' + templatesPath + '/Copy', route => route.fulfill(failed), { times: 1 });
     await saveAs(page, sel, 'Copy');
     await expect(page.getByText('temporary outage', { exact: true })).toBeVisible();
@@ -442,28 +452,43 @@ test('a large JMS subset uses the bulk endpoint and keeps the polling filter', a
     expect(bulk).toBe(fixtureXml('set', { string: exact.map(c => c.id) }));
 });
 
-test('Load reads current server settings and respects an edit made while it is pending', async ({ page }) => {
-    const templates: Templates = new Map([['Broker', template('old.Factory')]]);
-    const sel = await openPanel(page, 'JMS Listener', templates);
-    const field = page.locator('[data-fkey="connectionFactoryClass"]').first();
-    const load = sel.locator('..').getByRole('button', { name: 'Load', exact: true });
-    await sel.selectOption('Broker');
-    templates.set('Broker', template('new.Factory'));
-    await load.click();
-    await expect(field).toHaveValue('new.Factory');
-    let release!: () => void;
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    await page.route(url => url.pathname === '/api' + templatesPath, async route => {
-        await gate;
-        await route.fallback();
-    }, { times: 1 });
-    try {
-        const reading = page.waitForRequest(req => new URL(req.url()).pathname === '/api' + templatesPath);
-        await load.click();
-        await reading;
-        await field.fill('edited.Factory');
-        release();
-        await expect(page.getByText(/Connection settings changed while loading/)).toBeVisible();
-        await expect(field).toHaveValue('edited.Factory');
-    } finally { release(); }
-});
+for (const surface of ['classic', 'guided']) {
+    test(`${surface} saves the current server template after an in-flight Load`, async ({ page }) => {
+        const templates: Templates = new Map([['Broker', template('old.Factory')]]);
+        const sel = await openPanel(page, 'JMS Listener', templates, surface === 'guided');
+        const field = page.locator('[data-fkey="connectionFactoryClass"]').first();
+        const load = sel.locator('..').getByRole('button', { name: 'Load', exact: true });
+        await page.locator('[data-fkey="destinationName"]').first().fill('queue.changed');
+        const save = page.getByRole('button', { name: 'Save Changes', exact: true }).first();
+        await expect(save).toBeVisible();
+        await sel.selectOption('Broker');
+        templates.set('Broker', template('new.Factory'));
+        const writes: string[] = [];
+        await page.route(url => url.pathname === '/api/channels/jms-templates', async route => {
+            if (route.request().method() !== 'PUT') return route.fallback();
+            writes.push(route.request().postDataJSON().channel.sourceConnector.properties.connectionFactoryClass);
+            await route.fulfill({ contentType: 'application/json', body: '{"boolean":true}' });
+        });
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        await page.route(url => url.pathname === '/api' + templatesPath, async route => {
+            await gate;
+            await route.fallback();
+        }, { times: 1 });
+        try {
+            const reading = page.waitForRequest(req => new URL(req.url()).pathname === '/api' + templatesPath);
+            await load.click();
+            await reading;
+            await expect(page.getByText('Loading connection template…', { exact: true })).toBeVisible();
+            await expect(page.locator('.content-row')).toHaveJSProperty('inert', true);
+            // Invoke the actual task handler even though the browser now fences user input.
+            await page.getByRole('button', { name: 'Save Changes', exact: true, includeHidden: true }).first().evaluate((button: HTMLButtonElement) => button.click());
+            expect(writes).toEqual([]);
+            release();
+            await expect(field).toHaveValue('new.Factory');
+            await expect(page.locator('.content-row')).toHaveJSProperty('inert', false);
+            await save.click();
+            await expect.poll(() => writes).toEqual(['new.Factory']);
+        } finally { release(); }
+    });
+}
