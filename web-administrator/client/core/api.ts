@@ -38,6 +38,8 @@ export type QueryParams = Record<
 export interface RequestOptions {
     /** Return the raw response text instead of parsing it. */
     raw?: boolean;
+    /** Requested response media type. Defaults to preferring JSON. */
+    accept?: string;
     /** Treat 401 as a credentials error (don't fire the global session-expired handler). */
     noAuthHandler?: boolean;
     /** Client-side wait ceiling in ms (default 120 000). Pass `null` for engine
@@ -184,12 +186,12 @@ function send(url: string, init: RequestInit, opts?: RequestOptions): Promise<Js
     );
 }
 
-function headers(contentType?: string): Record<string, string> {
+function headers(contentType?: string, accept?: string): Record<string, string> {
     const h: Record<string, string> = {
         // Prefer JSON, but accept anything — several endpoints (/server/version,
         // /server/id, /server/jvm, ...) produce only text/plain and answer 406
         // to a bare application/json Accept header.
-        'Accept': 'application/json, text/plain;q=0.9, */*;q=0.8',
+        'Accept': accept ?? 'application/json, text/plain;q=0.9, */*;q=0.8',
         'X-Requested-With': 'OpenIntegrationEngine-WebAdmin'
     };
     if (contentType) h['Content-Type'] = contentType;
@@ -334,30 +336,30 @@ const enc = encodeURIComponent;
 
 export function get(path: string, params?: QueryParams | null, opts?: RequestOptions): Promise<Json> {
     return send(BASE + path + qs(params), {
-        method: 'GET', headers: headers(), credentials: 'same-origin'
+        method: 'GET', headers: headers(undefined, opts?.accept), credentials: 'same-origin'
     }, opts);
 }
 
-export function post(path: string, body?: any, { params, contentType = 'application/json', wrapKey, raw, noAuthHandler, timeoutMs }: WriteOptions = {}): Promise<Json> {
+export function post(path: string, body?: any, { params, contentType = 'application/json', wrapKey, accept, raw, noAuthHandler, timeoutMs }: WriteOptions = {}): Promise<Json> {
     let payload = body;
     if (body !== undefined && body !== null && typeof body !== 'string' && !(body instanceof FormData)) {
         payload = stringifyEngineJson(wrapKey ? { [wrapKey]: body } : body);
     }
     return send(BASE + path + qs(params), {
         method: 'POST',
-        headers: body instanceof FormData ? headers() : headers(contentType),
+        headers: headers(body instanceof FormData ? undefined : contentType, accept),
         credentials: 'same-origin',
         body: payload ?? null
     }, { raw, noAuthHandler, timeoutMs });
 }
 
-export function put(path: string, body?: any, { params, contentType = 'application/json', wrapKey, raw, timeoutMs }: WriteOptions = {}): Promise<Json> {
+export function put(path: string, body?: any, { params, contentType = 'application/json', wrapKey, accept, raw, timeoutMs }: WriteOptions = {}): Promise<Json> {
     let payload = body;
     if (body !== undefined && body !== null && typeof body !== 'string') {
         payload = stringifyEngineJson(wrapKey ? { [wrapKey]: body } : body);
     }
     return send(BASE + path + qs(params), {
-        method: 'PUT', headers: headers(contentType), credentials: 'same-origin', body: payload ?? null
+        method: 'PUT', headers: headers(contentType, accept), credentials: 'same-origin', body: payload ?? null
     }, { raw, timeoutMs });
 }
 
@@ -368,14 +370,7 @@ export function put(path: string, body?: any, { params, contentType = 'applicati
    (de)serialization so import/export round-trips are byte-faithful. */
 
 export function getXml(path: string, params?: QueryParams, opts?: RequestOptions): Promise<string> {
-    return send(BASE + path + qs(params), {
-        method: 'GET',
-        headers: {
-            'Accept': 'application/xml',
-            'X-Requested-With': 'OpenIntegrationEngine-WebAdmin'
-        },
-        credentials: 'same-origin'
-    }, { ...opts, raw: true });
+    return get(path, params, { ...opts, accept: 'application/xml', raw: true });
 }
 
 export function postXml(path: string, xml: string, params?: QueryParams): Promise<Json> {
@@ -418,7 +413,7 @@ function parseChannelTagsXml(xml: string, channelId?: string): ChannelTag[] {
 
 export function del(path: string, params?: QueryParams, opts?: RequestOptions): Promise<Json> {
     return send(BASE + path + qs(params), {
-        method: 'DELETE', headers: headers(), credentials: 'same-origin'
+        method: 'DELETE', headers: headers(undefined, opts?.accept), credentials: 'same-origin'
     }, opts);
 }
 

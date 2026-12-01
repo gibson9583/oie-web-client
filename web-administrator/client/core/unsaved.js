@@ -8,18 +8,14 @@
  * edits through 'editingChannelDirty' and uses this registry for focused drafts
  * that have not reached the channel model yet.
  */
-const checks = new Map();
-/** Registers a synchronous dirty check and an optional draft commit for an explicit save. */
-export function registerUnsavedCheck(fn, commit) {
-    checks.set(fn, commit);
+const checks = new Set();
+/** Registers a synchronous dirty check and returns its unregister function. */
+export function registerUnsavedCheck(fn) {
+    checks.add(fn);
     return () => checks.delete(fn);
 }
-export function commitPendingEdits() {
-    for (const commit of [...checks.values()])
-        commit?.();
-}
 export function hasUnsavedWork() {
-    for (const fn of checks.keys()) {
+    for (const fn of checks) {
         try {
             if (fn())
                 return true;

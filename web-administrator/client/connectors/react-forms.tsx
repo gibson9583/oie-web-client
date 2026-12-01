@@ -25,6 +25,7 @@ import { platform } from '@oie/web-shell';
 import { h, modal, toast, taskButton, icon } from '../core/ui.js';
 import { destinationMappingsFor } from '../core/mappings.js';
 import { createCodeEditor } from '../core/codeeditor.js';
+import { destinationsOf } from '../core/oie.js';
 import { registerUnsavedCheck } from '../core/unsaved.js';
 import * as api from '../core/api.js';
 import {
@@ -363,9 +364,39 @@ function propertyNameKey(name: string): string {
     }).join('');
 }
 
-type PropertyNameDraft = { name: string; text: string };
+type PropertyRows = Array<[string, string]>;
+type PropertyNameDraft = { name: string; text: string; repaint?: () => void };
 
 const propertyNameDrafts = new WeakMap<object, PropertyNameDraft>();
+
+function validDraftRow(rows: PropertyRows, draft: PropertyNameDraft | undefined) {
+    if (!draft?.text) return undefined;
+    // Swing checks all committed names, including this row's original name.
+    const key = propertyNameKey(draft.text);
+    if (rows.some(([existing]) => propertyNameKey(existing) === key)) return undefined;
+    return rows.find(([name]) => name === draft.name);
+}
+
+/** Accept the current channel's JMS name drafts, including unmounted panels. */
+export function commitJmsPropertyNameDrafts(channel: OieObject): boolean {
+    let changed = false;
+    for (const connector of [channel.sourceConnector, ...destinationsOf(channel)]) {
+        const properties = connector?.properties;
+        const map = properties?.connectionProperties;
+        if (!map || typeof map !== 'object') continue;
+        const draft = propertyNameDrafts.get(map);
+        if (!draft) continue;
+        const rows = Array.from(new Map(mapEntries(map)));
+        const row = validDraftRow(rows, draft);
+        if (!row) continue;
+        row[0] = draft.text;
+        propertyNameDrafts.delete(map);
+        properties.connectionProperties = writeMapEntries({ ...map }, rows, 'string', true);
+        draft.repaint?.();
+        changed = true;
+    }
+    return changed;
+}
 
 function KeyValueEditor({ properties, field, onChange, disabled }: { properties: any; field: FormField; onChange: () => void; disabled?: boolean }) {
     const [, tick] = useReducer((n) => n + 1, 0);
@@ -392,32 +423,25 @@ function KeyValueEditor({ properties, field, onChange, disabled }: { properties:
     const draft = field.uniquePropertyNames ? propertyNameDrafts.get(owner) : undefined;
     // A loaded template can replace the map before its new rows render.
     const currentDraft = () => getPath(properties, field.key!) === currentMap ? propertyNameDrafts.get(owner) : undefined;
-    const isValidName = (name: string) => {
-        if (!name) return false;
-        const key = propertyNameKey(name);
-        // Swing checks all committed names, including this row's original name.
-        return !rows.some(([existing]) => propertyNameKey(existing) === key);
-    };
-    const hasValidDraft = () => {
-        const pending = currentDraft();
-        return !!pending && rows.some(([name]) => name === pending.name) && isValidName(pending.text);
-    };
+    const hasValidDraft = () => !!validDraftRow(rows, currentDraft());
     const finishDraft = (accept: boolean) => {
         const pending = currentDraft();
         if (!pending) return;
         propertyNameDrafts.delete(owner);
-        const row = rows.find(([name]) => name === pending.name);
-        if (accept && row && isValidName(pending.text)) {
+        const row = accept ? validDraftRow(rows, pending) : undefined;
+        if (row) {
             row[0] = pending.text;
             commit();
         }
         tick();
     };
     useLayoutEffect(() => {
-        if (field.uniquePropertyNames && !disabled && hasValidDraft()) {
-            return registerUnsavedCheck(hasValidDraft, () => {
-                if (hasValidDraft()) finishDraft(true);
-            });
+        if (draft && !disabled && hasValidDraft()) {
+            // Explicit Save can update a mounted table without retaining any
+            // React callbacks with a draft after the table is hidden.
+            draft.repaint = tick;
+            const unregister = registerUnsavedCheck(hasValidDraft);
+            return () => { delete draft.repaint; unregister(); };
         }
     });
     return (

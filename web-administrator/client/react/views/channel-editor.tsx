@@ -47,7 +47,7 @@ import * as store from '../../core/store.js';
 import { captureEngineSession } from '../../core/engine-fetch.js';
 import * as router from '../../core/router.js';
 import { routeUrl } from '../../core/deployment.js';
-import { commitPendingEdits, registerUnsavedCheck } from '../../core/unsaved.js';
+import { registerUnsavedCheck } from '../../core/unsaved.js';
 import { validateScript } from '../../core/serialize.js';
 import { channelResponseVariables, loadCustomResponseVariables } from '../../core/channel-response.js';
 import { setActiveScope, clearActiveScope } from '../../core/script-completions.js';
@@ -102,7 +102,7 @@ const DEFAULT_ATTACHMENT_SCRIPT = '// Modify the message variable below to creat
    lives in core/mappings.js (shared with the wizard rail and the code-view vars). */
 export { DESTINATION_MAPPINGS } from '../../core/mappings.js';
 import { destinationMappingsFor, SCRIPT_REFERENCE } from '../../core/mappings.js';
-import { ConnectorMappingProvider } from '../../connectors/react-forms.js';
+import { commitJmsPropertyNameDrafts, ConnectorMappingProvider } from '../../connectors/react-forms.js';
 
 /* Summary text shown next to the Advanced Queue Settings button, replicating
    the Swing DestinationSettingsPanel.updateAdvancedSettingsLabel(). */
@@ -2766,7 +2766,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     async function saveUnlocked(acceptPendingEdits: boolean) {
         const isCurrent = channelSessionActive();
         if (!isCurrent()) return false;
-        if (acceptPendingEdits) commitPendingEdits();
+        if (acceptPendingEdits && commitJmsPropertyNameDrafts(channel)) markDirty();
         const problems = [...oie.validateChannel(channel), ...validateConnectors()];
         if (problems.length) {
             highlightInvalidFields();

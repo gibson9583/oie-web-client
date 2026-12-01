@@ -53,10 +53,12 @@ async function openPanel(page: Page, connector: Connector, templates: Templates,
             return reply(req, { 'linked-hash-map': templateMap() });
         },
         [`PUT ${templatesPath}/*`]: (req: Request) => {
+            expect(req.headers().accept).toBe('application/xml');
             templates.set(requestName(req), req.postDataJSON()[JMS]);
             return reply(req, { set: { string: [...templates.keys()] } });
         },
         [`DELETE ${templatesPath}/*`]: (req: Request) => {
+            expect(req.headers().accept).toBe('application/xml');
             templates.delete(requestName(req)); // The engine also succeeds for a missing name.
             return reply(req, { set: { string: [...templates.keys()] } });
         }
@@ -245,6 +247,24 @@ test('template options and confirmations distinguish invisible whitespace withou
     expect([...templates.keys()]).toEqual(names.filter((_, index) => index !== 1));
 });
 
+test('whitespace next to a bracket stays distinct from a literal template marker', async ({ page }) => {
+    const names = ['[  x', '[2 spaces]x'];
+    const labels = ['[[[2 spaces]x', '[[2 spaces]x'];
+    const templates: Templates = new Map(names.map((name, i) => [name, template(`cf.${i}`)]));
+    const picker = await openPanel(page, 'JMS Listener', templates);
+    const remove = picker.locator('..').getByRole('button', { name: 'Delete', exact: true });
+    const dialog = page.getByRole('dialog', { name: 'Delete Template' });
+
+    await expect(picker.locator('option')).toHaveText([...predefined, ...labels]);
+    for (const [index, label] of labels.entries()) {
+        await picker.selectOption({ label });
+        await expect(picker).toHaveValue(names[index]);
+        await remove.click();
+        await expect(dialog).toContainText(`connection template "${label}"?`);
+        await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    }
+});
+
 test('successive choices keep keyboard focus in the connection template selector', async ({ page }) => {
     const sel = await openPanel(page, 'JMS Listener', new Map([['Broker', template('cf.broker')]]));
     await expect(sel).toBeEnabled();
@@ -272,7 +292,7 @@ for (const source of ['factory field', 'property map']) {
         const path = `/api${templatesPath}/Copy`;
         await page.route(url => url.pathname === path, route => {
             templates.set('Copy', template(factory, [pair]));
-            return route.fulfill({ json: { set: { string: 'Copy' } } });
+            return route.fulfill({ contentType: 'application/xml', body: '<set><string>Copy</string></set>' });
         });
         const put = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === path);
         await button('Save').click();
@@ -280,6 +300,7 @@ for (const source of ['factory field', 'property map']) {
         await dialog.getByRole('button', { name: 'OK', exact: true }).click();
         const req = await put;
         expect(req.headers()['content-type']).toContain('application/xml');
+        expect(req.headers().accept).toBe('application/xml');
         const saved = await page.evaluate(xml => {
             const root = new DOMParser().parseFromString(xml, 'application/xml').documentElement;
             return [root.tagName, root.querySelector('connectionFactoryClass')?.textContent,

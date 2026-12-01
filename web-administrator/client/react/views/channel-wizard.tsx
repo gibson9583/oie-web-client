@@ -18,14 +18,13 @@ import { channelDependencyState, persistLibraryAssociations, persistChannelDepen
  * the completion screen offers Open in Editor / Deploy / Done.
  */
 
-import { useEffect, useReducer, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import api from '@oie/web-api';
 import * as oie from '@oie/web-api';
-import { toast, confirmDialog, errorModal } from '@oie/web-ui';
+import { toast, modal, errorModal } from '@oie/web-ui';
 import { platform } from '@oie/web-shell';
 import * as store from '../../core/store.js';
 import * as router from '../../core/router.js';
-import { commitPendingEdits, hasUnsavedWork } from '../../core/unsaved.js';
 import { dataTypeDef, dataTypeList } from '../../datatypes/index.js';
 import { getPref } from '../../core/prefs.js';
 import { PluginSlot } from '../plugin-slot.jsx';
@@ -43,7 +42,7 @@ import {
 // the wizard has no other reason to reference the classic editor, and that lone
 // import is what would otherwise chain the two into one bundle chunk.
 import { destinationMappingsFor } from '../../core/mappings.js';
-import { ConnectorMappingProvider } from '../../connectors/react-forms.js';
+import { commitJmsPropertyNameDrafts, ConnectorMappingProvider } from '../../connectors/react-forms.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
 import { usePaletteContext } from '../palette-context.js';
 
@@ -676,6 +675,15 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
     const [saving, setSaving] = useState(false);
     const [deploying, setDeploying] = useState(false);
     const actionRef = useRef(false);
+    const mountedRef = useRef(false);
+    const deployDialogRef = useRef<ReturnType<typeof modal> | null>(null);
+    useLayoutEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            deployDialogRef.current?.close();
+        };
+    }, []);
     const [stageFailure, setStageFailure] = useState<{ stage: string; message: string } | null>(null);
     const pendingDependencies = channelDependencyState(channel);
     const libStateRef = pendingDependencies.libraries;
@@ -824,7 +832,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
     async function saveChannelUnlocked(deploy: any) {
         const isCurrent = channelSessionActive();
         if (!isCurrent()) return false;
-        if (!deploy) commitPendingEdits();
+        if (!deploy && commitJmsPropertyNameDrafts(channel)) bump();
         const probs = allProblems();
         if (probs.length) {
             const s = firstProblemStep();
@@ -873,14 +881,39 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
 
     const busy = saving || deploying;
     const deployLabel = stageFailure?.stage === 'deployment' ? 'Retry Deploy' : 'Deploy';
-    async function finish(deploy: any) {
-        const isCurrent = channelSessionActive();
-        if (!isCurrent()) return;
-        if (actionRef.current || store.getState('editorSave')) return;
+    function confirmDeployment(saveFirst: boolean) {
+        return new Promise<boolean>(resolve => {
+            deployDialogRef.current = modal({
+                title: 'Deploy Channel',
+                body: saveFirst
+                    ? `Save and deploy “${channel.name}”? Channel changes will be saved before deployment.`
+                    : `Deploy “${channel.name}” with its saved settings?`,
+                buttons: [
+                    { label: 'Cancel' },
+                    { label: saveFirst ? 'Save and Deploy' : 'Deploy', primary: true, onClick: () => { resolve(true); } }
+                ],
+                onClose: () => { deployDialogRef.current = null; resolve(false); }
+            });
+        });
+    }
+
+    async function finish(deploy: boolean) {
+        const sessionActive = channelSessionActive();
+        const path = router.currentPath();
+        const isCurrent = () => mountedRef.current && store.getState('editingChannel') === channel && sessionActive();
+        if (!isCurrent() || actionRef.current || store.getState('editorSave')) return;
         actionRef.current = true;
         const wasNew = editState.isNew;
-        if (deploy) setDeploying(true); else setSaving(true);
+        const saveFirst = wasNew || dirtyRef.current;
         try {
+            if (deploy) {
+                if (!wasNew && (!(await confirmDeployment(saveFirst)) || !isCurrent() || router.currentPath() !== path)) return;
+                setDeploying(true);
+                if (!saveFirst) {
+                    await deployOnly(isCurrent);
+                    return;
+                }
+            } else setSaving(true);
             const saved = await saveChannel(deploy);
             if (!isCurrent() || !saved) return;
             store.setState('navGuard', null);
@@ -894,18 +927,8 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
     }
 
     // Retrying a failed deployment must not repeat accepted persistence stages.
-    async function deployOnly() {
-        const isCurrent = channelSessionActive();
-        if (!isCurrent()) return;
-        if (actionRef.current || store.getState('editorSave')) return;
-        actionRef.current = true;
+    async function deployOnly(isCurrent: () => boolean) {
         try {
-            // An open property edit has not reached the saved channel.
-            if (hasUnsavedWork()) {
-                const confirmed = await confirmDialog('Deploy Channel', `Deploy “${channel.name}” with its saved settings?`, { okLabel: 'Deploy' });
-                if (!isCurrent() || !confirmed) return;
-            }
-            setDeploying(true);
             const ok = await withEditorSave(async () => {
                 await api.engine.deploy(channel.id);
                 return isCurrent();
@@ -919,9 +942,6 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
             if (!isCurrent()) return;
             setStageFailure({ stage: 'deployment', message: `Deployment failed: ${e?.message || e}` });
             errorModal('Channel Deployment Failed', e, channel.name);
-        } finally {
-            actionRef.current = false;
-            if (isCurrent()) setDeploying(false);
         }
     }
 
@@ -942,7 +962,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
                     <div className="taskbar" data-pane-title="Channel Tasks">
                         {getPref('showViewSwitch') !== false && <TaskButton label="Classic editor" icon="edit" onClick={switchToClassic} />}
                         {!isNew && dirtyRef.current && <TaskButton label="Save Changes" icon="save" primary task="doSaveChannel" onClick={() => finish(false)} />}
-                        {!isNew && <TaskButton label={dirtyRef.current ? 'Save & Deploy' : deployLabel} icon="deploy" task="doDeployFromChannelView" onClick={() => (dirtyRef.current ? finish(true) : deployOnly())} />}
+                        {!isNew && <TaskButton label={dirtyRef.current ? 'Save & Deploy' : deployLabel} icon="deploy" task="doDeployFromChannelView" onClick={() => finish(true)} />}
                         <TaskButton label="Back to Channels" icon="channels" onClick={() => router.navigate('/channels')} />
                     </div>
                 </RailPane>
@@ -999,7 +1019,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
                                     <Icon name="deploy" size={14} />{deploying ? 'Deploying…' : (isNew ? 'Create & Deploy' : 'Save & Deploy')}
                                 </button>
                             ) : (
-                                canDeploy && <button className="btn btn-primary" disabled={busy} onClick={deployOnly}>
+                                canDeploy && <button className="btn btn-primary" disabled={busy} onClick={() => finish(true)}>
                                     <Icon name="deploy" size={14} />{deploying ? 'Deploying…' : deployLabel}
                                 </button>
                             )}

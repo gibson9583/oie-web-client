@@ -1,7 +1,12 @@
+import type { Page } from '@playwright/test';
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
 import { makeChannel } from './connector-fixtures.js';
 import { DEFAULT_FIXTURES } from './fixtures.js';
+
+function deployConfirmation(page: Page, label: 'Save and Deploy' | 'Deploy') {
+    return page.getByRole('dialog', { name: 'Deploy Channel', exact: true }).getByRole('button', { name: label, exact: true });
+}
 
 for (const surface of ['classic', 'wizard', 'transformer']) for (const leave of [false, true]) for (const expire of [false, true]) {
     test(`${surface} ${leave ? 'save before leaving' : 'save'} ${expire ? 'stops after idle logout during readback' : 'continues after an ordinary readback failure'}`, async ({ page }, testInfo) => {
@@ -61,6 +66,7 @@ for (const surface of ['classic', 'wizard', 'transformer']) for (const leave of 
             } else if (surface === 'wizard') {
                 for (let step = 0; step < 5; step++) await page.getByRole('button', { name: 'Next', exact: true }).click();
                 await page.getByRole('main').getByRole('button', { name: 'Save & Deploy', exact: true }).click();
+                await deployConfirmation(page, 'Save and Deploy').click();
             } else {
                 await page.getByRole('button', { name: surface === 'transformer' ? 'Save Channel' : 'Save Changes', exact: true }).click();
             }
@@ -144,6 +150,7 @@ for (const fresh of [true, false]) {
             await page.locator('.modal').getByRole('button', { name: /^Add/ }).click();
             for (let step = 0; step < 5; step++) await next.click();
             await page.getByRole('main').getByRole('button', { name: fresh ? 'Create & Deploy' : 'Save & Deploy', exact: true }).click();
+            if (!fresh) await deployConfirmation(page, 'Save and Deploy').click();
             const error = page.getByRole('dialog', { name: failure === 'deployment' ? 'Channel Deployment Failed' : 'Error', exact: true });
             await expect(error).toContainText(`synthetic ${failure} failure`);
             await error.getByRole('button', { name: /Close|OK/, exact: true }).last().click();
@@ -155,6 +162,8 @@ for (const fresh of [true, false]) {
             await retry.click();
             if (fresh && failure === 'channel') {
                 await page.getByRole('dialog', { name: 'Creation Outcome Unknown', exact: true }).getByRole('button', { name: 'Retry Creation', exact: true }).click();
+            } else {
+                await deployConfirmation(page, failure === 'deployment' ? 'Deploy' : 'Save and Deploy').click();
             }
             await expect(page).toHaveURL(/\/dashboard$/);
             expect(accepted).toEqual(['channel', 'library', 'graph', 'deployment']);

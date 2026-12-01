@@ -8,20 +8,16 @@
  * that have not reached the channel model yet.
  */
 
-const checks = new Map<() => boolean, (() => void) | undefined>();
+const checks = new Set<() => boolean>();
 
-/** Registers a synchronous dirty check and an optional draft commit for an explicit save. */
-export function registerUnsavedCheck(fn: () => boolean, commit?: () => void): () => void {
-    checks.set(fn, commit);
+/** Registers a synchronous dirty check and returns its unregister function. */
+export function registerUnsavedCheck(fn: () => boolean): () => void {
+    checks.add(fn);
     return () => checks.delete(fn);
 }
 
-export function commitPendingEdits(): void {
-    for (const commit of [...checks.values()]) commit?.();
-}
-
 export function hasUnsavedWork(): boolean {
-    for (const fn of checks.keys()) {
+    for (const fn of checks) {
         try {
             if (fn()) return true;
         } catch {

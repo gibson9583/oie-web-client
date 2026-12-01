@@ -84,10 +84,13 @@ async function readTemplates() {
     const xml = await api.getXml('/connectors/jms/templates');
     return parseStringObjectMapXml(xml, 'linked-hash-map');
 }
+// Write responses include every saved name. Swing's XML response preserves
+// names that the engine's JSON bridge cannot serialize.
+const templateWriteResponse = { accept: 'application/xml', raw: true };
 // Native options and dialog text collapse whitespace. Use readable markers for
-// unusual whitespace and escape literal brackets that could start a marker.
+// unusual whitespace. Escape brackets before both literal and generated markers.
 function templateLabel(name) {
-    const whitespaceOrMarker = /\[(?=\[|(?:space|\d+ spaces|tab|line feed|carriage return|nonbreaking space|zero width space|U\+[0-9A-F]{4})\])| +|[\p{White_Space}\u200b\ufeff]/gu;
+    const whitespaceOrMarker = /\[(?=\[|(?:space|\d+ spaces|tab|line feed|carriage return|nonbreaking space|zero width space|U\+[0-9A-F]{4})\]| {2}| $|(?! )[\p{White_Space}\u200b\ufeff])| +|[\p{White_Space}\u200b\ufeff]/gu;
     return name.replace(whitespaceOrMarker, (part, offset) => {
         if (part === '[')
             return '[[';
@@ -244,10 +247,11 @@ function connectionTemplatesField() {
                     const body = { ...connectionFields(p), connectionProperties: cloneMap(p.connectionProperties) };
                     const path = `/connectors/jms/templates/${encodeURIComponent(name)}`;
                     if (needsTemplateXml(body)) {
-                        await api.putXml(path, toXStreamXml(TEMPLATE_CLASS, body, 'JMS template', { allowXStreamCharacterReferences: true }));
+                        const xml = toXStreamXml(TEMPLATE_CLASS, body, 'JMS template', { allowXStreamCharacterReferences: true });
+                        await api.put(path, xml, { ...templateWriteResponse, contentType: 'application/xml' });
                     }
                     else {
-                        await api.put(path, body, { wrapKey: TEMPLATE_CLASS });
+                        await api.put(path, body, { ...templateWriteResponse, wrapKey: TEMPLATE_CLASS });
                     }
                     // Swing updates its local list using the submitted settings.
                     model.templates.set(name, body);
@@ -278,7 +282,7 @@ function connectionTemplatesField() {
                 await updateModel(async () => {
                     if (!model.templates.has(name))
                         return;
-                    await api.del(`/connectors/jms/templates/${encodeURIComponent(name)}`);
+                    await api.del(`/connectors/jms/templates/${encodeURIComponent(name)}`, undefined, templateWriteResponse);
                     const index = names().indexOf(name);
                     model.templates.delete(name);
                     if (selected === name) {

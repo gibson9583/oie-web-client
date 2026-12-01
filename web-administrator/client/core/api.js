@@ -142,12 +142,12 @@ function send(url, init, opts) {
         throw err;
     });
 }
-function headers(contentType) {
+function headers(contentType, accept) {
     const h = {
         // Prefer JSON, but accept anything — several endpoints (/server/version,
         // /server/id, /server/jvm, ...) produce only text/plain and answer 406
         // to a bare application/json Accept header.
-        'Accept': 'application/json, text/plain;q=0.9, */*;q=0.8',
+        'Accept': accept ?? 'application/json, text/plain;q=0.9, */*;q=0.8',
         'X-Requested-With': 'OpenIntegrationEngine-WebAdmin'
     };
     if (contentType)
@@ -299,28 +299,28 @@ function qs(params) {
 const enc = encodeURIComponent;
 export function get(path, params, opts) {
     return send(BASE + path + qs(params), {
-        method: 'GET', headers: headers(), credentials: 'same-origin'
+        method: 'GET', headers: headers(undefined, opts?.accept), credentials: 'same-origin'
     }, opts);
 }
-export function post(path, body, { params, contentType = 'application/json', wrapKey, raw, noAuthHandler, timeoutMs } = {}) {
+export function post(path, body, { params, contentType = 'application/json', wrapKey, accept, raw, noAuthHandler, timeoutMs } = {}) {
     let payload = body;
     if (body !== undefined && body !== null && typeof body !== 'string' && !(body instanceof FormData)) {
         payload = stringifyEngineJson(wrapKey ? { [wrapKey]: body } : body);
     }
     return send(BASE + path + qs(params), {
         method: 'POST',
-        headers: body instanceof FormData ? headers() : headers(contentType),
+        headers: headers(body instanceof FormData ? undefined : contentType, accept),
         credentials: 'same-origin',
         body: payload ?? null
     }, { raw, noAuthHandler, timeoutMs });
 }
-export function put(path, body, { params, contentType = 'application/json', wrapKey, raw, timeoutMs } = {}) {
+export function put(path, body, { params, contentType = 'application/json', wrapKey, accept, raw, timeoutMs } = {}) {
     let payload = body;
     if (body !== undefined && body !== null && typeof body !== 'string') {
         payload = stringifyEngineJson(wrapKey ? { [wrapKey]: body } : body);
     }
     return send(BASE + path + qs(params), {
-        method: 'PUT', headers: headers(contentType), credentials: 'same-origin', body: payload ?? null
+        method: 'PUT', headers: headers(contentType, accept), credentials: 'same-origin', body: payload ?? null
     }, { raw, timeoutMs });
 }
 /* ---- Raw XML content negotiation -------------------------------------------
@@ -329,14 +329,7 @@ export function put(path, body, { params, contentType = 'application/json', wrap
    consume raw application/xml bodies. These helpers skip all client-side
    (de)serialization so import/export round-trips are byte-faithful. */
 export function getXml(path, params, opts) {
-    return send(BASE + path + qs(params), {
-        method: 'GET',
-        headers: {
-            'Accept': 'application/xml',
-            'X-Requested-With': 'OpenIntegrationEngine-WebAdmin'
-        },
-        credentials: 'same-origin'
-    }, { ...opts, raw: true });
+    return get(path, params, { ...opts, accept: 'application/xml', raw: true });
 }
 export function postXml(path, xml, params) {
     return post(path, String(xml), { params, contentType: 'application/xml' });
@@ -378,7 +371,7 @@ function parseChannelTagsXml(xml, channelId) {
 }
 export function del(path, params, opts) {
     return send(BASE + path + qs(params), {
-        method: 'DELETE', headers: headers(), credentials: 'same-origin'
+        method: 'DELETE', headers: headers(undefined, opts?.accept), credentials: 'same-origin'
     }, opts);
 }
 /* When the engine returns a singleton or missing list, normalize to an array.
