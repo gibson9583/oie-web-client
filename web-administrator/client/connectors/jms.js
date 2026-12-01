@@ -140,10 +140,13 @@ function connectionTemplatesField() {
                     return;
                 try {
                     await api.del(`/connectors/jms/templates/${encodeURIComponent(name)}`);
+                    const index = names().indexOf(name);
                     templatesPromise = null;
                     serverTemplates = await loadServerTemplates();
-                    if (selected === name)
-                        selected = '';
+                    if (selected === name) {
+                        const remaining = names();
+                        selected = index < 0 ? '' : remaining[Math.min(index, remaining.length - 1)];
+                    }
                     paint();
                 }
                 catch (e) {

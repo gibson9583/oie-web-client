@@ -91,6 +91,7 @@ for (const connector of ['JMS Listener', 'JMS Sender'] as const) {
         await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
         expect(new URL((await deleted).url()).pathname).toBe(`/api${templatesPath}/1.0`);
         await expect(options).toHaveText([...predefined, ...names.filter(name => name !== '1.0'), copy]);
+        await expect(sel).toHaveValue('null');
         await load('1');
         await expect(field('connectionFactoryClass')).toHaveValue('cf.1');
     });
@@ -110,6 +111,8 @@ test('deleting the last saved template refreshes the dropdown to the predefined 
     await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
     await refreshed;
     await expect(sel.locator('option')).toHaveText(predefined);
+    await expect(sel).toHaveValue('JBoss Messaging / MQ');
+    await expect(sel.locator('..').getByRole('button', { name: 'Delete', exact: true })).toBeDisabled();
     expect(templates.size).toBe(0);
 });
 
