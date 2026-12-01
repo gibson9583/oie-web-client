@@ -12,7 +12,7 @@ import { h, clear, select, icon, checkbox, toast, modal, confirmDialog, promptDi
 import * as api from '../core/api.js';
 import { captureEngineSession, engineContext } from '../core/engine-fetch.js';
 import { toXStreamXml } from '../core/xstream-xml.js';
-import { parseMessageDocument, parseStringObjectMapXml } from '../core/message-xml.js';
+import { parseStringObjectMapXml } from '../core/message-xml.js';
 import {
     ConnectorForm, asBool, YES_NO, mapEntries, writeMapEntries, apiErrorMessage,
     defaultSourceProperties, defaultDestinationProperties, requireFields
@@ -88,31 +88,18 @@ function containsCarriageReturn(value: unknown): boolean {
 }
 
 type ServerTemplates = ReturnType<typeof parseStringObjectMapXml>;
-let templateModel: { context: string; templates: ServerTemplates; pending: Promise<void>; writing: Set<string>; uncertain: Set<string> };
+let templateModel: { context: string; templates: ServerTemplates; pending: Promise<void>; writing: Set<string> };
 
 async function readTemplates(): Promise<ServerTemplates> {
     const xml = await api.getXml('/connectors/jms/templates');
     return parseStringObjectMapXml(xml, 'linked-hash-map');
 }
 
-async function readStoredTemplates(): Promise<ServerTemplates> {
-    // The JMS list endpoint initializes missing settings. Verification must only
-    // read, including when the database reader does not yet see the write.
-    const xml = await api.getXml('/extensions/JMS/properties', { propertyKeys: 'templates' });
-    const root = parseMessageDocument(xml).documentElement;
-    const property = root.tagName === 'properties'
-        && Array.from(root.children).find(child => child.tagName === 'property' && child.getAttribute('name') === 'templates');
-    if (!property || property.children.length || !property.textContent) {
-        throw new Error('The engine did not return its saved JMS template list. Retry the template list to check the result.');
-    }
-    return parseStringObjectMapXml(property.textContent, 'linked-hash-map');
-}
-
 /* "Connection Templates" control: a template dropdown + Load / Save / Delete. */
 function connectionTemplatesField() {
     const context = engineContext();
     if (templateModel?.context !== context) {
-        templateModel = { context, templates: new Map(), pending: Promise.resolve(), writing: new Set(), uncertain: new Set() };
+        templateModel = { context, templates: new Map(), pending: Promise.resolve(), writing: new Set() };
     }
     const model = templateModel;
     let wrap: HTMLElement;
@@ -123,56 +110,11 @@ function connectionTemplatesField() {
             wrap = h('div', { class: 'flex items-center gap-1.5 flex-wrap' });
             let selected = '';
             let ready = false;
-            let refreshFailed = false;
             let pendingUpdates = 0;
             const assertSession = captureEngineSession();
             const names = () => PREDEFINED_NAMES.concat(Array.from(model.templates.keys()).filter(name => !isPredefined(name)));
             const templateFor = (name: string) => (isPredefined(name) ? PREDEFINED_TEMPLATES[name] : model.templates.get(name));
-            const available = (name: string) => !!templateFor(name) && !model.writing.has(name) && !model.uncertain.has(name);
-
-            function selectAfterRemoval(index: number) {
-                if (!selected || templateFor(selected)) return;
-                const remaining = names();
-                selected = remaining[Math.min(index, remaining.length - 1)] ?? '';
-            }
-
-            async function refreshTemplates(read = model.uncertain.size ? readStoredTemplates : readTemplates) {
-                try {
-                    const templates = await read();
-                    const index = names().indexOf(selected);
-                    model.templates = templates;
-                    selectAfterRemoval(index);
-                } catch (e) {
-                    refreshFailed = true;
-                    throw e;
-                }
-                model.uncertain.clear();
-                refreshFailed = false;
-            }
-
-            function reportError(e: unknown) {
-                // Session expiry already explains the failure on the sign-in screen.
-                try { assertSession(); } catch { return false; }
-                toast(apiErrorMessage(e), 'error');
-                return true;
-            }
-
-            // The JMS servlet returns names from its in-memory map, even if the
-            // database rejects the write. An error can also follow a committed
-            // write. Read the persisted map before using the affected name again.
-            async function writeTemplate(name: string, request: Promise<unknown>): Promise<ServerTemplates | undefined> {
-                try {
-                    await request;
-                } catch (e) {
-                    if (!reportError(e)) return;
-                    model.uncertain.add(name);
-                    try { await refreshTemplates(readStoredTemplates); } catch { /* Retry is available on the panel. */ }
-                    return;
-                }
-                model.uncertain.add(name);
-                await refreshTemplates(readStoredTemplates);
-                return model.templates;
-            }
+            const available = (name: string) => !!templateFor(name) && !model.writing.has(name);
 
             // Swing finishes each servlet call before the next panel reads or changes its shared list.
             function updateModel(action: () => Promise<void>, name?: string) {
@@ -186,7 +128,10 @@ function connectionTemplatesField() {
                     assertSession();
                     return action();
                 }).catch(e => {
-                    if (name || wrap.isConnected) reportError(e);
+                    if (!name && !wrap.isConnected) return;
+                    // Session expiry already explains the failure on the sign-in screen.
+                    try { assertSession(); } catch { return; }
+                    toast(apiErrorMessage(e), 'error');
                 }).finally(() => {
                     if (name) model.writing.delete(name);
                     ready = true;
@@ -207,16 +152,13 @@ function connectionTemplatesField() {
                     h('button.btn', { type: 'button', disabled: !available(selected), onClick: applyTemplate }, 'Load'),
                     h('button.btn', { type: 'button', disabled: pendingUpdates > 0, onClick: saveTemplate }, 'Save'),
                     h('button.btn', { type: 'button', disabled: !available(selected) || isPredefined(selected), onClick: deleteTemplate }, icon('x'), 'Delete'));
-                if (refreshFailed || model.uncertain.size) {
-                    wrap.append(h('button.btn', { type: 'button', disabled: pendingUpdates > 0, onClick: () => updateModel(refreshTemplates) }, 'Retry template list'));
-                }
             }
 
             async function applyTemplate() {
                 const name = selected;
                 if (!available(name)) return;
                 if (!(await confirmDialog('Load Template', `Overwrite the current connection settings with the template "${name}"?`, { okLabel: 'Load' }))) return;
-                if (!wrap.isConnected || model.writing.has(name) || model.uncertain.has(name)) return;
+                if (!wrap.isConnected || model.writing.has(name)) return;
                 const tpl = templateFor(name);
                 if (!tpl) { toast('That template no longer exists on the server.', 'warn'); return; }
                 Object.assign(p, connectionFields(tpl));
@@ -245,33 +187,23 @@ function connectionTemplatesField() {
                     try { assertSession(); } catch { return; }
                     name = '';
                 }
-                const fields = connectionFields(p);
-                const properties = cloneMap(p.connectionProperties);
-                const body = { ...fields, connectionProperties: properties };
                 await updateModel(async () => {
-                    // Another editor may have created this name since the last good list.
-                    if (!model.templates.has(name) || model.uncertain.has(name)) await refreshTemplates();
                     if (model.templates.has(name)) {
                         if (!wrap.isConnected) return;
                         const overwrite = await confirmDialog('Save Connection Template', `Overwrite the existing template "${name}"?`, { danger: true, okLabel: 'Overwrite' });
                         if (!overwrite || !wrap.isConnected) return;
                     }
                     assertSession();
+                    const body = { ...connectionFields(p), connectionProperties: cloneMap(p.connectionProperties) };
                     const path = `/connectors/jms/templates/${encodeURIComponent(name)}`;
-                    const request = containsCarriageReturn(body)
-                        ? api.putXml(path, toXStreamXml(TEMPLATE_CLASS, body, 'JMS template'))
-                        : api.put(path, body, { wrapKey: TEMPLATE_CLASS });
-                    const persisted = await writeTemplate(name, request);
-                    if (!persisted) return;
-                    const saved = persisted.get(name);
-                    if (!saved) throw unverified(name, `The engine did not list template "${name}" after Save.`);
-                    const savedFields = connectionFields(saved);
-                    if (Object.entries(fields).some(([key, value]) => savedFields[key] !== value)
-                        || JSON.stringify(mapEntries(saved.connectionProperties)) !== JSON.stringify(mapEntries(properties))) {
-                        throw unverified(name, `The engine returned different settings for template "${name}" after Save.`);
+                    if (containsCarriageReturn(body)) {
+                        await api.putXml(path, toXStreamXml(TEMPLATE_CLASS, body, 'JMS template'));
+                    } else {
+                        await api.put(path, body, { wrapKey: TEMPLATE_CLASS });
                     }
+                    // Swing updates its local list using the submitted settings.
+                    model.templates.set(name, body);
                     selected = name;
-                    toast('Connection template saved');
                 }, name);
             }
 
@@ -281,18 +213,18 @@ function connectionTemplatesField() {
                 if (!(await confirmDialog('Delete Template', `Delete the connection template "${name}"?`, { danger: true, okLabel: 'Delete' }))) return;
                 if (!wrap.isConnected || !available(name)) return;
                 await updateModel(async () => {
-                    if (!model.templates.has(name) || model.uncertain.has(name)) return;
-                    const persisted = await writeTemplate(name, api.del(`/connectors/jms/templates/${encodeURIComponent(name)}`));
-                    if (persisted?.has(name)) throw unverified(name, `The engine still lists template "${name}" after Delete.`);
+                    if (!model.templates.has(name)) return;
+                    await api.del(`/connectors/jms/templates/${encodeURIComponent(name)}`);
+                    const index = names().indexOf(name);
+                    model.templates.delete(name);
+                    if (selected === name) {
+                        const remaining = names();
+                        selected = remaining[Math.min(index, remaining.length - 1)];
+                    }
                 }, name);
             }
 
-            function unverified(name: string, message: string) {
-                model.uncertain.add(name);
-                return new Error(`${message} Retry the template list to check the result.`);
-            }
-
-            updateModel(refreshTemplates);
+            updateModel(async () => { model.templates = await readTemplates(); });
             return wrap;
         }
     };
