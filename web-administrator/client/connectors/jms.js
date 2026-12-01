@@ -8,10 +8,9 @@
  * connection-field schema and defaults are reused VERBATIM.
  */
 import { React } from './react-platform.js';
-import { h, select, icon, checkbox, toast, confirmDialog, promptDialog } from '@oie/web-ui';
+import { h, clear, select, icon, checkbox, toast, confirmDialog, promptDialog } from '@oie/web-ui';
 import * as api from '../core/api.js';
-import { captureEngineSession } from '../core/engine-fetch.js';
-import { parseStringObjectMapXml, toXStreamXml } from '../core/message-xml.js';
+import { parseStringObjectMapXml } from '../core/message-xml.js';
 import { ConnectorForm, asBool, YES_NO, writeMapEntries, apiErrorMessage, defaultSourceProperties, defaultDestinationProperties, requireFields } from './react-forms.js';
 /* JmsConnectorProperties constructor defaults (shared by listener/sender). */
 function jmsConnectorDefaults() {
@@ -58,96 +57,34 @@ const PREDEFINED_TEMPLATES = {
 const PREDEFINED_NAMES = Object.keys(PREDEFINED_TEMPLATES);
 const isPredefined = (name) => Object.prototype.hasOwnProperty.call(PREDEFINED_TEMPLATES, name);
 const cloneMap = (m) => (m && typeof m === 'object' ? JSON.parse(JSON.stringify(m)) : { '@class': 'linked-hash-map' });
-function templateSettings(p) {
-    return {
-        useJndi: asBool(p.useJndi),
-        jndiProviderUrl: p.jndiProviderUrl ?? '',
-        jndiInitialContextFactory: p.jndiInitialContextFactory ?? '',
-        jndiConnectionFactoryName: p.jndiConnectionFactoryName ?? '',
-        connectionFactoryClass: p.connectionFactoryClass ?? '',
-        connectionProperties: cloneMap(p.connectionProperties)
-    };
+let templatesPromise = null;
+function loadServerTemplates() {
+    if (!templatesPromise) {
+        // The engine's JSON bridge coerces string keys and property values before they reach the browser.
+        templatesPromise = api.getXml('/connectors/jms/templates')
+            .then(parseStringObjectMapXml)
+            .catch(() => new Map()); // servlet absent / unreachable -> predefined only
+    }
+    return templatesPromise;
 }
-let serverTemplates = new Map();
-let latestRead;
-let reading = false;
-let lastWrite = Promise.resolve();
-const subscribers = new Set();
-const templateSnapshot = () => serverTemplates;
-function subscribeTemplates(listener) {
-    subscribers.add(listener);
-    return () => { subscribers.delete(listener); };
-}
-function readTemplates(afterWrite = false) {
-    if (reading && !afterWrite)
-        return latestRead;
-    const request = api.getXml('/connectors/jms/templates').then(parseStringObjectMapXml).then(list => {
-        if (request !== latestRead)
-            return latestRead;
-        reading = false;
-        serverTemplates = list;
-        for (const notify of subscribers)
-            notify();
-        return list;
-    }, error => {
-        if (request !== latestRead)
-            return latestRead;
-        reading = false;
-        throw error;
-    });
-    reading = true;
-    return latestRead = request;
-}
-// The engine orders writes by arrival. Send them in the order confirmed in this tab.
-function writeTemplate(assertSession, write) {
-    const result = lastWrite.then(() => { assertSession(); return write(); });
-    lastWrite = result.then(() => { }, () => { });
-    return result;
-}
-function useConnectionTemplatesField(withEditorLock) {
-    const templates = React.useSyncExternalStore(subscribeTemplates, templateSnapshot);
-    const [choice, setChoice] = React.useState('');
-    const intent = React.useRef(null);
-    const mounted = React.useRef(false);
-    const selected = isPredefined(choice) || templates.has(choice) ? choice : '';
-    React.useEffect(() => {
-        mounted.current = true;
-        void readTemplates().catch(() => { }); // A missing JMS service still permits predefined templates.
-        return () => { mounted.current = false; intent.current = null; };
-    }, []);
+/* "Connection Templates" control: a template dropdown + Load / Save / Delete. */
+function connectionTemplatesField() {
+    let selected = ''; // persists across form repaints (field built once)
+    let serverTemplates = new Map();
     return {
         label: 'Connection Template', type: 'custom', span: true,
         render: (p, ctx) => {
             const wrap = h('div', { class: 'flex items-center gap-1.5 flex-wrap' });
-            const names = PREDEFINED_NAMES.concat(Array.from(templates.keys()).filter(name => !isPredefined(name)));
-            const sel = select([{ value: '', label: '— Select a template —' }, ...names.map(name => ({ value: name, label: name }))], selected, { onChange: (e) => { intent.current = null; setChoice(e.target.value); } });
-            sel.style.width = '240px';
-            wrap.append(sel, h('button.btn', { type: 'button', disabled: !selected, onClick: applyTemplate }, 'Load'), h('button.btn', { type: 'button', onClick: saveTemplate }, 'Save'), h('button.btn', { type: 'button', disabled: !selected || isPredefined(selected), onClick: deleteTemplate }, icon('x'), 'Delete'));
-            function applyTemplate() {
-                if (isPredefined(selected) || !withEditorLock)
-                    return loadTemplate();
-                return withEditorLock(loadTemplate, 'Loading connection template…');
+            const names = () => PREDEFINED_NAMES.concat(Array.from(serverTemplates.keys()).filter(name => !isPredefined(name)));
+            const templateFor = (name) => (isPredefined(name) ? PREDEFINED_TEMPLATES[name] : serverTemplates.get(name));
+            function paint() {
+                clear(wrap);
+                const sel = select([{ value: '', label: '— Select a template —' }, ...names().map(name => ({ value: name, label: name }))], selected, { onChange: (e) => { selected = e.target.value; paint(); } });
+                sel.style.width = '240px';
+                wrap.append(sel, h('button.btn', { type: 'button', disabled: !selected, onClick: applyTemplate }, 'Load'), h('button.btn', { type: 'button', onClick: saveTemplate }, 'Save'), h('button.btn', { type: 'button', disabled: !selected || isPredefined(selected), onClick: deleteTemplate }, icon('x'), 'Delete'));
             }
-            async function loadTemplate() {
-                const action = intent.current = Symbol();
-                let tpl = PREDEFINED_TEMPLATES[selected];
-                if (!isPredefined(selected)) {
-                    try {
-                        const before = JSON.stringify(templateSettings(p));
-                        const list = await readTemplates();
-                        if (action !== intent.current || list !== serverTemplates)
-                            return;
-                        if (before !== JSON.stringify(templateSettings(p))) {
-                            toast('Connection settings changed while loading. Load again to apply the template.', 'warn');
-                            return;
-                        }
-                        tpl = list.get(selected);
-                    }
-                    catch (e) {
-                        toast(apiErrorMessage(e), 'error');
-                        return;
-                    }
-                }
+            function applyTemplate() {
+                const tpl = templateFor(selected);
                 if (!tpl) {
                     toast('That template no longer exists on the server.', 'warn');
                     return;
@@ -162,71 +99,63 @@ function useConnectionTemplatesField(withEditorLock) {
                 ctx.repaint(); // re-render the form so the loaded fields + map show
             }
             async function saveTemplate() {
-                const assertSession = captureEngineSession();
                 const raw = await promptDialog('Save Connection Template', 'Template name', selected && !isPredefined(selected) ? selected : '');
                 const name = raw ? raw.trim() : '';
-                if (!name || !mounted.current)
+                if (!name)
                     return;
                 if (isPredefined(name)) {
                     toast(`"${name}" is a reserved template and cannot be overwritten.`, 'warn');
                     return;
                 }
-                const action = intent.current = Symbol();
-                const body = templateSettings(p);
+                const body = {
+                    useJndi: asBool(p.useJndi),
+                    jndiProviderUrl: p.jndiProviderUrl ?? '',
+                    jndiInitialContextFactory: p.jndiInitialContextFactory ?? '',
+                    jndiConnectionFactoryName: p.jndiConnectionFactoryName ?? '',
+                    connectionFactoryClass: p.connectionFactoryClass ?? '',
+                    connectionProperties: cloneMap(p.connectionProperties)
+                };
                 try {
-                    await writeTemplate(assertSession, () => api.putXml(`/connectors/jms/templates/${encodeURIComponent(name)}`, toXStreamXml(TEMPLATE_CLASS, body)));
-                    assertSession();
+                    await api.put(`/connectors/jms/templates/${encodeURIComponent(name)}`, body, { wrapKey: TEMPLATE_CLASS });
+                    templatesPromise = null;
+                    serverTemplates = await loadServerTemplates();
+                    selected = name;
+                    paint();
                     toast('Connection template saved');
                 }
                 catch (e) {
                     toast(apiErrorMessage(e), 'error');
-                    return;
-                }
-                try {
-                    const list = await readTemplates(true);
-                    if (action === intent.current && list === serverTemplates && list.has(name))
-                        setChoice(name);
-                }
-                catch (e) {
-                    toast(`Could not refresh connection templates. ${apiErrorMessage(e)}`, 'warn');
                 }
             }
             async function deleteTemplate() {
                 const name = selected;
                 if (!name || isPredefined(name))
                     return;
-                const assertSession = captureEngineSession();
                 if (!(await confirmDialog('Delete Template', `Delete the connection template "${name}"?`, { danger: true, okLabel: 'Delete' })))
                     return;
-                if (!mounted.current)
-                    return;
-                const action = intent.current = Symbol();
                 try {
-                    await writeTemplate(assertSession, () => api.del(`/connectors/jms/templates/${encodeURIComponent(name)}`));
-                    assertSession();
+                    await api.del(`/connectors/jms/templates/${encodeURIComponent(name)}`);
+                    templatesPromise = null;
+                    serverTemplates = await loadServerTemplates();
+                    if (selected === name)
+                        selected = '';
+                    paint();
                 }
                 catch (e) {
                     toast(apiErrorMessage(e), 'error');
-                    return;
-                }
-                if (action === intent.current)
-                    setChoice(current => current === name ? '' : current);
-                try {
-                    await readTemplates(true);
-                }
-                catch (e) {
-                    toast(`Could not refresh connection templates. ${apiErrorMessage(e)}`, 'warn');
                 }
             }
+            paint();
+            loadServerTemplates().then(list => { serverTemplates = list; paint(); });
             return wrap;
         }
     };
 }
 /* Connection fields shared by listener and sender. */
-function useJmsConnectionFields(withEditorLock) {
+function jmsConnectionFields() {
     return [
         { section: 'Connection Settings' },
-        useConnectionTemplatesField(withEditorLock),
+        connectionTemplatesField(),
         { key: 'useJndi', label: 'Use JNDI', type: 'radio', options: YES_NO, refresh: true },
         { key: 'jndiProviderUrl', label: 'Provider URL', type: 'text', width: '420px', disabled: (p) => !usingJndi(p) },
         { key: 'jndiInitialContextFactory', label: 'Initial Context Factory', type: 'text', width: '420px', disabled: (p) => !usingJndi(p) },
@@ -249,9 +178,9 @@ const jmsListener = {
             durableTopic: false
         }, jmsConnectorDefaults());
     },
-    component: function JmsListenerForm({ properties, onChange, withEditorLock }) {
+    component({ properties, onChange }) {
         return (React.createElement(ConnectorForm, { properties: properties, onChange: onChange, fields: [
-                ...useJmsConnectionFields(withEditorLock),
+                ...jmsConnectionFields(),
                 { section: 'Destination Settings' },
                 {
                     // Swing renders durableTopicCheckbox as a MirthCheckBox appended INLINE onto the
@@ -300,9 +229,9 @@ const jmsSender = {
             template: '${message.encodedData}'
         }, jmsConnectorDefaults());
     },
-    component: function JmsSenderForm({ properties, onChange, withEditorLock }) {
+    component({ properties, onChange }) {
         return (React.createElement(ConnectorForm, { properties: properties, onChange: onChange, fields: [
-                ...useJmsConnectionFields(withEditorLock),
+                ...jmsConnectionFields(),
                 { section: 'Destination Settings' },
                 { key: 'topic', label: 'Destination Type', type: 'radio', disabled: usingJndi, options: [
                         { value: false, label: 'Queue' },

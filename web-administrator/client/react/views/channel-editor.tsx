@@ -1783,7 +1783,7 @@ function ConnectorPanelHost({ connector, mode, channel, markDirty, panelRev }: a
         if (hasPanel) {
             const inner = h('div');
             roots.push(mountReact(inner, <ConnectorMappingProvider channel={channel} connector={connector}>
-                <PluginSlot def={def} ctx={{ properties: connector.properties, connector, channel, platform, onChange: markDirty, withEditorLock: withEditorSave }} />
+                <PluginSlot def={def} ctx={{ properties: connector.properties, connector, channel, platform, onChange: markDirty }} />
             </ConnectorMappingProvider>));
             host.appendChild(h('div.panel', h('div.panel-body', inner)));
         }

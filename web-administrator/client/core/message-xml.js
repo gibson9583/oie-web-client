@@ -106,35 +106,6 @@ function readElement(node) {
         result.$ = text;
     return result;
 }
-function xmlName(name) {
-    if (!/^[A-Za-z_][\w.:-]*$/.test(name))
-        throw new Error('Invalid XStream XML field name.');
-    return name;
-}
-function xmlText(value) {
-    const text = String(value ?? '');
-    if (/[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/u.test(text)) {
-        throw new Error('This value contains a character the engine cannot reload.');
-    }
-    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;').replace(/[\t\n\r]/g, c => `&#${c.charCodeAt(0)};`);
-}
-/** Write an XStream wire object with repeated children, attributes and exact line endings. */
-export function toXStreamXml(tag, value) {
-    if (Array.isArray(value))
-        return value.map(item => toXStreamXml(tag, item)).join('');
-    const name = xmlName(tag);
-    if (value === null || typeof value !== 'object')
-        return `<${name}>${xmlText(value)}</${name}>`;
-    let attributes = '', content = '';
-    for (const [key, child] of Object.entries(value)) {
-        if (key.startsWith('@'))
-            attributes += ` ${xmlName(key.slice(1))}="${xmlText(child)}"`;
-        else
-            content += key === '$' ? xmlText(child) : toXStreamXml(key, child);
-    }
-    return `<${name}${attributes}>${content}</${name}>`;
-}
 /** XStream Map<String, Object> in server order, with exact Java String keys and fields. */
 export function parseStringObjectMapXml(text) {
     const root = parseMessageDocument(text).documentElement;

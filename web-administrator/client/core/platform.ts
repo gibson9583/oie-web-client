@@ -239,8 +239,6 @@ export interface ConnectorPanel {
         channel?: OieObject;
         platform: Platform;
         onChange(): void;
-        /** Keep the editor and its save actions together during an asynchronous panel operation. */
-        withEditorLock?<T>(operation: () => Promise<T>, label: string): Promise<T | false>;
     }>;
     [key: string]: any;
 }

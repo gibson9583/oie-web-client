@@ -133,7 +133,7 @@ function ConnectorPanelMount({ channel, connector, mode, onChange }: any) {
         const def = platform.connectorPanel(connector.transportName, mode) || platform.connectorPanel('*', mode);
         if (!host || !def || typeof def.component !== 'function') return undefined;
         return mountReact(host, <ConnectorMappingProvider channel={channel} connector={connector}>
-            <PluginSlot def={def} ctx={{ properties: connector.properties, connector, channel, platform, onChange, withEditorLock: withEditorSave }} />
+            <PluginSlot def={def} ctx={{ properties: connector.properties, connector, channel, platform, onChange }} />
         </ConnectorMappingProvider>);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [channel, connector, connector.transportName, connector.properties, mode]);

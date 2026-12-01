@@ -10,8 +10,6 @@ export declare function protectMessageXml(text: string): {
 /** Also used for serialized Response and Sent-property envelopes inside a
     content stage. Restore text only after the browser has validated the XML. */
 export declare function parseMessageDocument(text: string): XMLDocument;
-/** Write an XStream wire object with repeated children, attributes and exact line endings. */
-export declare function toXStreamXml(tag: string, value: unknown): string;
 /** XStream Map<String, Object> in server order, with exact Java String keys and fields. */
 export declare function parseStringObjectMapXml(text: string): Map<string, Record<string, unknown>>;
 export declare function parseMessageXml(text: string): Message;
