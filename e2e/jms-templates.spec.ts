@@ -1,7 +1,7 @@
 import type { Page, Request } from '@playwright/test';
 import { test, expect } from './base.js';
-import { mockEngine } from './mock.js';
-import { CASES, makeChannel } from './connector-fixtures.js';
+import { fixtureXml, mockEngine } from './mock.js';
+import { CASES, fixtureDestinations, makeChannel } from './connector-fixtures.js';
 
 const JMS = 'com.mirth.connect.connectors.jms.JmsConnectorProperties';
 const templatesPath = '/connectors/jms/templates';
@@ -309,6 +309,55 @@ for (const source of ['factory field', 'property map']) {
         }, req.postData()!);
         expect(saved).toEqual([JMS, factory, ...pair]);
         await expect(sel).toHaveValue('Copy');
+    });
+}
+
+for (const origin of ['channel', 'template', 'connector XML import'] as const) {
+    test(`copying java.util.Properties from a JMS ${origin} retains the connection settings`, async ({ page }) => {
+        const broker = { '@name': 'brokerURL', '$': 'tcp://broker.example:61616' };
+        const timeout = { '@name': 'closeTimeout', '$': '00150' };
+        const rows = origin === 'channel' ? [broker] : [{ '@name': '', '$': '' }, broker, timeout];
+        const imported = { '@class': origin === 'connector XML import' ? 'java.util.Properties' : 'properties',
+            property: origin === 'channel' ? broker : rows };
+        const templates: Templates = new Map([['Imported', { ...template('cf.imported'), connectionProperties: imported }]]);
+        const picker = await openPanel(page, origin === 'channel' ? 'JMS Listener' : 'JMS Sender', templates,
+            undefined, origin === 'channel' ? { connectionProperties: imported } : {});
+        const button = (name: string) => picker.locator('..').getByRole('button', { name, exact: true });
+        const dialog = page.getByRole('dialog');
+        if (origin === 'template') {
+            await picker.selectOption('Imported');
+            await button('Load').click();
+            await dialog.getByRole('button', { name: 'Load', exact: true }).click();
+        } else if (origin === 'connector XML import') {
+            const sender = CASES.find(connector => connector.name === 'JMS Sender')!;
+            const definition = makeChannel('import', { destination: { transportName: sender.name,
+                properties: { ...sender.properties(), connectionProperties: imported } } });
+            const chooser = page.waitForEvent('filechooser');
+            await page.getByRole('button', { name: 'Import Connector', exact: true }).click();
+            await (await chooser).setFiles({ name: 'sender.xml', mimeType: 'application/xml',
+                buffer: Buffer.from(fixtureXml('connector', fixtureDestinations(definition)[0])) });
+            await expect(page.locator('.dest-grid tbody tr')).toHaveCount(2);
+        }
+
+        await button('Save').click();
+        await dialog.getByRole('textbox').fill('Copy');
+        await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+        await expect(picker).toHaveValue('Copy');
+        expect(templates.get('Copy')?.connectionProperties).toEqual(
+            template('', rows.map(property => [property['@name'], property.$])).connectionProperties);
+
+        if (origin !== 'template') {
+            const value = page.getByPlaceholder('Value', { exact: true }).nth(rows.indexOf(broker));
+            await expect(value).toHaveValue(broker.$);
+            await value.fill('tcp://updated.example:61616');
+            await value.press('Enter');
+            const saved = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === '/api/channels/jms-templates');
+            await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+            const channel = (await saved).postDataJSON().channel;
+            const connector = origin === 'channel' ? channel.sourceConnector : fixtureDestinations(channel).at(-1)!;
+            expect(connector.properties.connectionProperties).toEqual({ '@class': imported['@class'],
+                property: rows.map(property => property === broker ? { ...broker, '$': 'tcp://updated.example:61616' } : property) });
+        }
     });
 }
 

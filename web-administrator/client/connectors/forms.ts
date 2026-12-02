@@ -143,12 +143,25 @@ export function listenerAddressField(hostKey: string, label = 'Listener Address'
 /* ---- XStream map shapes ----------------------------------------------------
  * Map<String,String>       { entry: [{ string: [key, value] }] }
  * Map<String,List<String>> { entry: [{ string: key, list: { string: [v...] } }] }
- * Either may arrive with a single bare object instead of an array.
+ * java.util.Properties     { '@class': 'properties', property: [{ '@name': key, $: value }] }
+ * A singleton child may arrive as a bare object instead of an array.
  */
+
+function isJavaProperties(map: any): boolean {
+    // The stock serializer emits the alias. Connector XML imported in the
+    // browser can still have the fully qualified Java class name.
+    return map['@class'] === 'properties' || map['@class'] === 'java.util.Properties';
+}
 
 export function mapEntries(map: any): Array<[string, string]> {
     const out: Array<[string, string]> = [];
     if (!map || typeof map !== 'object') return out;
+    if (isJavaProperties(map)) {
+        for (const property of api.asList(map.property)) {
+            if (typeof property?.['@name'] === 'string') out.push([property['@name'], String(property.$ ?? '')]);
+        }
+        return out;
+    }
     let entries = map.entry;
     if (entries === null || entries === undefined || entries === '') return out;
     if (!Array.isArray(entries)) entries = [entries];
@@ -174,6 +187,11 @@ export function writeMapEntries(map: any, rows: Array<[string, string]>, shape: 
     const target = map && typeof map === 'object' ? map : {};
     if (!target['@class']) target['@class'] = 'linked-hash-map';
     const clean = keepEmptyKeys ? rows : rows.filter(([k]) => k !== '' && k !== null && k !== undefined);
+    if (isJavaProperties(target) && shape === 'string') {
+        if (clean.length) target.property = clean.map(([name, value]) => ({ '@name': name, $: value }));
+        else delete target.property;
+        return target;
+    }
     if (!clean.length) {
         delete target.entry;
         return target;

@@ -211,6 +211,15 @@ function editorDrafts() {
 type EditorDraft = ReturnType<typeof editorDrafts>[number];
 let draftPrompt: { models: any[]; displaced: EditorDraft[]; promise: Promise<boolean>; close: () => void } | null = null;
 
+function routeRetainsDraft(route: ViewRoute | undefined, ctx: router.RouteContext, draft: EditorDraft) {
+    if (route?.editor !== draft.kind || !draft.model?.id) return false;
+    const valid = draft.kind === 'channel' ? draft.model.sourceConnector : draft.model.trigger;
+    if (!valid) return false;
+    const id = ctx.params[draft.kind + 'Id'];
+    if (route.wizard && (!id || id === 'new')) return ctx.query.fresh !== '1';
+    return String(draft.model.id) === id;
+}
+
 function confirmDiscardDrafts(drafts: EditorDraft[], displaced: EditorDraft[]) {
     if (draftPrompt && drafts.every((draft, i) => draft.model === draftPrompt!.models[i])
         && displaced.length === draftPrompt.displaced.length
@@ -238,16 +247,7 @@ function confirmDiscardDrafts(drafts: EditorDraft[], displaced: EditorDraft[]) {
 async function guardRetainedDrafts(ctx: any): Promise<boolean | string | void> {
     const route = VIEW_ROUTES.find(candidate => candidate.meta === ctx.meta);
     const drafts = editorDrafts();
-    const displaced = drafts.filter(draft => {
-        if (!draft.unsaved) return false;
-        if (route?.editor !== draft.kind || !draft.model?.id) return true;
-        const id = ctx.params[draft.kind + 'Id'];
-        const valid = draft.kind === 'channel' ? draft.model.sourceConnector : draft.model.trigger;
-        if (!valid) return true;
-        // Denial still retains this model; lazyView remains the permission gate.
-        if (route.wizard && (!id || id === 'new')) return ctx.query.fresh === '1';
-        return String(draft.model.id) !== id;
-    });
+    const displaced = drafts.filter(draft => draft.unsaved && !routeRetainsDraft(route, ctx, draft));
     if (!displaced.length) { draftPrompt?.close(); return; }
     const token = router.navigationToken();
     const pending = pendingEditorRoute;
@@ -1181,8 +1181,21 @@ export function App() {
                 e.returnValue = '';
             }
         };
+        // A failed or superseded editor import leaves no view guard to discard
+        // an unfinished cell. Keep it until navigation actually leaves its channel.
+        const onRouteChanged = (event: Event) => {
+            const ctx = (event as CustomEvent<router.RouteContext>).detail;
+            const [channel] = editorDrafts();
+            if (channel.unsaved || !hasJmsPropertyDraft(channel.model)) return;
+            const route = VIEW_ROUTES.find(candidate => candidate.meta === ctx.meta);
+            if (!routeRetainsDraft(route, ctx, channel)) store.setState('editingChannel', null);
+        };
         window.addEventListener('beforeunload', onBeforeUnload);
-        return () => window.removeEventListener('beforeunload', onBeforeUnload);
+        window.addEventListener('route:changed', onRouteChanged);
+        return () => {
+            window.removeEventListener('beforeunload', onBeforeUnload);
+            window.removeEventListener('route:changed', onRouteChanged);
+        };
     }, []);
 
     // Engine policy: auto logout after N idle minutes (Settings → Server). The same

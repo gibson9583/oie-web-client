@@ -1,4 +1,5 @@
 import { channelEditState, isNewChannelDraft, loadChannelForEdit } from '../../core/channel-save.js';
+import { channelEditorOrigin } from '../channel-editor-return.js';
 import { persistChannelModel, confirmLibraryOverwrite, channelSessionActive, useChannelEditorOperation } from '../channel-persistence.js';
 import { withEditorSave } from '../save-lock.js';
 import { loadErrorMessage } from '../load-error.js';
@@ -670,7 +671,11 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
     const [outbound, setOutbound] = useState(() => channel.sourceConnector.transformer.outboundDataType || defaultDataType(types));
 
     const { step, setStep, maxStep, goStep } = useWizardSteps(isNew, STEPS.length);
-    const [selectedDest, setSelectedDest] = useState(0);
+    const [selectedDest, setSelectedDest] = useState(() => {
+        const id = channelEditorOrigin.get(channel)?.destinationId;
+        if (id == null) return 0;
+        return Math.max(0, oie.destinationsOf(channel).findIndex(dest => String(dest.metaDataId) === String(id)));
+    });
     const [nameTouched, setNameTouched] = useState(!isNew);   // don't flag a blank name until touched (existing channels already have one)
     const [existingNames, setExistingNames] = useState<any>(null);
     const [saving, setSaving] = useState(false);
@@ -816,6 +821,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
     /* ---- navigation + create / finish ---- */
     function switchToClassic() {
         switchingRef.current = true;
+        channelEditorOrigin.set(channel, { destinationId: oie.destinationsOf(channel)[selectedDest]?.metaDataId });
         store.setState('editingChannel', channel);
         store.setState('editingChannelNew', isNew);
         store.setState('navGuard', null);

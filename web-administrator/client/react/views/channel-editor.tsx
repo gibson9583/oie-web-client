@@ -2900,6 +2900,10 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         router.navigate(`/channels/${channel.id}/${kind}/${metaDataId}`);
     }
 
+    function rememberDestination(tab?: string) {
+        channelEditorOrigin.set(channel, { tab, destinationId: selectedDestinationIdRef.current ?? undefined });
+    }
+
     /* Leaving the editor with unsaved changes prompts; a FAILED save blocks
        navigation and must not drop the working copy — state clears only on
        allow (Don't Save, or a successful Save). */
@@ -2908,7 +2912,9 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         if (!isCurrent()) return false;
         if (path.startsWith(`/channels/${params.channelId}/`)) {
             if (next.metaDataId != null) {
-                channelEditorOrigin.set(channel, { tab: activeTabRef.current, destinationId: selectedDestinationIdRef.current ?? undefined });
+                rememberDestination(activeTabRef.current);
+            } else if (path === `/channels/${params.channelId}/guided`) {
+                rememberDestination();
             }
             return;
         }
@@ -2964,6 +2970,11 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
             save, validateConnector, deploy,
             openDebugDeployModal: debugDeploy,
             exportChannel, backToChannels,
+            switchToWizard() {
+                rememberDestination();
+                store.setState('navGuard', null);
+                router.navigate(setup.isNew ? '/channels/new/guided' : `/channels/${channel.id}/guided`);
+            },
             gotoElements, withCount,
             sourceImport: importSourceConnector,
             sourceStepCount: (key: any) => stepCount(channel.sourceConnector, key),
@@ -3108,16 +3119,7 @@ export function ChannelEditorView({ params, query }: any) {
                         {t && ts.tab === 'Destinations' && <TaskButton label="Import Connector" icon="import" task="doImportConnector" onClick={t.destImport} />}
                         {t && ts.tab === 'Destinations' && <TaskButton label="Export Connector" icon="export" task="doExportConnector" onClick={t.destExport} />}
 
-                        {/* Open in Wizard — always pinned to the bottom of the task list.
-                            Switches to the wizard carrying the (possibly unsaved) channel
-                            (read from the store); clear the nav guard first so it neither
-                            prompts nor drops the working copy on the way out. */}
-                        {t && getPref('showViewSwitch') !== false && <TaskButton label="Open in Wizard" icon="wand" onClick={() => {
-                            const ch = store.getState('editingChannel');
-                            const wasNew = store.getState('editingChannelNew') === true;
-                            store.setState('navGuard', null);
-                            router.navigate(wasNew || !ch ? '/channels/new/guided' : `/channels/${ch.id}/guided`);
-                        }} />}
+                        {t && getPref('showViewSwitch') !== false && <TaskButton label="Open in Wizard" icon="wand" onClick={t.switchToWizard} />}
                     </div>
                 </RailPane>
             </ViewTasks>

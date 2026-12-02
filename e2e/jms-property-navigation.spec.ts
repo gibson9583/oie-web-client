@@ -457,7 +457,7 @@ for (const tab of ['Source', 'Destinations']) {
 }
 
 for (const editor of ['edit', 'guided']) {
-    test(`selecting another destination discards the active JMS cell edit in ${editor}`, async ({ page }) => {
+    test(`selecting another destination discards the active JMS cell edit in ${editor} and after switching editors`, async ({ page }) => {
         const id = 'jms-property-destination-change';
         const sender = CASES.find(connector => connector.name === 'JMS Sender')!;
         const channel = makeChannel(id, { destination: {
@@ -475,23 +475,54 @@ for (const editor of ['edit', 'guided']) {
         channel.nextMetaDataId = 3;
         await mockEngine(page, {
             [`GET /channels/${id}`]: { channel },
+            [`PUT /channels/${id}`]: 'true',
             'GET /connectors/jms/templates': { 'linked-hash-map': {} }
         });
         await page.goto(`/channels/${id}/${editor}`);
-        const destinations = editor === 'edit'
+        const destinations = (surface: string) => surface === 'edit'
             ? page.getByRole('tab', { name: 'Destinations', exact: true })
             : page.locator('.wiz-steps').getByRole('button', { name: 'Destinations', exact: true });
-        await destinations.click();
-        const destination = (number: number) => editor === 'edit'
+        const destination = (surface: string, number: number) => surface === 'edit'
             ? page.getByRole('cell', { name: sender.name, exact: true }).nth(number - 1)
             : page.getByTitle(`${number}: Destination ${number} — ${sender.name}`, { exact: true });
+        await destinations(editor).click();
         const value = page.getByPlaceholder('Value', { exact: true });
         await expect(value).toHaveValue('primary');
         await value.fill('unfinished');
-        await destination(2).click();
+        await destination(editor, 2).click();
         await expect(value).toHaveValue('secondary');
-        await destination(1).click();
+        await destination(editor, 1).click();
         await expect(value).toHaveValue('primary');
         await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toHaveCount(0);
+
+        await destination(editor, 2).click();
+        await page.locator('input[data-fkey="destinationName"]').fill('edited.queue');
+        await value.fill('unfinished in the other editor');
+        const other = editor === 'edit' ? 'guided' : 'edit';
+        await page.getByRole('button', { name: other === 'guided' ? 'Open in Wizard' : 'Classic editor', exact: true }).click();
+        await destinations(other).click();
+        await expect(value).toHaveValue('unfinished in the other editor');
+        await destination(other, 1).click();
+        await expect(value).toHaveValue('primary');
+        await destination(other, 2).click();
+        await expect(value).toHaveValue('secondary');
+
+        if (editor === 'guided') {
+            // Browser Back also hands the classic working copy to the guided editor.
+            await value.fill('unfinished before Back');
+            await page.goBack();
+            await destinations(editor).click();
+            await expect(value).toHaveValue('unfinished before Back');
+            await destination(editor, 1).click();
+            await destination(editor, 2).click();
+            await expect(value).toHaveValue('secondary');
+        }
+
+        const write = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === `/api/channels/${id}`);
+        await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+        const saved = (await write).postDataJSON().channel.destinationConnectors.connector[1].properties;
+        expect(saved.destinationName).toBe('edited.queue');
+        const rows = saved.connectionProperties.entry;
+        expect(Array.isArray(rows) ? rows : [rows]).toEqual([{ string: ['brokerURL', 'secondary'] }]);
     });
 }

@@ -1,6 +1,6 @@
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
-import { makeChannel } from './connector-fixtures.js';
+import { CASES, makeChannel } from './connector-fixtures.js';
 
 const alert = {
     '@version': '4.6.0', id: 'handoff', name: 'Original', enabled: true,
@@ -36,4 +36,56 @@ for (const kind of ['channels', 'alerts']) {
             await expect(page).not.toHaveURL(/\/dashboard$/);
         });
     }
+}
+
+for (const timing of ['failed', 'delayed']) {
+    test(`leaving a ${timing} filter handoff discards an unfinished JMS cell`, async ({ page }) => {
+        const listener = CASES.find(connector => connector.name === 'JMS Listener')!;
+        const channel = makeChannel('handoff', { source: { transportName: listener.name, properties: {
+            ...listener.properties(),
+            connectionProperties: { '@class': 'linked-hash-map', entry: { string: ['brokerURL', 'saved'] } }
+        } } });
+        await mockEngine(page, {
+            'GET /channels/handoff': { channel },
+            'GET /connectors/jms/templates': { 'linked-hash-map': {} }
+        });
+        const preventsUnload = () => page.evaluate(() =>
+            !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const chunk = '**/assets/filter-transformer-*.js';
+        await page.route(chunk, async route => {
+            if (timing === 'failed') await route.abort('connectionreset');
+            else { await gate; await route.continue(); }
+        });
+        try {
+            await page.goto('/channels/handoff/edit');
+            const source = page.getByRole('tab', { name: 'Source', exact: true });
+            const value = page.getByPlaceholder('Value', { exact: true });
+            await source.click();
+            await value.fill('unfinished');
+            await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toHaveCount(0);
+            const requested = page.waitForRequest(chunk);
+            await page.getByRole('button', { name: 'Edit Filter', exact: true }).click();
+            await requested;
+            if (timing === 'failed') await expect(page.getByText('This view failed to load.')).toBeVisible();
+            expect(await preventsUnload()).toBe(true);
+
+            await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
+            await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
+            if (timing === 'delayed') {
+                const loaded = page.waitForResponse(chunk);
+                release();
+                expect((await loaded).ok()).toBe(true);
+            }
+            expect(await preventsUnload()).toBe(false);
+            // Reopen in the same shell so a retained model can be detected.
+            await page.evaluate(async () => {
+                const module = '/core/router.js';
+                (await import(module)).navigate('/channels/handoff/edit');
+            });
+            await source.click();
+            await expect(value).toHaveValue('saved');
+        } finally { release(); }
+    });
 }
