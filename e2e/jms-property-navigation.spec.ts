@@ -438,7 +438,7 @@ for (const tab of ['Source', 'Destinations']) {
         await name.fill('renamed');
         await page.getByRole('tab', { name: 'Summary', exact: true }).click();
         await expect(name).toHaveCount(0);
-        expect(await preventsClose(page)).toBe(false);
+        expect(await preventsClose(page)).toBe(true);
         await open();
         await expect(name).toHaveValue('renamed');
         expect(await preventsClose(page)).toBe(true);

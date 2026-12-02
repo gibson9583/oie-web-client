@@ -42,7 +42,9 @@ import {
 // the wizard has no other reason to reference the classic editor, and that lone
 // import is what would otherwise chain the two into one bundle chunk.
 import { destinationMappingsFor } from '../../core/mappings.js';
-import { ConnectorMappingProvider, discardJmsPropertyDraft } from '../../connectors/react-forms.js';
+import { ConnectorMappingProvider } from '../../connectors/react-forms.js';
+import { discardJmsPropertyDraft, hasJmsPropertyDraft } from '../../connectors/property-drafts.js';
+import { registerUnsavedCheck } from '../../core/unsaved.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
 import { usePaletteContext } from '../palette-context.js';
 
@@ -676,6 +678,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
     const [deploying, setDeploying] = useState(false);
     const actionRef = useRef(false);
     const editorOperation = useChannelEditorOperation(channel);
+    useEffect(() => registerUnsavedCheck(() => hasJmsPropertyDraft(channel)), [channel]);
     const [stageFailure, setStageFailure] = useState<{ stage: string; message: string } | null>(null);
     const pendingDependencies = channelDependencyState(channel);
     const libStateRef = pendingDependencies.libraries;
@@ -882,15 +885,18 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
         if (!isCurrent() || actionRef.current || store.getState('editorSave')) return;
         actionRef.current = true;
         const wasNew = editState.isNew;
-        const saveFirst = wasNew || dirtyRef.current;
+        let saveFirst = wasNew || dirtyRef.current;
         try {
             if (deploy) {
-                if (!wasNew) {
+                // Ask again if an edit finished while the confirmation was open.
+                while (!wasNew) {
                     const confirmed = await confirmDialog('Deploy Channel', saveFirst
                         ? `Save and deploy “${channel.name}”? Channel changes will be saved before deployment.`
                         : `Deploy “${channel.name}” with its saved settings?`,
                     { okLabel: saveFirst ? 'Save and Deploy' : 'Deploy', signal });
                     if (!confirmed || !isCurrent()) return;
+                    if (saveFirst || !dirtyRef.current) break;
+                    saveFirst = true;
                 }
                 setDeploying(true);
                 if (!saveFirst) {
@@ -906,7 +912,8 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
             router.navigate(deploy ? '/dashboard' : '/channels');
         } finally {
             actionRef.current = false;
-            if (isCurrent()) { setSaving(false); setDeploying(false); }
+            // A canceled navigation guard leaves this editor open.
+            if (!signal?.aborted) { setSaving(false); setDeploying(false); }
         }
     }
 

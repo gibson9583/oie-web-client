@@ -54,6 +54,7 @@ import { normalizeLineEndings } from '../../core/content-highlight.js';
 import * as router from '../../core/router.js';
 import { routeUrl } from '../../core/deployment.js';
 import { registerUnsavedCheck } from '../../core/unsaved.js';
+import { hasJmsPropertyDraft } from '../../connectors/property-drafts.js';
 import { setActiveScope, clearActiveScope, referencesFor, dropTextFor, cleanDesc, templateCompletionCode } from '../../core/script-completions.js';
 import { serializeTemplate, validateScript } from '../../core/serialize.js';
 import { dataTypeDef, dataTypeList, normalizeDataTypeProperties } from '../../datatypes/index.js';
@@ -1477,7 +1478,7 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
         // editor, including the plugin-rendered JavaScript ones).
         setActiveScope(params.channelId, [scriptContext(connectorType)]);
         if (!embedded) store.setState('navGuard', (info: any) => guardImplRef.current(info));
-        const unregister = embedded ? () => {} : registerUnsavedCheck(channelDirty);
+        const unregister = embedded ? () => {} : registerUnsavedCheck(() => channelDirty() || hasJmsPropertyDraft(store.getState('editingChannel')));
         if (!embedded) {
             // Banner: "Edit Channel - <name> - <connector> <Filter/Transformer>"
             // (Swing parity). Deferred past the route:changed title reset (see

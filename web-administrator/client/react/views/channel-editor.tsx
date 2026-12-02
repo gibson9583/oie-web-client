@@ -102,7 +102,8 @@ const DEFAULT_ATTACHMENT_SCRIPT = '// Modify the message variable below to creat
    lives in core/mappings.js (shared with the wizard rail and the code-view vars). */
 export { DESTINATION_MAPPINGS } from '../../core/mappings.js';
 import { destinationMappingsFor, SCRIPT_REFERENCE } from '../../core/mappings.js';
-import { ConnectorMappingProvider, discardJmsPropertyDraft } from '../../connectors/react-forms.js';
+import { ConnectorMappingProvider } from '../../connectors/react-forms.js';
+import { discardJmsPropertyDraft, hasJmsPropertyDraft } from '../../connectors/property-drafts.js';
 
 /* Summary text shown next to the Advanced Queue Settings button, replicating
    the Swing DestinationSettingsPanel.updateAdvancedSettingsLabel(). */
@@ -2818,12 +2819,17 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         deployingRef.current = true;
         try {
             // Swing confirms both paths and saves committed changes before deploying.
-            const saveFirst = isDirty();
+            let saveFirst = isDirty();
             const target = describeTargets('channel', [channel]);
-            const confirmed = await confirmDialog('Deploy Channel', saveFirst
-                ? `Save and deploy ${target}? Unsaved changes will be saved before deployment.`
-                : `Deploy ${target}?`, { okLabel: saveFirst ? 'Save and Deploy' : 'Deploy', signal });
-            if (!confirmed || !isCurrent()) return;
+            // Ask again if an edit finished while the confirmation was open.
+            for (;;) {
+                const confirmed = await confirmDialog('Deploy Channel', saveFirst
+                    ? `Save and deploy ${target}? Unsaved changes will be saved before deployment.`
+                    : `Deploy ${target}?`, { okLabel: saveFirst ? 'Save and Deploy' : 'Deploy', signal });
+                if (!confirmed || !isCurrent()) return;
+                if (saveFirst || !isDirty()) break;
+                saveFirst = true;
+            }
             if (saveFirst && (!(await save()) || !isCurrent())) return;
             const deployed = await withEditorSave(async () => {
                 if (!isCurrent()) return false;
@@ -2933,7 +2939,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
             detail: { title: bannerTitle }
         })));
         onTasksChange();
-        const unregister = registerUnsavedCheck(isDirty);
+        const unregister = registerUnsavedCheck(() => isDirty() || hasJmsPropertyDraft(channel));
         return () => {
             // In-flow hops (filter/transformer) re-register on return; anything
             // else must not inherit a stale guard. Drop the channel's completion

@@ -18,20 +18,21 @@
  * provided here as small React components (PortsInUseButton/ConnectorTestButton).
  */
 
-import { React, useReducer, useRef, useEffect, useLayoutEffect, useMemo, useState } from './react-platform.js';
+import { React, useReducer, useRef, useEffect, useMemo, useState } from './react-platform.js';
 import { platform } from '@oie/web-shell';
 // Import UI helpers from the core modules directly (NOT @oie/web-ui): pkg-ui
 // re-exports this module, so importing pkg-ui here would be a cycle.
 import { h, modal, toast, taskButton, icon } from '../core/ui.js';
 import { destinationMappingsFor } from '../core/mappings.js';
 import { createCodeEditor } from '../core/codeeditor.js';
-import { registerUnsavedCheck } from '../core/unsaved.js';
 import * as api from '../core/api.js';
 import {
     getPath, setPath, mapEntries, writeMapEntries, asBool,
     postConnectorProperties, successToast, apiErrorMessage
 } from './forms.js';
 import type { FormField } from './forms.js';
+import { propertyDrafts, propertyNameKey, changedDraftRow } from './property-drafts.js';
+import type { PropertyRow, PropertyColumn, PropertyDraft } from './property-drafts.js';
 import type { CodeEditor } from '../core/codeeditor.js';
 import type { OieObject } from '../core/wire-types.js';
 
@@ -353,40 +354,6 @@ function DomNode({ node }: { node: Node | null }) {
 
 /* ---- key/value (XStream linked-hash-map) editor ----------------------------- */
 
-// Java equalsIgnoreCase folds each code point separately. A Java char mapping
-// cannot expand sharp S into "SS", and dotted/dotless I both fold to i.
-function propertyNameKey(name: string): string {
-    return Array.from(name, ch => {
-        const upper = ch.toUpperCase();
-        if (upper === 'İ') return 'i';
-        return (Array.from(upper).length === 1 ? upper : ch).toLowerCase();
-    }).join('');
-}
-
-type PropertyRow = [string, string];
-type PropertyColumn = 0 | 1;
-type PropertyDraft = { name: string; column: PropertyColumn; text: string };
-
-const propertyDrafts = new WeakMap<object, PropertyDraft>();
-
-/** Selecting a different destination replaces the property table in Swing. */
-export function discardJmsPropertyDraft(properties: OieObject | undefined): void {
-    const map = properties?.connectionProperties;
-    if (map && typeof map === 'object') propertyDrafts.delete(map);
-}
-
-function changedDraftRow(rows: PropertyRow[], draft: PropertyDraft | undefined) {
-    if (!draft) return undefined;
-    const row = rows.find(([name]) => name === draft.name);
-    if (!row || row[draft.column] === draft.text) return undefined;
-    if (draft.column === 0) {
-        // Swing checks all committed names, including this row's original name.
-        const key = propertyNameKey(draft.text);
-        if (!key || rows.some(([existing]) => propertyNameKey(existing) === key)) return undefined;
-    }
-    return row;
-}
-
 function KeyValueEditor({ properties, field, onChange, disabled }: { properties: any; field: FormField; onChange: () => void; disabled?: boolean }) {
     const [, tick] = useReducer((n) => n + 1, 0);
     const tabNavigation = useRef<KeyboardEvent | null>(null);
@@ -414,7 +381,6 @@ function KeyValueEditor({ properties, field, onChange, disabled }: { properties:
     const currentDraft = () => field.uniquePropertyNames && getPath(properties, field.key!) === currentMap
         ? propertyDrafts.get(owner) : undefined;
     const draft = currentDraft();
-    const hasDraftChanges = () => !!changedDraftRow(rows, currentDraft());
     const finishDraft = (accept: boolean) => {
         const pending = currentDraft();
         if (!pending) return;
@@ -426,9 +392,6 @@ function KeyValueEditor({ properties, field, onChange, disabled }: { properties:
         }
         tick();
     };
-    useLayoutEffect(() => {
-        if (draft && !disabled && hasDraftChanges()) return registerUnsavedCheck(hasDraftChanges);
-    });
     // Swing accepts a cell on Enter, Tab, or when editing another cell.
     // Clicking a control outside the table leaves the edit pending.
     const renderCell = (row: PropertyRow, column: PropertyColumn) => {
@@ -447,6 +410,8 @@ function KeyValueEditor({ properties, field, onChange, disabled }: { properties:
                     // A mapping drop can send input to the next cell before it receives focus.
                     if (!matches(currentDraft())) finishDraft(true);
                     propertyDrafts.set(owner, { name: row[0], column, text: e.target.value });
+                    // A mapping insertion is a finished edit, unlike typing.
+                    if (!(e.nativeEvent instanceof InputEvent)) finishDraft(true);
                 } else {
                     row[column] = e.target.value;
                     commit();

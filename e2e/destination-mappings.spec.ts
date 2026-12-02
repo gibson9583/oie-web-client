@@ -127,11 +127,9 @@ for (const surface of ['classic', 'wizard']) {
         await values.nth(0).fill('secondary');
         await drag(page, channelIdMapping, values.nth(1));
         await expect(values.nth(1)).toHaveValue('${channelId}');
-        await values.nth(1).press('Enter');
         await page.getByPlaceholder('Name', { exact: true }).nth(2).fill('connectionName');
         await drag(page, channelIdMapping, values.nth(2));
         await expect(values.nth(2)).toHaveValue('${channelId}');
-        await values.nth(2).press('Enter');
 
         const write = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === `/api/channels/${id}`);
         await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
