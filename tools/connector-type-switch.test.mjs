@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { transform } from 'esbuild';
+import { channels } from '../web-administrator/client/core/api.js';
 import * as defaults from '../web-administrator/client/core/connector-defaults.js';
 import { defaultSourceConnector, defaultDestinationConnector } from '../web-administrator/client/core/oie.js';
 import { loadChannelForEdit, saveChannelModel } from '../web-administrator/client/core/channel-save.js';
@@ -63,8 +64,9 @@ for (const mode of ['SOURCE', 'DESTINATION']) {
         const connectorOf = channel => mode === 'SOURCE' ? channel.sourceConnector : channel.destinationConnectors.connector[0];
         const settings = deferred(), write = deferred(), writing = deferred();
         let writes = 0;
+        t.mock.method(channels, 'get', async () => structuredClone(server));
         t.mock.method(globalThis, 'fetch', async (_url, init) => {
-            if (init.method === 'GET') return Response.json({ channel: server });
+            assert.equal(init.method, 'PUT');
             server = JSON.parse(init.body).channel;
             writes++;
             writing.resolve();

@@ -78,7 +78,10 @@ export function parseMessageDocument(text) {
                 child.nodeValue = restore(child.nodeValue || '');
         }
     };
-    walk(root);
+    // Most channel lists contain no protected characters. Their validated DOM
+    // can go straight to the model reader without a second tree traversal.
+    if (xml.includes('\uE000'))
+        walk(root);
     return doc;
 }
 export function readXStreamElement(node, readScalar = scalar) {

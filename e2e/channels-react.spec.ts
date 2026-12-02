@@ -287,22 +287,17 @@ test.describe('Channels React view', () => {
 
     test('exports full associated channels for one group and all groups', async ({ page }) => {
         await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+        let invalidTag = 'channel';
         await mockEngine(page, {
             ...GROUPS_FIXTURE,
             'GET /channelgroups': (request: any) => request.headers()['accept']?.includes('application/xml')
                 ? `<list><channelGroup version="4.6.0"><id>g-1</id><name>Demo Group</name><revision>1</revision><description>A demo channel group</description><channels><channel version="4.6.0"><id>c-started</id><revision>1</revision></channel></channels></channelGroup></list>`
                 : GROUPS_FIXTURE['GET /channelgroups'],
-            'GET /channels': (request: any) => request.headers()['accept']?.includes('application/xml')
-                ? `<list>
+            'GET /channels': `<list>
                     <channel version="4.6.0"><id>c-started</id><nextMetaDataId>2</nextMetaDataId><name>Demo Started</name><revision>1</revision><sourceConnector><name>Source</name></sourceConnector><exportData><metadata><enabled>true</enabled></metadata></exportData></channel>
                     <channel version="4.6.0"><id>c-stopped</id><nextMetaDataId>2</nextMetaDataId><name>Demo Stopped</name><revision>1</revision><sourceConnector><name>Source</name></sourceConnector><exportData><metadata><enabled>true</enabled></metadata></exportData></channel>
-                    <com.mirth.connect.model.InvalidChannel version="4.6.0"><id>c-invalid</id><name>Broken Channel</name><revision>1</revision><missingExtension>custom-connector</missingExtension></com.mirth.connect.model.InvalidChannel>
-                  </list>`
-                : { list: { channel: [
-                    { '@version': '4.6.0', id: 'c-started', name: 'Demo Started', revision: 1 },
-                    { '@version': '4.6.0', id: 'c-stopped', name: 'Demo Stopped', revision: 1 },
-                    { '@class': 'com.mirth.connect.model.InvalidChannel', '@version': '4.6.0', id: 'c-invalid', name: 'Broken Channel', revision: 1 },
-                ] } },
+                    <${invalidTag} version="4.6.0"><id>c-invalid</id><name>Broken Channel</name><revision>1</revision><missingExtension>custom-connector</missingExtension></${invalidTag}>
+                  </list>`,
         });
         await gotoChannels(page);
         await page.getByRole('gridcell', { name: '[Demo Group]', exact: true }).click();
@@ -338,6 +333,9 @@ test.describe('Channels React view', () => {
         await assertFullChannelExport('Export Group');
         await assertFullChannelExport('Export All Groups');
 
+        // Stock channel reads use the channel alias. The raw export path also
+        // normalizes older XML carrying the fully qualified InvalidChannel tag.
+        invalidTag = 'com.mirth.connect.model.InvalidChannel';
         const allChannelsDownload = page.waitForEvent('download');
         const wrap = page.locator('.dt-wrap');
         const box = await wrap.boundingBox();
@@ -369,9 +367,12 @@ test.describe('Channels React view', () => {
             'GET /channelgroups': (request: any) => request.headers()['accept']?.includes('application/xml')
                 ? '<list><channelGroup version="4.6.0"><id>g-1</id><name>Demo Group</name><channels><channel><id>c-started</id></channel></channels></channelGroup></list>'
                 : GROUPS_FIXTURE['GET /channelgroups'],
-            'GET /channels': (request: any) => request.headers()['accept']?.includes('application/xml')
-                ? '<list><channel version="4.6.0"><id>c-started</id><name>Demo Started</name><exportData><codeTemplateLibraries/></exportData></channel></list>'
-                : { list: { channel: [{ id: 'c-started', name: 'Demo Started' }, { id: 'c-stopped', name: 'Demo Stopped' }] } }
+            'GET /channels': { list: { channel: [
+                { id: 'c-started', name: 'Demo Started', exportData: { codeTemplateLibraries: '' } },
+                { id: 'c-stopped', name: 'Demo Stopped' }
+            ] } },
+            'GET /channels?channelId=c-started&includeCodeTemplateLibraries=true':
+                '<list><channel version="4.6.0"><id>c-started</id><name>Demo Started</name><exportData><codeTemplateLibraries/></exportData></channel></list>'
         });
         await gotoChannels(page);
         await page.getByRole('gridcell', { name: '[Demo Group]', exact: true }).click();

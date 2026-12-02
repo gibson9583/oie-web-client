@@ -284,7 +284,8 @@ for (const editor of ['edit', 'guided']) {
         const saved = (await write).postDataJSON().channel;
         expect(saved.sourceConnector.properties.connectionProperties.entry[0].string).toEqual(['brokerURL', 'committed']);
         const dest = saved.destinationConnectors.connector;
-        expect((Array.isArray(dest) ? dest[0] : dest).properties.connectionProperties.entry[0].string).toEqual(['brokerURL', 'primary']);
+        const entry = (Array.isArray(dest) ? dest[0] : dest).properties.connectionProperties.entry;
+        expect(Array.isArray(entry) ? entry : [entry]).toEqual([{ string: ['brokerURL', 'primary'] }]);
         if (editor === 'guided') {
             await expect(page).toHaveURL(/\/channels$/);
         } else {

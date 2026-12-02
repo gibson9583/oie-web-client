@@ -4,7 +4,8 @@
  *
  * Requests use the deployment's engine API root: the Node server's /api reverse
  * proxy for standalone/Docker installs, or the co-located engine API for a WAR.
- * We ask the engine for JSON (Accept: application/json); its XStream serializer
+ * Most endpoints use JSON. Channel definitions and message bodies use native XML
+ * to preserve their exact text. The engine's JSON serializer
  * wraps every payload in a single root key (e.g. {"list": ...},
  * {"channel": ...}) which is unwrapped here. Some endpoints still answer in
  * XML or plain text, so parsing falls back gracefully.
@@ -15,10 +16,11 @@
  * attributes and any properties contributed by server-side plugins.
  */
 import * as oie from './oie.js';
-import { hasXStreamOnlyCharacters, requiresXStreamCharacterReferences, toXStreamXml } from './xstream-xml.js';
+import { channelTagElements, parseChannelXml, parseChannelListXml } from './channel-xml.js';
+import { requiresXStreamCharacterReferences, toXStreamXml } from './xstream-xml.js';
 import { API_BASE } from './deployment.js';
 import { engineFetch, assertEngineResponse, captureEngineSession } from './engine-fetch.js';
-import { parseMessageDocument, parseMessageXml, parseMessageListXml, readXStreamElement } from './message-xml.js';
+import { parseMessageDocument, parseMessageXml, parseMessageListXml } from './message-xml.js';
 const BASE = API_BASE;
 const listeners = { sessionExpired: [], engineUnknown: [] };
 let sessionExpiredFired = false;
@@ -340,25 +342,21 @@ export function putXml(path, xml, params) {
 /** Read tag names as exact text from a tag set or channel export. */
 function parseChannelTagsXml(xml, channelId) {
     const invalid = () => new Error('Engine returned invalid channel tag XML');
-    if (!String(xml || '').trim())
-        throw invalid();
-    const doc = new DOMParser().parseFromString(String(xml), 'application/xml');
-    const root = doc.documentElement;
-    if (doc.doctype || !root || root.tagName !== (channelId ? 'channel' : 'set')
-        || doc.getElementsByTagNameNS('http://www.mozilla.org/newlayout/xml/parsererror.xml', 'parsererror').length
-        || doc.getElementsByTagNameNS('http://www.w3.org/1999/xhtml', 'parsererror').length) {
+    let root;
+    try {
+        root = parseMessageDocument(xml).documentElement;
+    }
+    catch {
         throw invalid();
     }
+    if (root.tagName !== (channelId ? 'channel' : 'set'))
+        throw invalid();
     const child = (node, tag) => Array.from(node.children).find(c => c.tagName === tag);
     const text = (node, tag) => child(node, tag)?.textContent ?? '';
     const container = channelId ? root.querySelector(':scope > exportData > channelTags') : root;
     if (!container || (channelId && text(root, 'id') !== channelId))
         throw invalid();
-    const seen = new Set();
-    return Array.from(container.children).map(node => {
-        if (node.tagName !== 'channelTag' || !text(node, 'id') || !text(node, 'name') || seen.has(text(node, 'id')))
-            throw invalid();
-        seen.add(text(node, 'id'));
+    return channelTagElements(container).map(node => {
         const ids = Array.from(child(node, 'channelIds')?.children ?? []).map(id => id.textContent ?? '');
         const tag = { id: text(node, 'id'), name: text(node, 'name'), channelIds: ids.length ? { string: ids } : '' };
         const color = child(node, 'backgroundColor');
@@ -468,179 +466,39 @@ const responseName = (name, parent) => name === 'responseVariable' && parent ===
 const hasResponseName = (value, test, parent = '') => Array.isArray(value)
     ? value.some(item => hasResponseName(item, test, parent))
     : !!value && typeof value === 'object' && Object.entries(value).some(([key, child]) => responseName(key, parent) && test(child) || hasResponseName(child, test, key));
-const JMS_PROPERTIES = new Set([
-    'com.mirth.connect.connectors.jms.JmsReceiverProperties',
-    'com.mirth.connect.connectors.jms.JmsDispatcherProperties'
-]);
-// Java String fields on the stock JMS base, Listener and Sender property models.
-const JMS_TEXT_FIELDS = new Set(['jndiProviderUrl', 'jndiInitialContextFactory', 'jndiConnectionFactoryName',
-    'connectionFactoryClass', 'username', 'password', 'destinationName', 'clientId', 'selector', 'reconnectIntervalMillis', 'template']);
-const nonString = (value) => typeof value !== 'string';
-function hasJmsText(channel, test) {
-    return [channel?.sourceConnector, ...oie.destinationsOf(channel)].some(connector => {
-        const props = connector?.properties;
-        if (!JMS_PROPERTIES.has(props?.['@class']))
-            return false;
-        for (const key of JMS_TEXT_FIELDS) {
-            if (Object.hasOwn(props, key) && test(props[key]))
-                return true;
-        }
-        return asList(props.connectionProperties?.entry).some(entry => entry && Object.hasOwn(entry, 'string')
-            && (Array.isArray(entry.string) ? entry.string : [entry.string]).some(test));
-    });
-}
-const direct = (node, tag) => Array.from(node.children).find(child => child.tagName === tag);
-const needsJmsText = (channel) => hasJmsText(channel, value => typeof value !== 'string' || /[\r\n]/.test(value));
-// Reject a changed snapshot before merging XML String fields into the JSON
-// model used by the rest of the editor.
-function restoreChannelText(channel, root, restoreJms) {
-    const stamp = root?.querySelector(':scope > exportData > metadata > lastModified > time')?.textContent;
-    if (root?.tagName !== 'channel' || direct(root, 'id')?.textContent !== String(channel.id)
-        || direct(root, 'revision')?.textContent !== String(channel.revision)
-        || (stamp ?? '') !== String(channel.exportData?.metadata?.lastModified?.time ?? '')) {
-        throw new Error(`Channel changed while reading ${restoreJms ? 'JMS connection settings' : 'response names'}. Reload the channel and retry.`);
-    }
-    const restored = cloneJson(channel);
-    const patch = (value, node, jmsMap = false) => {
-        if (!value || typeof value !== 'object')
-            return;
-        const jms = restoreJms && JMS_PROPERTIES.has(value['@class']);
-        if (jms && node.getAttribute('class') !== value['@class']) {
-            throw new Error('Engine returned inconsistent JMS connector XML.');
-        }
-        for (const [key, child] of Object.entries(value)) {
-            const nodes = Array.from(node.children).filter(item => item.tagName === key);
-            const jmsMapValue = jmsMap && node.tagName === 'entry' && key === 'string';
-            const name = responseName(key, node.tagName);
-            if (name || (jms && JMS_TEXT_FIELDS.has(key)) || jmsMapValue) {
-                const repeated = jmsMapValue && Array.isArray(child);
-                if (nodes.length !== (repeated ? child.length : 1)
-                    || nodes.some(field => field.children.length || field.hasAttribute('reference'))) {
-                    throw new Error(`Engine returned invalid ${name ? 'response name' : 'JMS setting'} XML.`);
-                }
-                value[key] = repeated ? nodes.map(field => field.textContent ?? '') : nodes[0].textContent ?? '';
-            }
-            else
-                (Array.isArray(child) ? child : [child]).forEach((item, index) => {
-                    if (nodes[index])
-                        patch(item, nodes[index], jmsMap || (jms && key === 'connectionProperties'));
-                });
-        }
-    };
-    patch(restored, root);
-    if (hasResponseName(restored, nonString))
-        throw new Error('Engine returned incomplete response name XML.');
-    if (hasJmsText(restored, nonString))
-        throw new Error('Engine returned incomplete JMS setting XML.');
-    return restored;
-}
-async function restoreSingleChannelText(channel, path) {
-    const jms = needsJmsText(channel);
-    if (!jms && !hasResponseName(channel, nonString))
-        return channel;
-    const root = parseMessageDocument(await getXml(path ?? `/channels/${enc(channel.id)}`)).documentElement;
-    return restoreChannelText(channel, root, jms);
-}
-function channelNodes(root) {
-    const nodes = Array.from(root.children);
-    if (root.tagName !== 'list' || nodes.some(node => node.tagName !== 'channel')) {
-        throw new Error('Engine returned invalid channel list XML.');
-    }
-    return nodes;
-}
-async function restoreListedChannelText(channels, params) {
-    const affected = channels.map((channel, index) => ({ channel, index, jms: needsJmsText(channel) }))
-        .filter(({ channel, jms }) => jms || hasResponseName(channel, nonString));
-    if (!affected.length)
-        return channels;
-    if (affected.length === 1 || !affected.some(({ jms }) => jms)) {
-        return Promise.all(channels.map(channel => restoreSingleChannelText(channel)));
-    }
-    const xml = await getXml('/channels', params);
-    const nodes = channelNodes(parseMessageDocument(xml).documentElement);
-    const byId = new Map(nodes.map(node => [direct(node, 'id')?.textContent, node]));
-    if (nodes.length !== byId.size)
-        throw new Error('Engine returned ambiguous channel IDs in the XML list.');
-    const restored = [...channels];
-    for (const { channel, index, jms } of affected) {
-        restored[index] = restoreChannelText(channel, byId.get(channel.id), jms);
-    }
-    return restored;
-}
-function channelXmlScalar(node, text) {
-    const tag = node.tagName;
-    const parent = node.parentElement;
-    if (tag === 'string' || tag === 'id' || tag === 'channelId' || tag === 'name'
-        || responseName(tag, parent?.tagName ?? '')
-        || (JMS_TEXT_FIELDS.has(tag) && JMS_PROPERTIES.has(parent?.getAttribute('class') ?? '')))
-        return text;
-    if (!text)
-        return null;
-    if (text === 'true' || text === 'false')
-        return text === 'true';
-    if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(text)) {
-        const value = Number(text);
-        if (String(value) === text && (!Number.isInteger(value) || Number.isSafeInteger(value)))
-            return value;
-    }
-    return text;
-}
-// The stock JSON writer rejects native XStream control references. Only take
-// this fallback for a channel response that contains the affected JMS data.
-async function readJmsChannelXml(path, params, list) {
-    const root = parseMessageDocument(await getXml(path, params)).documentElement;
-    if (!list && root.tagName !== 'channel')
-        return undefined;
-    const nodes = list ? channelNodes(root) : [root];
-    const channels = nodes.map(node => readXStreamElement(node, channelXmlScalar));
-    if (channels.some(channel => hasJmsText(channel, value => typeof value === 'string' && hasXStreamOnlyCharacters(value)))) {
-        return list ? channels : channels[0];
-    }
-    return undefined;
-}
-async function readChannels(path, params, list = false) {
-    const assertSession = captureEngineSession();
-    let value;
-    try {
-        value = await get(path, params);
-    }
-    catch (error) {
-        if (!(error instanceof ApiError) || error.status !== 500
-            || (error.body && (error.message !== 'Request failed.' || parseBody(error.body)?.detailedError)))
-            throw error;
-        assertSession();
-        const fallback = await readJmsChannelXml(path, params, list).catch(() => undefined);
-        assertSession();
-        if (fallback === undefined)
-            throw error;
-        return fallback;
-    }
-    assertSession();
-    const result = list ? await restoreListedChannelText(asList(value, 'channel'), params)
-        : await restoreSingleChannelText(value, path);
-    assertSession();
-    return result;
+// Preserve native character references wherever they occur in a channel,
+// including scripts and extension settings carried through an unrelated edit.
+function needsNativeChannelXml(value) {
+    if (typeof value === 'string')
+        return requiresXStreamCharacterReferences(value);
+    return value != null && typeof value === 'object' && Object.values(value).some(needsNativeChannelXml);
 }
 function channelWire(channel) {
     const body = oie.encodeChannelTemplates(cloneJson(channel));
     if (hasResponseName(body, value => typeof value === 'string' && /[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/u.test(value))) {
         throw new Error('This response name contains a character the engine cannot reload. Choose a different response name.');
     }
-    const nativeJms = hasJmsText(body, value => typeof value === 'string' && requiresXStreamCharacterReferences(value));
-    if (!nativeJms && !hasResponseName(body, value => typeof value === 'string' && value.includes('\r'))) {
+    if (!needsNativeChannelXml(body))
         return { body, options: { wrapKey: 'channel' } };
-    }
-    // The JSON-to-XML bridge normalizes raw CR. The engine's XML path also
-    // accepts its own character references for JMS strings.
-    return { body: toXStreamXml('channel', body, 'channel', { allowXStreamCharacterReferences: nativeJms }),
+    return { body: toXStreamXml('channel', body, 'channel', { allowXStreamCharacterReferences: true }),
         options: { contentType: 'application/xml' } };
 }
 export const channels = {
-    list: (channelIds, pollingOnly) => readChannels('/channels', { channelId: channelIds, pollingOnly }, true),
+    async list(channelIds, pollingOnly) {
+        const assertSession = captureEngineSession();
+        const xml = await getXml('/channels', { channelId: channelIds, pollingOnly });
+        assertSession();
+        return xml ? parseChannelListXml(xml) : [];
+    },
     // Transformer templates are base64-wrapped on the wire (engine
     // Base64StringConverter); decode on read and re-encode a clone on write so
     // the in-memory channel keeps plain-text templates. See oie.ts.
-    get: (channelId) => readChannels(`/channels/${enc(channelId)}`).then(c => oie.decodeChannelTemplates(c)),
+    async get(channelId) {
+        const assertSession = captureEngineSession();
+        const xml = await getXml(`/channels/${enc(channelId)}`);
+        assertSession();
+        return xml ? oie.decodeChannelTemplates(parseChannelXml(xml)) : null;
+    },
     tags: (channelId) => getXml(`/channels/${enc(channelId)}`).then(xml => parseChannelTagsXml(xml, channelId)),
     create: (channel) => {
         const { body, options } = channelWire(channel);

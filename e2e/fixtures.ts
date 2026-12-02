@@ -3,9 +3,9 @@
  * (api.js unwraps a single root key and `asList(v, key)` normalizes one-element
  * collections). Keys are "METHOD /path" (no /api prefix, optional exact query string);
  * `*` matches a single path segment. Values:
- *   - string            → text/plain body (e.g. /server/version)
+ *   - string            → raw body (plain text or requested XML)
  *   - { __status, body }→ a specific HTTP status (e.g. 401)
- *   - object/array      → application/json body
+ *   - object/array      → JSON or an engine XML envelope for supported reads
  */
 
 export const SAMPLE_USER = { id: 1, username: 'admin', firstName: 'Admin', lastName: 'User' };

@@ -1,16 +1,16 @@
 import type { Page, Request } from '@playwright/test';
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
-import { CASES, makeChannel } from './connector-fixtures.js';
+import { CASES, fixtureDestinations, makeChannel } from './connector-fixtures.js';
 
 // These string properties are resolved by the engine's ValueReplacer. Numeric
 // inputs hide stored expressions; custom DOM fields must also preserve typing.
 type VelocityCase = { name: string; key: string; extras: Record<string, unknown>; numeric: string; required?: boolean };
 const fields: VelocityCase[] = [
-    { name: 'TCP Sender', key: 'remotePort', extras: { serverMode: 'false' }, numeric: '06660' },
-    { name: 'TCP Sender', key: 'localPort', extras: { overrideLocalBinding: 'true' }, numeric: '0' },
+    { name: 'TCP Sender', key: 'remotePort', extras: { serverMode: false }, numeric: '06660' },
+    { name: 'TCP Sender', key: 'localPort', extras: { overrideLocalBinding: true }, numeric: '0' },
     { name: 'TCP Listener', key: 'listenerConnectorProperties.port', extras: {}, numeric: '6661' },
-    { name: 'TCP Listener', key: 'remotePort', extras: { serverMode: 'false', remoteAddress: 'localhost' }, numeric: '6660' },
+    { name: 'TCP Listener', key: 'remotePort', extras: { serverMode: false, remoteAddress: 'localhost' }, numeric: '6660' },
     { name: 'TCP Listener', key: 'responsePort', extras: { respondOnNewConnection: 1, responseAddress: 'localhost' }, numeric: '6662' },
     { name: 'SMTP Sender', key: 'smtpPort', extras: {}, numeric: '25' },
     { name: 'SMTP Sender', key: 'localPort', extras: { overrideLocalBinding: true }, numeric: '0' },
@@ -62,7 +62,7 @@ async function openField(page: Page, spec: VelocityCase) {
     await page.goto(`/channels/${id}/edit`);
     await showPanel(page, spec.name);
     const savedProperties = () => connector.mode === 'SOURCE'
-        ? stored.sourceConnector.properties : stored.destinationConnectors.connector[0].properties;
+        ? stored.sourceConnector.properties : fixtureDestinations(stored)[0].properties;
     return { state, properties, savedProperties, input: page.locator(`[data-fkey="${spec.key}"]`) };
 }
 

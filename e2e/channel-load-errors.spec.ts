@@ -34,9 +34,7 @@ test('initial channel-list failure names its HTTP status and log guidance, then 
     await page.getByRole('button', { name: 'Refresh', exact: true }).click();
     await expect(row(page)).toBeVisible();
     await expect(alert(page)).toHaveCount(0);
-    expect(accepts[0]).toMatch(/^application\/json/);
-    expect(accepts).toContain('application/xml');
-    expect(accepts.at(-1)).toMatch(/^application\/json/);
+    expect(accepts).toEqual(['application/xml', 'application/xml']);
 });
 
 for (const [endpoint, resource] of [['/channelgroups', 'groups'], ['/server/channelTags', 'tags'], ['/channels/statuses', 'statuses']]) {

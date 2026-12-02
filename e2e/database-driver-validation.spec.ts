@@ -1,6 +1,6 @@
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
-import { CASES, makeChannel } from './connector-fixtures.js';
+import { CASES, fixtureDestinations, makeChannel } from './connector-fixtures.js';
 
 const databases = [
     { name: 'Database Reader', mode: 'SOURCE', sql: 'select' },
@@ -63,16 +63,15 @@ for (const database of databases) {
         await expect(page.locator('select').filter({ has: page.locator(`option[value="${driver}"]`) })).toHaveValue(driver);
         await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
         await expect.poll(() => writes.length).toBe(1);
-        const saved = database.mode === 'SOURCE' ? writes[0].sourceConnector : writes[0].destinationConnectors.connector[0];
+        const saved = database.mode === 'SOURCE' ? writes[0].sourceConnector : fixtureDestinations(writes[0])[0];
         expect(saved.properties.driver).toBe(driver);
     });
 
-    for (const useScript of [true, 'true']) {
-        test(`${database.name}: JavaScript ${typeof useScript} mode requires Driver, permits blank URL, and clears the corrected marker`, async ({ page }) => {
-            const missingDriver = typeof useScript === 'boolean' ? 'Please Select One' : '';
+    for (const missingDriver of ['Please Select One', '']) {
+        test(`${database.name}: JavaScript mode with ${missingDriver || 'empty'} Driver requires a selection, permits blank URL, and clears the corrected marker`, async ({ page }) => {
             const script = database.mode === 'SOURCE' ? 'return [];' : 'return true;';
             const { writes } = await openDatabase(page, database, missingDriver, {
-                useScript, url: '', [database.sql]: script,
+                useScript: true, url: '', [database.sql]: script,
             });
             await expect(page.locator('[data-fkey="useScript"]').getByRole('radio', { name: 'Yes', exact: true })).toBeChecked();
             await expect(page.locator('[data-fkey="url"]')).toHaveValue('');
@@ -95,10 +94,10 @@ for (const database of databases) {
 
             await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
             await expect.poll(() => writes.length).toBe(1);
-            const saved = database.mode === 'SOURCE' ? writes[0].sourceConnector : writes[0].destinationConnectors.connector[0];
+            const saved = database.mode === 'SOURCE' ? writes[0].sourceConnector : fixtureDestinations(writes[0])[0];
             expect(saved.properties.driver).toBe('org.postgresql.Driver');
             expect(saved.properties.url).toBe('');
-            expect(saved.properties.useScript).toBe(useScript);
+            expect(saved.properties.useScript).toBe(true);
             expect(saved.properties[database.sql]).toBe(script);
         });
     }

@@ -29,7 +29,7 @@ import { h, icon, toast, confirmDialog, promptDialog, contextMenu, modal, errorM
 import api, { newChannel, uuid } from '@oie/web-api';
 import * as store from '../../core/store.js';
 import { captureEngineSession } from '../../core/engine-fetch.js';
-import { channelEditState, restoreChannelTagNames, updateChannelWithConflict } from '../../core/channel-save.js';
+import { channelEditState, updateChannelWithConflict } from '../../core/channel-save.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
 import { confirmChannelOverwrite } from '../channel-persistence.js';
 import * as router from '../../core/router.js';
@@ -1230,8 +1230,6 @@ export function ChannelsView() {
             if (!current || current.id !== channel.id) throw new Error('Channel is no longer available. Refresh and try again.');
             const copy = structuredClone(current);
             normalizeChannelDataTypeArrays(copy);
-            await restoreChannelTagNames(copy);
-            assertSession();
             copy.id = uuid();
             copy.name = `${current.name} copy`;
             copy.revision = 0;

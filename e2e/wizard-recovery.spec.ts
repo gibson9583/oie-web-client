@@ -176,7 +176,7 @@ for (const fresh of [true, false]) {
 for (const { columns, description } of [
     { columns: 'default', description: 'Recovery description' },
     { columns: 'cleared', description: 'Recovery description' },
-    ...['123', 'false', 'null'].map(description => ({ columns: 'default', description })),
+    ...['123', 'false', 'null', '1.0'].map(description => ({ columns: 'default', description })),
 ]) {
     test(`F08: a lost creation response with ${columns} metadata columns and description ${JSON.stringify(description)} resumes pending libraries without another create`, async ({ page }) => {
         let channel: any = null, creates = 0, updates = 0, libraryWrites = 0;
@@ -212,7 +212,6 @@ for (const { columns, description } of [
                     ? Object.fromEntries(Object.entries(value).map(([key, node]) => [key, singleton(node)])) : value;
             channel = singleton(route.request().postDataJSON().channel);
             expect(channel.description).toBe(description);
-            if (['123', 'false', 'null'].includes(description)) channel.description = JSON.parse(description);
             if (columns === 'cleared') {
                 expect(channel.properties.metaDataColumns).toEqual({ metaDataColumn: [] });
                 channel.properties.metaDataColumns = null;
@@ -245,6 +244,16 @@ for (const { columns, description } of [
         expect(libraryWrites).toBe(0);
         expect(await page.evaluate(() => (window as any).submittedLibraries)).toHaveLength(0);
         await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+        if (description === '1.0') {
+            // Same ID and receipt stamp, but a different Java String. Another
+            // writer's content must not acknowledge our interrupted creation.
+            channel.description = '1';
+            await page.getByRole('main').getByRole('button', { name: 'Create Channel', exact: true }).click();
+            await expect(error).toContainText('interrupted creation could not be verified');
+            expect([creates, updates, libraryWrites]).toEqual([1, 0, 0]);
+            await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+            channel.description = description;
+        }
         await page.getByRole('main').getByRole('button', { name: 'Create Channel', exact: true }).click();
         await expect(page).toHaveURL(/\/channels$/);
         expect(creates).toBe(1);

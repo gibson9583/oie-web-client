@@ -1,6 +1,6 @@
 import type { Page, Request } from '@playwright/test';
 import { test, expect } from './base.js';
-import { CASES, makeChannel } from './connector-fixtures.js';
+import { CASES, fixtureDestinations, makeChannel } from './connector-fixtures.js';
 import { mockEngine } from './mock.js';
 
 const frameClass = 'com.mirth.connect.model.transmission.framemode.FrameModeProperties';
@@ -39,7 +39,7 @@ async function openPanel(page: Page, name: string, initialMode: Record<string, u
         [`GET /channels/${id}`]: () => ({ channel: stored }),
         [`PUT /channels/${id}`]: (request: Request) => {
             const channel = request.postDataJSON().channel;
-            const saved = source ? channel.sourceConnector : channel.destinationConnectors.connector[0];
+            const saved = source ? channel.sourceConnector : fixtureDestinations(channel)[0];
             writes.push(saved.properties.transmissionModeProperties);
             if (saveError === 'http') return { __status: 503, body: { error: 'Unavailable' } };
             if (saveError === 'conflict') return false;
