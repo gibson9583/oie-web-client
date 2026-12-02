@@ -126,6 +126,19 @@ test('shared JMS destination settings stay read-only and retain their reference 
     await expect(page.getByText('This connector shares another connector’s settings.', { exact: false })).toBeVisible();
     await expect(factory).toHaveCount(0);
     await expect(template).toHaveCount(0);
+    const errorDialog = page.getByRole('dialog', { name: 'Error', exact: true });
+    await page.getByRole('button', { name: 'Export Connector', exact: true }).click();
+    await expect(errorDialog).toContainText('Transfer the whole channel');
+    await errorDialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+    // A connector-only JSON file made by an older client has no settings
+    // owner. Loading it must never bind to the same position in a new channel.
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Import Connector', exact: true }).click();
+    await (await chooser).setFiles({ name: 'Second.json', mimeType: 'application/json',
+        buffer: Buffer.from(JSON.stringify({ connector: channel.destinationConnectors.connector[1] })) });
+    await expect(errorDialog).toContainText('Transfer the whole channel');
+    await errorDialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(page.locator('.dest-grid').getByRole('cell', { name: 'JMS Sender', exact: true })).toHaveCount(2);
     await page.getByRole('tab', { name: 'Summary', exact: true }).click();
     await page.getByPlaceholder('Describe what this channel does…').fill('Unrelated description change');
     await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
@@ -136,6 +149,60 @@ test('shared JMS destination settings stay read-only and retain their reference 
     expect(shared.properties).toEqual(alias);
     expect(templateWrites).toEqual([]);
 });
+
+// A restored channel can have two independent senders and a third that
+// shares the second sender's settings. Stock XStream binds by XML position.
+for (const change of ['move owner up', 'move owner after alias', 'delete owner'] as const) {
+    test(`shared JMS settings keep their owner when destinations change: ${change}`, async ({ page }) => {
+        const sender = CASES.find(connector => connector.name === 'JMS Sender')!;
+        const channel = makeChannel(id, { destination: { transportName: sender.name, properties: sender.properties() } });
+        const [first] = fixtureDestinations(channel);
+        first.name = 'A';
+        first.properties.connectionFactoryClass = 'factory.A';
+        const second = structuredClone(first);
+        second.metaDataId = 2;
+        second.name = 'B';
+        second.properties.connectionFactoryClass = 'factory.B';
+        const sync = 'java.util.Collections$SynchronizedMap';
+        second.properties.connectionProperties = {
+            '@class': sync, '@serialization': 'custom', 'java.util.Collections_-SynchronizedMap': { default: {
+                m: { '@class': 'linked-hash-map', entry: { string: ['brokerURL', 'tcp://B.example:61616'] } },
+                mutex: { '@class': sync, '@reference': '../../..' }
+            } }
+        };
+        const third = { ...structuredClone(second), metaDataId: 3, name: 'C',
+            properties: { '@class': senderClass, '@reference': '../../connector[2]/properties' } };
+        channel.destinationConnectors.connector = [first, second, third];
+        channel.nextMetaDataId = 4;
+        const writes: any[] = [];
+        await mockEngine(page, {
+            [`GET ${route}`]: () => ({ channel }),
+            [`PUT ${route}`]: (req: Request) => { writes.push(req.postDataJSON().channel); return true; }
+        });
+        await page.goto(`${route}/edit`);
+        await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
+        await page.locator('.dest-grid').getByRole('cell', { name: 'JMS Sender', exact: true }).nth(1).click();
+        if (change === 'delete owner') {
+            await page.getByRole('button', { name: 'Delete Destination', exact: true }).click();
+            await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
+        } else {
+            const button = change === 'move owner up' ? 'Move Dest. Up' : 'Move Dest. Down';
+            await page.getByRole('button', { name: button, exact: true }).click();
+        }
+        await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+        if (change === 'move owner up') {
+            await expect.poll(() => writes.length).toBe(1);
+            const [owner, other, alias] = fixtureDestinations(writes[0]);
+            expect([owner.name, other.name, alias.name]).toEqual(['B', 'A', 'C']);
+            expect(owner.properties.connectionFactoryClass).toBe('factory.B');
+            expect(other.properties.connectionFactoryClass).toBe('factory.A');
+            expect(alias.properties['@reference']).toMatch(/^(?:\.\.\/\.\.\/|\/channel\/destinationConnectors\/)connector(?:\[1\])?\/properties$/);
+        } else {
+            await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText(/referenc|shared/i);
+            expect(writes).toHaveLength(0);
+        }
+    });
+}
 
 for (const change of ['edit', 'load']) {
     test(`a source property ${change} preserves the destination's shared broker settings`, async ({ page }) => {

@@ -1,6 +1,6 @@
 import { describeTargets } from '../action-targets.js';
 import { loadErrorMessage } from '../load-error.js';
-import { channelEditState, loadChannelForEdit } from '../../core/channel-save.js';
+import { retainImportedReferences, rebaseChannelReferences, channelEditState, loadChannelForEdit } from '../../core/channel-save.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
 import { channelEditorOrigin, retainsChannelDraft } from '../channel-editor-return.js';
 import { persistChannelEdits, confirmLibraryOverwrite, channelSessionActive, confirmLeaveChannel, useChannelEditorOperation } from '../channel-persistence.js';
@@ -37,7 +37,7 @@ import { channelDependencyState, copyLibrarySelection, copyDependencySelection, 
  */
 
 import { withEditorSave } from '../save-lock.js';
-import { parseConnectorImport, normalizeImportTypes, appendImportedDestination, alignDestinationTypes, updateImportedAttachmentHandler, remapImportedResources, hasImportedResources, normalizeImportedElementTypes } from './editor-import.js';
+import { parseConnectorImport, checkStandaloneConnector, normalizeImportTypes, appendImportedDestination, alignDestinationTypes, updateImportedAttachmentHandler, remapImportedResources, hasImportedResources, normalizeImportedElementTypes } from './editor-import.js';
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { h, clear, field, textInput, numberInput, select, checkbox, taskButton, toast, confirmDialog, promptDialog, modal, errorModal, DataTable, saveFile, pickFile, fmtDate, contextMenu } from '@oie/web-ui';
 import api from '@oie/web-api';
@@ -1777,7 +1777,7 @@ function ConnectorPanelHost({ connector, mode, channel, markDirty, panelRev }: a
                 <div className="panel">
                     <div className="panel-header">{`${connector.transportName} Settings`}</div>
                     <div className="panel-body">
-                        <RawConnectorProps connector={connector} markDirty={markDirty} />
+                        <RawConnectorProps channel={channel} connector={connector} markDirty={markDirty} />
                     </div>
                 </div>
             )}
@@ -1787,7 +1787,7 @@ function ConnectorPanelHost({ connector, mode, channel, markDirty, panelRev }: a
 
 /* Unregistered type: raw JSON editor preserving '@class' (never let the
    connector be saved without it). */
-function RawConnectorProps({ connector, markDirty }: any) {
+function RawConnectorProps({ channel, connector, markDirty }: any) {
     const [text, setText] = useState(() => JSON.stringify(connector.properties, null, 2));
     // Resync when the properties OBJECT is replaced too (Import Connector) —
     // stale text would write the pre-import values back on blur.
@@ -1811,6 +1811,7 @@ function RawConnectorProps({ connector, markDirty }: any) {
                         return;
                     }
                     connector.properties = parsed;
+                    retainImportedReferences(channel);
                     markDirty();
                 }} />
             <div className="hint">{`No settings panel registered for "${connector.transportName}" — edit the raw properties`}</div>
@@ -2222,6 +2223,7 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
             const imported = await prepareConnectorImport(file.content, 'DESTINATION', version);
             if (!active()) return;
             const metaDataId = appendImportedDestination(channel, imported, type => importDataTypeDefaults(type, version));
+            retainImportedReferences(channel);
             setSelectedId(metaDataId);
             markDirty();
             refresh();
@@ -2238,7 +2240,9 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
         const dest = needSelection();
         if (!dest) return;
         try {
-            await saveFile(`${dest.name || 'destination'}.json`, 'application/json', () => JSON.stringify({ connector: dest }, null, 2), assertSession);
+            checkStandaloneConnector(dest);
+            rebaseChannelReferences(channel, dest);
+            await saveFile(`${dest.name || 'destination'}.json`, 'application/json', JSON.stringify({ connector: dest }, null, 2), assertSession);
         } catch (e: any) {
             try { assertSession(); } catch { return; }
             toast(`Export failed: ${e.message}`, 'error');
@@ -2248,6 +2252,8 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
     function cloneDestination() {
         const dest = needSelection();
         if (!dest) return;
+        try { rebaseChannelReferences(channel); }
+        catch (error: any) { toast(error.message, 'error'); return; }
         const copy = JSON.parse(JSON.stringify(dest));
         const metaDataId = Number(channel.nextMetaDataId) || (dests().length + 1);
         copy.metaDataId = metaDataId;
@@ -2256,6 +2262,7 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
         const list = dests().slice();
         list.push(copy);
         oie.setDestinations(channel, list);
+        retainImportedReferences(channel);
         setSelectedId(metaDataId);
         markDirty();
         refresh();
@@ -2660,6 +2667,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
             imported.metaDataId = 0;
             alignDestinationTypes(channel, imported.transformer.outboundDataType, type => importDataTypeDefaults(type, version));
             channel.sourceConnector = imported;
+            retainImportedReferences(channel);
             updateImportedAttachmentHandler(channel, imported.transformer.inboundDataType);
             bumpSourceImportRevision();
             markDirty();

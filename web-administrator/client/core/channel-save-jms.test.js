@@ -59,3 +59,27 @@ channelEditState(copied, true);
 assert.deepEqual(copied.destinationConnectors.connector[0].properties.connectionProperties, independent);
 assert.deepEqual(copied.destinationConnectors.connector[1].properties, fullBean);
 console.log('channel-save JMS: editable snapshot, opaque full bean, new draft, retry and idempotence passed');
+
+const targetA = { transportName: 'JMS Sender', properties: { name: 'A' } };
+const targetB = { transportName: 'JMS Sender', properties: { name: 'B' } };
+const carried = { transportName: 'JMS Sender', properties: { '@reference': '../../connector[2]/properties' } };
+server = { ...structuredClone(raw), destinationConnectors: { connector: [targetA, targetB, carried] } };
+const moving = await loadChannelForEdit(raw.id);
+moving.description = 'Submitted before reorder';
+const puts = [];
+globalThis.fetch = async (_url, init) => {
+    server = JSON.parse(init.body).channel;
+    puts.push(server);
+    if (puts.length === 1) {
+        const [a, b, c] = moving.destinationConnectors.connector;
+        moving.destinationConnectors = { connector: [b, a, c] };
+    }
+    return Response.json(true);
+};
+await saveChannelModel(moving, options);
+await saveChannelModel(moving, options);
+assert.equal(puts.length, 2, 'the reorder during the first write still needs its own save');
+assert.equal(puts[0].destinationConnectors.connector[2].properties['@reference'], '../../connector[2]/properties');
+assert.equal(puts[1].destinationConnectors.connector[2].properties['@reference'], '../../connector/properties');
+await saveChannelModel(moving, options);
+assert.equal(puts.length, 2);
