@@ -15,9 +15,9 @@ import { describeTargets } from '../action-targets.js';
  * change (polls prune a dead selection silently, matching the classic board).
  */
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { h, toast, confirmDialog, modal, checkbox, contextMenu, fmtNumber, fmtDate } from '@oie/web-ui';
+import { h, toast, confirmDialog, modal, checkbox, contextMenu, createColumnManager, fmtNumber, fmtDate } from '@oie/web-ui';
 import api, { statePip, stateLabel } from '@oie/web-api';
 import { platform } from '@oie/web-shell';
 import * as store from '../../core/store.js';
@@ -144,8 +144,7 @@ function isJustDeployed(st: any) {
 
 // Type + Port are web-only columns Swing's dashboard doesn't have, so they
 // start hidden (reachable via the <TreeTable> column menu) — matching Swing's
-// default set. <TreeTable> owns the column manager (widths/order/hidden via
-// the 'dashboard' storageKey) so the show/hide menu + persistence are reused.
+// default set.
 const DASH_DEFAULT_HIDDEN = ['type', 'port'];
 
 /* The dashboard filter bar: chips + typeahead filter input + counts label, the
@@ -382,12 +381,19 @@ function DashFilterBar({
 
 
 function DashboardView({ onToggleView }: any) {
+    const [columns] = useState(() => createColumnManager('dashboard', DASH_COL_WIDTHS, DASH_DEFAULT_HIDDEN));
+    const [, refreshColumnVisibility] = useReducer((revision: number) => revision + 1, 0);
+    const [sort, setSort] = useState({ key: 'name', dir: 1 });
+    // Hiding the active sort column keeps the rows ordered by its values.
+    const needsTypes = !columns.isHidden('type') || sort.key === 'type';
+    const needsPorts = !columns.isHidden('port') || sort.key === 'port';
+
     /* ---- server state (TanStack Query; polls on dashboardRefreshSeconds) ---- */
     const statusesQ = useDashboardStatuses();
     const groupsQ = useChannelGroups({ poll: true });
     const tagsQ = useChannelTags({ poll: true });
-    const typesQ = useConnectorTypes();               // Type column, ~60s cadence
-    const portsQ = useSourcePorts();                  // Port column, ~60s cadence
+    const typesQ = useConnectorTypes(needsTypes);
+    const portsQ = useSourcePorts(needsPorts);
 
     const statuses = statusesQ.data ?? EMPTY_LIST;
     const groups = groupsQ.data ?? EMPTY_LIST;
@@ -413,7 +419,6 @@ function DashboardView({ onToggleView }: any) {
     const [filterText, setFilterText] = useListState('dashboard:filter', () => '');
     const [chips, setChips] = useListState<any[]>('dashboard:chips', () => []);           // explicit picks: [{ value, kind: 'tag' | 'channel' }]
     const [lifetime, setLifetime] = useState(false);
-    const [sort, setSort] = useState<any>({ key: 'name', dir: 1 });          // dir: 1 = asc, -1 = desc
     // View + Tags are shared with the Channels board (one preference, as in Swing).
     const [viewMode, setViewModeState] = useState(loadViewMode);
     const [tagMode, setTagModeState] = useState(loadTagMode);
@@ -569,9 +574,6 @@ function DashboardView({ onToggleView }: any) {
     }
 
     /* ---- grouping ---- */
-    /* (Connector Type/Port metadata now comes from useConnectorTypes /
-       useSourcePorts — ~60s cadence, keep-last on failure, forced on manual
-       Refresh — so the throttled imperative fetch is gone.) */
 
     function groupedStatuses() {
         const byId = new Map(statuses.map(s => [s.channelId, s]));
@@ -1075,11 +1077,11 @@ function DashboardView({ onToggleView }: any) {
        cache. The auto-poll itself is Query's refetchInterval (the
        dashboardRefreshSeconds preference), so there is no timer chain here.
        A background/post-action refetch failure keeps the last data silently
-       (self-heals next tick); only a MANUAL Refresh toasts. Manual also forces
-       the ~60s connector-metadata queries, like the classic bar. */
+       (self-heals next tick); only a MANUAL Refresh toasts. */
     async function refresh(manual = false) {
         const jobs: any[] = [statusesQ.refetch(), groupsQ.refetch(), tagsQ.refetch()];
-        if (manual) jobs.push(typesQ.refetch(), portsQ.refetch());
+        if (manual && needsTypes) jobs.push(typesQ.refetch());
+        if (manual && needsPorts) jobs.push(portsQ.refetch());
         const [st] = await Promise.all(jobs);
         if (manual && st.error) toast(`Refresh failed: ${st.error.message}`, 'error');
     }
@@ -1234,12 +1236,11 @@ function DashboardView({ onToggleView }: any) {
                         onEmptyContextMenu={onEmptyContextMenu}
                         collapsedKeys={collapsedKeys}
                         onToggleCollapse={onToggleCollapse}
-                        columnsKey="dashboard"
+                        columnManager={columns}
+                        onColumnVisibilityChange={refreshColumnVisibility}
                         scrollKey="dashboard"
                         scrollReady={loaded && (viewMode === 'channel' || !groupsQ.isPending)
                             && (!(filterText.trim() || chips.length) || !tagsQ.isPending)}
-                        columnWidths={DASH_COL_WIDTHS}
-                        defaultHidden={DASH_DEFAULT_HIDDEN}
                         pinnedKeys={['state', 'name']}
                         emptyText={emptyText} />
                 </div>

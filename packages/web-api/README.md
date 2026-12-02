@@ -23,6 +23,14 @@ const ids      = asList(someXStreamMap, 'string');
   XStream-encoded value the way the Swing client shows it (`{k=v, …}` for a
   map, `[a, b]` for a list, the payload for a scalar).
 
+## Channel settings
+
+`api.channels.list()` and `api.channels.get()` decode native XStream XML.
+The decoder returns JavaScript booleans and numbers for recognized fields.
+Other scalar settings retain their XML text, so a custom field can contain
+`"false"`, `"42"` or an empty string. Interpret each value using the engine
+field's declared type. For a boolean setting, use `value === true || value === 'true'`.
+
 ## Channel tags (API 4.8)
 
 The API provides `api.channels.tags(channelId: string): Promise<ChannelTag[]>`

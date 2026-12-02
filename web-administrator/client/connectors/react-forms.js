@@ -352,6 +352,9 @@ function KeyValueEditor({ properties, field, onChange, disabled }) {
         };
         return React.createElement("input", { type: "text", value: draft && matches(draft) ? draft.text : row[column], placeholder: label, className: column === 0 ? 'flex-1' : 'flex-[2]', disabled: disabled, onChange: e => {
                 if (field.uniquePropertyNames) {
+                    // A mapping drop can send input to the next cell before it receives focus.
+                    if (!matches(currentDraft()))
+                        finishDraft(true);
                     propertyDrafts.set(owner, { name: row[0], column, text: e.target.value });
                 }
                 else {

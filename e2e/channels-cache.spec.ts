@@ -2,7 +2,7 @@ import type { Page, Request } from '@playwright/test';
 import { test, expect } from './base.js';
 import { login, mockEngine } from './mock.js';
 import { SAMPLE_CHANNELS, SAMPLE_STATUSES } from './fixtures.js';
-import { makeChannel } from './connector-fixtures.js';
+import { CASES, makeChannel } from './connector-fixtures.js';
 
 // These exercise a client lifecycle bug: an engine request can take arbitrarily
 // long, while route changes destroy and recreate the Channels component. Gates
@@ -800,6 +800,172 @@ test('a full page reload does not restore the in-memory channel snapshot', async
         await finishChannels(page, held);
         await loaded(page);
     } finally { held.release(); }
+});
+
+test('filtered channel lists and current definitions use one XML read each and preserve exact text through save', async ({ page }) => {
+    const ids = ['c024448d-2534-4d50-90c4-9b58ed9a815b', '8ba5cd50-2812-4337-a82e-2e7ad8c4a30e'];
+    const reader = CASES.find(connector => connector.name === 'File Reader')!;
+    const channels = ids.map((id, index) => {
+        const source = { transportName: reader.name, properties: { ...reader.properties(), fileFilter: index ? '1.0' : '1.00' } };
+        const channel = makeChannel(id, { source });
+        channel.description = 'first\r\nsecond\x1fthird';
+        return channel;
+    });
+    const requests: Array<[string, string]> = [];
+    let savedXml: string | null = null;
+    await mockEngine(page, {
+        'GET /channels': () => ({ list: { channel: [channels[1], channels[0]] } }),
+        [`GET /channels/${ids[0]}`]: () => ({ channel: { ...channels[0], name: 'null', revision: 4 } }),
+        [`PUT /channels/${ids[0]}`]: (request: Request) => {
+            expect(request.headers()['content-type']).toBe('application/xml');
+            savedXml = request.postData();
+            return true;
+        }
+    });
+    await page.goto('/events');
+    page.on('request', request => {
+        const { pathname, search } = new URL(request.url());
+        if (request.method() === 'GET' && (pathname === '/api/channels' || ids.some(id => pathname === `/api/channels/${id}`))) {
+            requests.push([pathname + search, request.headers().accept]);
+        }
+    });
+    const { list, current } = await page.evaluate(async ids => {
+        const { channels } = await import(String('/core/api.js'));
+        const list = await channels.list(ids, true);
+        const current = await channels.get(ids[0]);
+        await channels.update(ids[0], { ...current, name: 'Edited file reader' });
+        return { list, current };
+    }, ids);
+    expect(requests).toEqual([
+        [`/api/channels?channelId=${ids[0]}&channelId=${ids[1]}&pollingOnly=true`, 'application/xml'],
+        [`/api/channels/${ids[0]}`, 'application/xml']
+    ]);
+    expect(list.map((channel: any) => [channel.id, channel.revision, channel.sourceConnector.properties.fileFilter]))
+        .toEqual([[ids[1], 3, '1.0'], [ids[0], 3, '1.00']]);
+    expect(current).toMatchObject({
+        id: ids[0], name: 'null', revision: 4, description: channels[0].description,
+        sourceConnector: { enabled: true, properties: { fileFilter: '1.00', anonymous: true } }
+    });
+    expect(list[1].description).toBe(channels[0].description);
+    expect(savedXml).toContain('<name>Edited file reader</name>');
+    expect(savedXml).toContain('<description>first&#13;&#10;second&#31;third</description>');
+});
+
+test('large channel lists decode off the UI thread and match the native XML reader', async ({ page }) => {
+    const fixture = Array.from({ length: 80 }, (_, i) => `<channel version="4.6.0">
+        <name>Channel ${i}</name><revision>${i}</revision>
+        <description>first&#13;&#10;second&#31;third<![CDATA[&#31;]]>\uE0000;</description>
+        <sourceConnector><enabled>false</enabled><properties class="com.mirth.connect.connectors.file.FileReceiverProperties">
+            <anonymous>true</anonymous><fileFilter>1.00</fileFilter><sourceConnectorProperties>
+                <responseVariable>false</responseVariable></sourceConnectorProperties>
+        </properties></sourceConnector><destinationConnectors/>
+        <properties><resourceIds><entry><string>001</string><string></string></entry></resourceIds></properties>
+        <preprocessingScript>${'// example\n'.repeat(40)}</preprocessingScript>
+    </channel>`).join('');
+    const xml = '<list>' + fixture + '</list>';
+    await mockEngine(page);
+    await page.goto('/events');
+    let requests = 0;
+    await page.route('**/api/channels?*', route => {
+        expect(route.request().headers().accept).toBe('application/xml');
+        requests++;
+        return route.fulfill({ contentType: 'application/xml', body: xml });
+    });
+    const worker = page.waitForEvent('worker', worker => worker.url().includes('channel-list.worker.js'));
+    const result = await page.evaluate(async xml => {
+        const { channels } = await import(String('/core/api.js'));
+        const { parseChannelListXml } = await import(String('/core/channel-xml.js'));
+        const expected = parseChannelListXml(xml);
+        const actual = await channels.list(undefined, true);
+        return {
+            sameValuesAndOrder: JSON.stringify(actual) === JSON.stringify(expected),
+            nullPrototype: Object.getPrototypeOf(actual[0].sourceConnector.properties) === null,
+            count: actual.length
+        };
+    }, xml);
+    await worker;
+    expect(result).toEqual({ sameValuesAndOrder: true, nullPrototype: true, count: 80 });
+    expect(requests).toBe(1);
+});
+
+for (const failure of ['constructor', 'script', 'stall']) {
+    test(`large channel lists fall back after a worker ${failure} failure`, async ({ page }) => {
+        const names = Array.from({ length: 40 }, (_, i) => `Channel ${i}`);
+        const xml = `<list>${names.map(name =>
+            `<channel><name>${name}</name><description>${'x'.repeat(1024)}</description></channel>`).join('')}</list>`;
+        await mockEngine(page);
+        await page.goto('/events');
+        let requests = 0;
+        await page.route('**/api/channels?*', route => {
+            expect(route.request().headers().accept).toBe('application/xml');
+            requests++;
+            return route.fulfill({ contentType: 'application/xml', body: xml });
+        });
+        const stalledScript = failure === 'stall' ? gate() : null;
+        const scriptRequested = gate();
+        if (stalledScript) {
+            await page.clock.install();
+            await page.route('**/vendor/channel-list.worker.js', async route => {
+                scriptRequested.release();
+                await stalledScript.promise;
+                await route.abort().catch(() => {});
+            }, { times: 1 });
+        } else if (failure === 'script') {
+            await page.route('**/vendor/channel-list.worker.js', route => route.abort(), { times: 1 });
+        }
+        const read = (blockConstructor = false) => page.evaluate(async block => {
+            const { channels } = await import(String('/core/api.js'));
+            const NativeWorker = window.Worker;
+            if (block) window.Worker = new Proxy(NativeWorker, {
+                construct() { throw new DOMException('Worker blocked', 'SecurityError'); }
+            });
+            try { return (await channels.list(undefined, true)).map((channel: { name: string }) => channel.name); }
+            finally { window.Worker = NativeWorker; }
+        }, blockConstructor);
+
+        const firstRead = read(failure === 'constructor');
+        try {
+            if (stalledScript) {
+                await scriptRequested.promise;
+                await page.clock.fastForward(10_100);
+            }
+            await expect(firstRead).resolves.toEqual(names);
+        } finally {
+            stalledScript?.release();
+        }
+        expect(requests).toBe(1);
+
+        const worker = page.waitForEvent('worker', worker => worker.url().includes('channel-list.worker.js'));
+        await expect(read()).resolves.toEqual(names);
+        await worker;
+        expect(requests).toBe(2);
+    });
+}
+
+test('a failed or signed-out channel list worker never publishes a partial inventory', async ({ page }) => {
+    const channels = '<channel><name>Example</name><description>' + 'a'.repeat(1024) + '</description></channel>';
+    const prefix = '<list>' + channels.repeat(64);
+    let xml = prefix + '<channel></list>';
+    await mockEngine(page);
+    await page.goto('/events');
+    await page.route('**/api/channels?*', route => route.fulfill({ contentType: 'application/xml', body: xml }));
+    const read = () => page.evaluate(async () => (await import(String('/core/api.js'))).channels.list(undefined, true));
+    await expect(read()).rejects.toThrow('invalid channel XML');
+
+    xml = prefix + '</list>';
+    const staleRead = page.evaluate(async () => {
+        const { channels } = await import(String('/core/api.js'));
+        const { discardEngineResponses } = await import(String('/core/engine-fetch.js'));
+        const post = Worker.prototype.postMessage;
+        Worker.prototype.postMessage = function (payload) {
+            post.call(this, payload);
+            discardEngineResponses();
+        };
+        try { return await channels.list(undefined, true); }
+        finally { Worker.prototype.postMessage = post; }
+    });
+    await expect(staleRead).rejects.toThrow('previous session');
+    await expect(read()).resolves.toHaveLength(64);
 });
 
 test('Clone reads the current source model before writing its independent copy', async ({ page }) => {

@@ -763,12 +763,72 @@ function channelWire(channel: Json): { body: Json; options: WriteOptions } {
         options: { contentType: 'application/xml' } };
 }
 
+// Structured cloning preserves own keys but gives dictionaries Object.prototype.
+// Restore the same XStream maps returned by the native reader, one batch at a time.
+function restoreChannelMaps(channels: WireChannel[]): void {
+    const pending: object[] = [...channels];
+    while (pending.length) {
+        const value = pending.pop()!;
+        if (!Array.isArray(value)) Object.setPrototypeOf(value, null);
+        for (const child of Object.values(value)) {
+            if (child !== null && typeof child === 'object') pending.push(child);
+        }
+    }
+}
+
+const CHANNEL_LIST_WORKER_IDLE_TIMEOUT_MS = 10_000;
+
+async function readChannelListInWorker(xml: string): Promise<WireChannel[] | null> {
+    let worker: Worker;
+    try {
+        worker = new Worker(new URL('../vendor/channel-list.worker.js', import.meta.url));
+    } catch {
+        return null;
+    }
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await new Promise<WireChannel[] | null>((resolve, reject) => {
+            const channels: WireChannel[] = [];
+            // A stalled script request may never report an error. Each batch
+            // extends the deadline so large inventories can keep decoding.
+            const restartIdleTimer = () => {
+                clearTimeout(idleTimer);
+                idleTimer = setTimeout(() => resolve(null), CHANNEL_LIST_WORKER_IDLE_TIMEOUT_MS);
+            };
+            worker.onmessage = ({ data }: MessageEvent<WireChannel[] | string | null>) => {
+                if (data === null) resolve(channels);
+                else if (typeof data === 'string') reject(new Error(data));
+                else {
+                    restoreChannelMaps(data);
+                    channels.push(...data);
+                    restartIdleTimer();
+                }
+            };
+            worker.onerror = event => {
+                event.preventDefault();
+                resolve(null);
+            };
+            worker.onmessageerror = () => reject(new Error('Could not read the channel list.'));
+            restartIdleTimer();
+            worker.postMessage(xml);
+        });
+    } finally {
+        clearTimeout(idleTimer);
+        worker.terminate();
+    }
+}
+
 export const channels: ChannelsApi = {
     async list(channelIds, pollingOnly) {
         const assertSession = captureEngineSession();
         const xml = await getXml('/channels', { channelId: channelIds, pollingOnly });
         assertSession();
-        return xml ? parseChannelListXml(xml) : [];
+        if (!xml) return [];
+        // Small reads and unavailable workers use the same native parser.
+        if (xml.length <= 32 * 1024 || typeof Worker === 'undefined') return parseChannelListXml(xml);
+        const channels = await readChannelListInWorker(xml);
+        assertSession();
+        return channels ?? parseChannelListXml(xml);
     },
     // Transformer templates are base64-wrapped on the wire (engine
     // Base64StringConverter); decode on read and re-encode a clone on write so

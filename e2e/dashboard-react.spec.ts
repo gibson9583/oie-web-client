@@ -1,5 +1,7 @@
 import { test, expect } from './base.js';
+import type { Page } from '@playwright/test';
 import { mockEngine } from './mock.js';
+import { SAMPLE_CHANNELS } from './fixtures.js';
 
 /*
  * Focused coverage for the React dashboard port (react/views/dashboard.jsx):
@@ -48,6 +50,101 @@ test('renders the status board with the Dashboard Tasks pane', async ({ page }) 
     // No selection yet → the contextual channel-control tasks stay hidden.
     await expect(page.getByRole('button', { name: 'Start', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
+});
+
+async function toggleColumn(page: Page, name: string) {
+    await page.locator('[role="treegrid"] th').first().click({ button: 'right' });
+    await page.getByRole('menuitem', { name }).click();
+}
+
+for (const column of ['Type', 'Port'] as const) {
+    test(`loads the Dashboard ${column} data only while the column is visible or sorts the rows`, async ({ page }) => {
+        await page.clock.install();
+        const reads = { Type: 0, Port: 0 };
+        await mockEngine(page, {
+            'GET /channels': () => {
+                reads.Type++;
+                return { list: { channel: SAMPLE_CHANNELS.map((channel, i) => ({
+                    ...channel, sourceConnector: { transportName: i ? 'File Reader' : 'TCP Listener' }
+                })) } };
+            },
+            'GET /channels/portsInUse': () => {
+                reads.Port++;
+                return { list: { ports: [
+                    { id: 'c-started', name: 'Demo Started', port: '8200' },
+                    { id: 'c-stopped', name: 'Demo Stopped', port: '8100' }
+                ] } };
+            }
+        });
+        const other = column === 'Type' ? 'Port' : 'Type';
+        const header = (name: string) => page.getByRole('columnheader', { name: new RegExp('^' + name + '\\b') });
+        const waitForStatuses = () => page.waitForResponse(response =>
+            new URL(response.url()).pathname === '/api/channels/statuses' && response.ok());
+        const refresh = () => Promise.all([waitForStatuses(), page.getByRole('button', { name: 'Refresh', exact: true }).click()]);
+        const nextPoll = () => Promise.all([waitForStatuses(), page.clock.fastForward(61_000)]);
+        const value = page.getByRole('gridcell', { name: column === 'Type' ? 'TCP Listener' : '8200', exact: true });
+
+        await page.goto('/dashboard');
+        await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
+        await expect(header(column)).toHaveCount(0);
+        await refresh();
+        expect(reads).toEqual({ Type: 0, Port: 0 });
+
+        await toggleColumn(page, column);
+        await expect(value).toBeVisible();
+        expect(reads[column]).toBe(1);
+        await page.reload();
+        await expect(value).toBeVisible(); // The saved layout also enables its query on mount.
+        expect(reads[column]).toBe(2);
+        await refresh();
+        await expect.poll(() => reads[column]).toBe(3);
+
+        await header(column).click();
+        await expect(header(column)).toHaveAttribute('aria-sort', 'ascending');
+        await toggleColumn(page, column);
+        await expect(header(column)).toHaveCount(0);
+        await nextPoll();
+        await expect.poll(() => reads[column]).toBe(4);
+        const channelRows = page.getByRole('row').filter({ hasText: /Demo (?:Started|Stopped)/ });
+        await expect(channelRows.first()).toContainText('Demo Stopped');
+        await refresh();
+        await expect.poll(() => reads[column]).toBe(5);
+
+        await header('Name').click();
+        await expect(header('Name')).toHaveAttribute('aria-sort', 'ascending');
+        await nextPoll();
+        await refresh();
+        expect(reads[column]).toBe(5);
+        expect(reads[other]).toBe(0);
+    });
+}
+
+test('hiding Dashboard Type stops a failed lookup from retrying until the column is shown again', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-01-01T12:00:00Z') });
+    let reads = 0;
+    await mockEngine(page, {
+        'GET /channels': () => ++reads === 1 ? { __status: 503, body: 'Temporarily unavailable' }
+            : { list: { channel: { ...SAMPLE_CHANNELS[0], sourceConnector: { transportName: 'TCP Listener' } } } }
+    });
+    await page.goto('/dashboard');
+    await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
+    await page.clock.pauseAt(new Date('2026-01-01T12:01:00Z'));
+
+    const failed = page.waitForResponse(r => new URL(r.url()).pathname === '/api/channels' && r.status() === 503);
+    await toggleColumn(page, 'Type');
+    await (await failed).finished();
+    await toggleColumn(page, 'Type');
+    await expect(page.getByRole('columnheader', { name: 'Type' })).toHaveCount(0);
+    await Promise.all([
+        page.waitForResponse(r => new URL(r.url()).pathname === '/api/channels/statuses'),
+        page.clock.fastForward(61_000)
+    ]);
+    expect(reads).toBe(1);
+
+    await page.clock.resume();
+    await toggleColumn(page, 'Type');
+    await expect(page.getByRole('gridcell', { name: 'TCP Listener', exact: true })).toBeVisible();
+    expect(reads).toBe(2);
 });
 
 test('shows a persistent pip marker on each dashboard column resize handle', async ({ page }) => {

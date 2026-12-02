@@ -91,9 +91,10 @@ export function useChannelTags({ poll = false }: any = {}) {
 }
 
 /** channelId → Map(metaDataId → transportName), for the dashboard's Type column.
- *  Channel definitions change rarely: ~60s cadence, keep-last on failure. */
-export function useConnectorTypes() {
+ *  Subscribing only while needed also stops retries when the column is hidden. */
+export function useConnectorTypes(subscribed: boolean) {
     return useQuery({
+        subscribed,
         queryKey: ['connectorTypes'],
         queryFn: async () => {
             const channels = await api.channels.list();
@@ -115,8 +116,9 @@ export function useConnectorTypes() {
 }
 
 /** channelId → source listener port string, for the dashboard's Port column. */
-export function useSourcePorts() {
+export function useSourcePorts(subscribed: boolean) {
     return useQuery({
+        subscribed,
         queryKey: ['sourcePorts'],
         queryFn: async () => {
             const ports = await api.channels.portsInUse();

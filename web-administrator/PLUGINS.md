@@ -1114,6 +1114,13 @@ already use such a type still render through the generic JSON fallback panel.
 To make a custom connector fully editable, ship a companion web admin plugin
 that registers a connector panel.
 
+Custom connector settings can arrive as strings when a channel is loaded and as
+booleans or numbers from defaults and form edits. `ConnectorForm` checkboxes
+accept both boolean representations. In custom controls or conditions, use
+`asBool(value)` from `@oie/web-ui` to treat both `true` and `"true"` as enabled.
+Parse numeric text only for fields the engine extension defines as numbers.
+Preserve the original values of fields you pass through without editing.
+
 > **A connector's web half is only a property panel.** The connector itself
 > (e.g. the AWS SQS transport) is an *engine* extension — Java that runs in the
 > engine regardless of which administrator you use. The web plugin just renders
