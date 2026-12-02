@@ -389,6 +389,7 @@ function changedDraftRow(rows: PropertyRow[], draft: PropertyDraft | undefined) 
 
 function KeyValueEditor({ properties, field, onChange, disabled }: { properties: any; field: FormField; onChange: () => void; disabled?: boolean }) {
     const [, tick] = useReducer((n) => n + 1, 0);
+    const tabNavigation = useRef<KeyboardEvent | null>(null);
     // rows live in a ref so edits mutate the same array across renders, exactly
     // like the imperative keyValueEditor's closure-captured `rows`.
     const rowsRef = useRef<PropertyRow[] | null>(null);
@@ -428,8 +429,8 @@ function KeyValueEditor({ properties, field, onChange, disabled }: { properties:
     useLayoutEffect(() => {
         if (draft && !disabled && hasDraftChanges()) return registerUnsavedCheck(hasDraftChanges);
     });
-    // Swing accepts a cell on Enter or when editing another cell. Controls
-    // outside the table use committed rows and leave the cell edit pending.
+    // Swing accepts a cell on Enter, Tab, or when editing another cell.
+    // Clicking a control outside the table leaves the edit pending.
     const renderCell = (row: PropertyRow, column: PropertyColumn) => {
         const label = column === 0 ? 'Name' : 'Value';
         const matches = (pending: PropertyDraft | undefined) => pending?.name === row[0] && pending.column === column;
@@ -452,11 +453,22 @@ function KeyValueEditor({ properties, field, onChange, disabled }: { properties:
             }}
             onFocus={field.uniquePropertyNames ? beginDraft : undefined}
             onClick={field.uniquePropertyNames ? beginDraft : undefined}
+            onBlur={field.uniquePropertyNames ? e => {
+                const tab = tabNavigation.current;
+                tabNavigation.current = null;
+                // Wait for the browser to choose its focus target before commit re-enables Remove.
+                if (tab?.target === e.currentTarget && !tab.defaultPrevented && matches(currentDraft())) {
+                    finishDraft(true);
+                }
+            } : undefined}
             onKeyDown={field.uniquePropertyNames ? e => {
-                if ((e.key !== 'Enter' && e.key !== 'Escape') || !matches(currentDraft())
-                    || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-                e.preventDefault();
-                finishDraft(e.key === 'Enter');
+                if (!matches(currentDraft()) || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                if (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+                    tabNavigation.current = e.nativeEvent;
+                } else if (e.key === 'Enter' || e.key === 'Escape') {
+                    e.preventDefault();
+                    finishDraft(e.key === 'Enter');
+                }
             } : undefined} />;
     };
     return (
