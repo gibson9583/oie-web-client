@@ -888,6 +888,42 @@ test('large channel lists decode off the UI thread and match the native XML read
     expect(requests).toBe(1);
 });
 
+for (const failure of ['constructor', 'script']) {
+    test(`large channel lists fall back after a worker ${failure} failure`, async ({ page }) => {
+        const names = Array.from({ length: 40 }, (_, i) => `Channel ${i}`);
+        const xml = `<list>${names.map(name =>
+            `<channel><name>${name}</name><description>${'x'.repeat(1024)}</description></channel>`).join('')}</list>`;
+        await mockEngine(page);
+        await page.goto('/events');
+        let requests = 0;
+        await page.route('**/api/channels?*', route => {
+            expect(route.request().headers().accept).toBe('application/xml');
+            requests++;
+            return route.fulfill({ contentType: 'application/xml', body: xml });
+        });
+        if (failure === 'script') {
+            await page.route('**/vendor/channel-list.worker.js', route => route.abort(), { times: 1 });
+        }
+        const read = (blockConstructor = false) => page.evaluate(async block => {
+            const { channels } = await import(String('/core/api.js'));
+            const NativeWorker = window.Worker;
+            if (block) window.Worker = new Proxy(NativeWorker, {
+                construct() { throw new DOMException('Worker blocked', 'SecurityError'); }
+            });
+            try { return (await channels.list(undefined, true)).map((channel: { name: string }) => channel.name); }
+            finally { window.Worker = NativeWorker; }
+        }, blockConstructor);
+
+        await expect(read(failure === 'constructor')).resolves.toEqual(names);
+        expect(requests).toBe(1);
+
+        const worker = page.waitForEvent('worker', worker => worker.url().includes('channel-list.worker.js'));
+        await expect(read()).resolves.toEqual(names);
+        await worker;
+        expect(requests).toBe(2);
+    });
+}
+
 test('a failed or signed-out channel list worker never publishes a partial inventory', async ({ page }) => {
     const channels = '<channel><name>Example</name><description>' + 'a'.repeat(1024) + '</description></channel>';
     const prefix = '<list>' + channels.repeat(64);

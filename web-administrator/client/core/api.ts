@@ -781,12 +781,15 @@ function restoreChannelMaps(channels: WireChannel[]): void {
     }
 }
 
-async function readChannelList(xml: string): Promise<WireChannel[]> {
-    // Small filtered reads take only a few milliseconds in the native parser.
-    if (xml.length <= 32 * 1024 || typeof Worker === 'undefined') return parseChannelListXml(xml);
-    const worker = new Worker(new URL('../vendor/channel-list.worker.js', import.meta.url));
+async function readChannelListInWorker(xml: string): Promise<WireChannel[] | null> {
+    let worker: Worker;
     try {
-        return await new Promise<WireChannel[]>((resolve, reject) => {
+        worker = new Worker(new URL('../vendor/channel-list.worker.js', import.meta.url));
+    } catch {
+        return null;
+    }
+    try {
+        return await new Promise<WireChannel[] | null>((resolve, reject) => {
             const channels: WireChannel[] = [];
             worker.onmessage = ({ data }: MessageEvent<WireChannel[] | string | null>) => {
                 if (data === null) resolve(channels);
@@ -796,7 +799,10 @@ async function readChannelList(xml: string): Promise<WireChannel[]> {
                     channels.push(...data);
                 }
             };
-            worker.onerror = event => reject(new Error(event.message || 'Could not load the channel list reader.'));
+            worker.onerror = event => {
+                event.preventDefault();
+                resolve(null);
+            };
             worker.onmessageerror = () => reject(new Error('Could not read the channel list.'));
             worker.postMessage(xml);
         });
@@ -810,9 +816,12 @@ export const channels: ChannelsApi = {
         const assertSession = captureEngineSession();
         const xml = await getXml('/channels', { channelId: channelIds, pollingOnly });
         assertSession();
-        const channels = xml ? await readChannelList(xml) : [];
+        if (!xml) return [];
+        // Small reads and unavailable workers use the same native parser.
+        if (xml.length <= 32 * 1024 || typeof Worker === 'undefined') return parseChannelListXml(xml);
+        const channels = await readChannelListInWorker(xml);
         assertSession();
-        return channels;
+        return channels ?? parseChannelListXml(xml);
     },
     // Transformer templates are base64-wrapped on the wire (engine
     // Base64StringConverter); decode on read and re-encode a clone on write so
