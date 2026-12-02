@@ -507,16 +507,13 @@ for (const editor of ['edit', 'guided']) {
         await destination(other, 2).click();
         await expect(value).toHaveValue('secondary');
 
-        if (editor === 'guided') {
-            // Browser Back also hands the classic working copy to the guided editor.
-            await value.fill('unfinished before Back');
-            await page.goBack();
-            await destinations(editor).click();
-            await expect(value).toHaveValue('unfinished before Back');
-            await destination(editor, 1).click();
-            await destination(editor, 2).click();
-            await expect(value).toHaveValue('secondary');
-        }
+        await value.fill('unfinished before Back');
+        await page.goBack();
+        await destinations(editor).click();
+        await expect(value).toHaveValue('unfinished before Back');
+        await destination(editor, 1).click();
+        await destination(editor, 2).click();
+        await expect(value).toHaveValue('secondary');
 
         const write = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === `/api/channels/${id}`);
         await page.getByRole('button', { name: 'Save Changes', exact: true }).click();

@@ -27,7 +27,7 @@ import { destinationMappingsFor } from '../core/mappings.js';
 import { createCodeEditor } from '../core/codeeditor.js';
 import * as api from '../core/api.js';
 import { getPath, setPath, mapEntries, writeMapEntries, asBool, postConnectorProperties, successToast, apiErrorMessage } from './forms.js';
-import { propertyDrafts, propertyNameKey, changedDraftRow } from './property-drafts.js';
+import { propertyDrafts, propertyNameKey, changedDraftRow, jmsPropertyRows, writeJmsPropertyRows, unsupportedJmsPropertyMap } from './property-drafts.js';
 let mappingContext;
 const getMappingContext = () => mappingContext ??= React.createContext(null);
 export function ConnectorMappingProvider({ channel, connector, children }) {
@@ -274,14 +274,18 @@ function KeyValueEditor({ properties, field, onChange, disabled }) {
     const lastMapRef = useRef(undefined);
     const currentMap = getPath(properties, field.key);
     if (rowsRef.current === null || currentMap !== lastMapRef.current) {
-        const entries = mapEntries(currentMap);
-        rowsRef.current = field.uniquePropertyNames ? Array.from(new Map(entries)) : entries;
+        rowsRef.current = field.uniquePropertyNames ? jmsPropertyRows(currentMap) : mapEntries(currentMap);
         lastMapRef.current = currentMap;
     }
     const rows = rowsRef.current;
+    if (!rows)
+        return React.createElement("p", null, unsupportedJmsPropertyMap);
     const owner = currentMap && typeof currentMap === 'object' ? currentMap : rows;
     const commit = () => {
-        const written = writeMapEntries(getPath(properties, field.key), rows, field.mapShape || 'string', field.uniquePropertyNames);
+        const value = getPath(properties, field.key);
+        if (value !== currentMap)
+            return;
+        const written = field.uniquePropertyNames ? writeJmsPropertyRows(value, rows) : writeMapEntries(value, rows, field.mapShape || 'string');
         setPath(properties, field.key, written);
         lastMapRef.current = written;
         onChange();

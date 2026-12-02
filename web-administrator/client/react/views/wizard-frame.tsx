@@ -78,12 +78,13 @@ export function useWizardSteps(isNew: any, count: any) {
     return { step, setStep, maxStep, setMaxStep, goStep };
 }
 
-function confirmLeave(entityLabel: any, isNew: any, canSave: any) {
+function confirmLeave(entityLabel: any, isNew: any, canSave: any, signal?: AbortSignal) {
     return new Promise((resolve: any) => {
         // Users whose role can't save must not be offered a Save the server
         // would reject — OK-only notice instead (channel editor parity).
         if (canSave === false) {
             modal({
+                signal,
                 title: `Unsaved ${entityLabel}`,
                 body: h('div', `You don't have permission to save this ${entityLabel}. Your changes will be discarded.`),
                 buttons: [{ label: 'OK', primary: true, onClick: () => resolve('discard') }],
@@ -92,6 +93,7 @@ function confirmLeave(entityLabel: any, isNew: any, canSave: any) {
             return;
         }
         modal({
+            signal,
             title: `Unsaved ${entityLabel}`,
             body: h('div', isNew
                 ? `This ${entityLabel} hasn’t been created yet. Save it before leaving?`
@@ -116,9 +118,9 @@ function confirmLeave(entityLabel: any, isNew: any, canSave: any) {
  *   canSave - optional () => bool (RBAC check); false swaps the Save prompt for
  *             an OK-only "no permission" notice.
  */
-export function useLeaveGuard({ model, isNew, storeKey, storeNewKey, dirtyKey, entityLabel, dirtyRef, savedRef, switchingRef, save, canSave }: any) {
-    const live = useRef({ isNew, save, canSave });
-    live.current = { isNew, save, canSave };
+export function useLeaveGuard({ model, isNew, storeKey, storeNewKey, dirtyKey, entityLabel, dirtyRef, savedRef, switchingRef, save, canSave, onHandoff }: any) {
+    const live = useRef({ isNew, save, canSave, onHandoff });
+    live.current = { isNew, save, canSave, onHandoff };
     const isNewNow = () => typeof live.current.isNew === 'function' ? live.current.isNew() : live.current.isNew;
     const cleanupStore = () => {
         if (store.getState(storeKey) === model) {
@@ -132,9 +134,8 @@ export function useLeaveGuard({ model, isNew, storeKey, storeNewKey, dirtyKey, e
         store.setState(storeKey, model);
         store.setState(storeNewKey, isNewNow());
         return () => {
-            // switchingRef is read at unmount on purpose — it's set just before a
-            // classic-editor switch so we leave the model in the store then.
-            // eslint-disable-next-line react-hooks/exhaustive-deps
+            // Read the accepted handoff at unmount so history and view-switch
+            // actions can both pass the working copy to the destination.
             if (!switchingRef.current && store.getState(storeKey) === model) {
                 cleanupStore();
                 store.setState('navGuard', null);
@@ -144,20 +145,25 @@ export function useLeaveGuard({ model, isNew, storeKey, storeNewKey, dirtyKey, e
     }, []);
     // Prompt on leaving with unsaved work.
     useEffect(() => {
-        const guard = async () => {
+        const guard = async (ctx: router.RouteContext) => {
             let assertSession: () => void;
             try { assertSession = captureEngineSession(); } catch { return false; }
             try {
                 assertSession();
+                if (live.current.onHandoff) {
+                    switchingRef.current = live.current.onHandoff(ctx);
+                    if (switchingRef.current) return;
+                }
                 if (savedRef.current) return;               // already created/updated → allow
                 if (!(isNewNow() || dirtyRef.current)) return;   // nothing unsaved → allow
-                const choice = await confirmLeave(entityLabel, isNewNow(), live.current.canSave ? live.current.canSave() : true);
+                const choice = await confirmLeave(entityLabel, isNewNow(), live.current.canSave ? live.current.canSave() : true, ctx.signal);
+                if (ctx.signal?.aborted || store.getState(storeKey) !== model) return false;
                 assertSession();
                 if (choice === 'cancel') return false;      // stay
                 if (choice === 'save') {
                     const ok = await live.current.save();
                     assertSession();
-                    if (!ok) return false;
+                    if (!ok || ctx.signal?.aborted || store.getState(storeKey) !== model) return false;
                 }
                 store.setState('navGuard', null);
                 cleanupStore();
@@ -167,7 +173,9 @@ export function useLeaveGuard({ model, isNew, storeKey, storeNewKey, dirtyKey, e
             }
         };
         store.setState('navGuard', guard);
-        return () => { if (store.getState('navGuard') === guard) store.setState('navGuard', null); };
+        return () => {
+            if (store.getState('navGuard') === guard) store.setState('navGuard', null);
+        };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 }

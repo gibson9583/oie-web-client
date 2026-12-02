@@ -14,8 +14,9 @@ const routes = [];
 let outlet = null;
 let notFound = null;
 let beforeEach = null;
+let pendingGuard = null;
 let currentTeardown = null;
-let acceptedPath = null; // last path the guard allowed (target for rollback)
+let acceptedEntry = null; // rollback after a canceled leave
 let started = false; // popstate listener attached once, across re-mounts
 // Bumped once per navigation. handleChange awaits (the guard, and the handler
 // itself once view modules are imported on demand), so two navigations can be in
@@ -43,7 +44,9 @@ export function setOutlet(el) {
         // Ending the shell also ends pending guards/lazy routes. Their later
         // completions must not restore the departed user's URL or view.
         generation++;
-        acceptedPath = null;
+        pendingGuard?.abort();
+        pendingGuard = null;
+        acceptedEntry = null;
         const teardown = currentTeardown;
         currentTeardown = null;
         if (teardown) {
@@ -65,6 +68,14 @@ export function navigate(path) {
     history.pushState(null, '', routeUrl(target));
     handleChange().catch(() => { });
 }
+// A view may annotate its history entry after the route has been accepted.
+// Keep that entry's state and URL together when another navigation is canceled.
+export function replaceCurrentEntry(state, url) {
+    const previousPath = currentPath();
+    history.replaceState(state, '', url);
+    if (acceptedEntry?.path === previousPath)
+        acceptedEntry = { path: currentPath(), state: history.state };
+}
 export function currentPath() {
     return currentRoutePath();
 }
@@ -78,6 +89,7 @@ async function handleChange() {
     if (!outlet)
         return;
     const gen = ++generation;
+    pendingGuard?.abort();
     let path = currentPath();
     let query = {};
     const qIndex = path.indexOf('?');
@@ -94,7 +106,16 @@ async function handleChange() {
             params[name] = match[i + 1] !== undefined ? decodeURIComponent(match[i + 1]) : undefined;
         });
         if (beforeEach) {
-            const verdict = await beforeEach({ path, params, query, meta: route.meta });
+            const controller = new AbortController();
+            pendingGuard = controller;
+            let verdict;
+            try {
+                verdict = await beforeEach({ path, params, query, meta: route.meta, signal: controller.signal });
+            }
+            finally {
+                if (pendingGuard === controller)
+                    pendingGuard = null;
+            }
             if (gen !== generation)
                 return; // superseded while the guard was deciding
             if (verdict === false) {
@@ -102,8 +123,8 @@ async function handleChange() {
                 // the user pressed Back/Forward) — restore it to the view that
                 // stayed on screen. pushState does not re-fire popstate, so this
                 // does not re-enter handleChange.
-                if (acceptedPath !== null && currentPath() !== acceptedPath) {
-                    history.pushState(null, '', routeUrl(acceptedPath));
+                if (acceptedEntry && (currentPath() !== acceptedEntry.path || history.state !== acceptedEntry.state)) {
+                    history.pushState(acceptedEntry.state, '', routeUrl(acceptedEntry.path));
                 }
                 return;
             }
@@ -112,7 +133,7 @@ async function handleChange() {
                 return;
             }
         }
-        acceptedPath = currentPath();
+        acceptedEntry = { path: currentPath(), state: history.state };
         // Tear the old view down BEFORE building the new one. Tempting to defer this
         // until the handler resolves (it would avoid a blank outlet while a view
         // module loads), but several views null the navGuard slot in their unmount

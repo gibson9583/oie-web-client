@@ -17,7 +17,7 @@
 
 import * as oie from './oie.js';
 import { channelTagElements, parseChannelXml, parseChannelListXml } from './channel-xml.js';
-import { requiresXStreamCharacterReferences, toXStreamXml } from './xstream-xml.js';
+import { needsNativeXStreamXml, toXStreamXml } from './xstream-xml.js';
 import { API_BASE } from './deployment.js';
 import { engineFetch, assertEngineResponse, captureEngineSession } from './engine-fetch.js';
 import { parseMessageDocument, parseMessageXml, parseMessageListXml } from './message-xml.js';
@@ -371,8 +371,18 @@ export function put(path: string, body?: any, { params, contentType = 'applicati
    consume raw application/xml bodies. These helpers skip all client-side
    (de)serialization so import/export round-trips are byte-faithful. */
 
-export function getXml(path: string, params?: QueryParams, opts?: RequestOptions): Promise<string> {
-    return get(path, params, { ...opts, accept: 'application/xml', raw: true });
+export async function getXml(path: string, params?: QueryParams, opts?: RequestOptions): Promise<string> {
+    const xml: string = await get(path, params, { ...opts, accept: 'application/xml', raw: true });
+    // ObjectXMLSerializer can restart a partial document in reference mode.
+    // Keep literal copies of its delimiter in CDATA, comments and PIs intact.
+    const restart = '|__>==INVALID==<__|';
+    if (xml.includes(restart)) {
+        for (const token of xml.matchAll(/<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE\b|\|__>==INVALID==<__\|/g)) {
+            if (token[0] === '<!DOCTYPE') break;
+            if (token[0] === restart) return xml.slice(token.index + restart.length);
+        }
+    }
+    return xml;
 }
 
 export function postXml(path: string, xml: string, params?: QueryParams): Promise<Json> {
@@ -746,19 +756,12 @@ const hasResponseName = (value: Json, test: (key: Json) => boolean, parent = '')
     : !!value && typeof value === 'object' && Object.entries(value).some(([key, child]) =>
         responseName(key, parent) && test(child) || hasResponseName(child, test, key));
 
-// Preserve native character references wherever they occur in a channel,
-// including scripts and extension settings carried through an unrelated edit.
-function needsNativeChannelXml(value: Json): boolean {
-    if (typeof value === 'string') return requiresXStreamCharacterReferences(value);
-    return value != null && typeof value === 'object' && Object.values(value).some(needsNativeChannelXml);
-}
-
 function channelWire(channel: Json): { body: Json; options: WriteOptions } {
     const body = oie.encodeChannelTemplates(cloneJson(channel));
     if (hasResponseName(body, value => typeof value === 'string' && /[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/u.test(value))) {
         throw new Error('This response name contains a character the engine cannot reload. Choose a different response name.');
     }
-    if (!needsNativeChannelXml(body)) return { body, options: { wrapKey: 'channel' } };
+    if (!needsNativeXStreamXml(body)) return { body, options: { wrapKey: 'channel' } };
     return { body: toXStreamXml('channel', body, 'channel', { allowXStreamCharacterReferences: true }),
         options: { contentType: 'application/xml' } };
 }

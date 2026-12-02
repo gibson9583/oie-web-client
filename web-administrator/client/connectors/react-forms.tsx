@@ -31,7 +31,7 @@ import {
     postConnectorProperties, successToast, apiErrorMessage
 } from './forms.js';
 import type { FormField } from './forms.js';
-import { propertyDrafts, propertyNameKey, changedDraftRow } from './property-drafts.js';
+import { propertyDrafts, propertyNameKey, changedDraftRow, jmsPropertyRows, writeJmsPropertyRows, unsupportedJmsPropertyMap } from './property-drafts.js';
 import type { PropertyRow, PropertyColumn, PropertyDraft } from './property-drafts.js';
 import type { CodeEditor } from '../core/codeeditor.js';
 import type { OieObject } from '../core/wire-types.js';
@@ -365,14 +365,16 @@ function KeyValueEditor({ properties, field, onChange, disabled }: { properties:
     const lastMapRef = useRef<any>(undefined);
     const currentMap = getPath(properties, field.key!);
     if (rowsRef.current === null || currentMap !== lastMapRef.current) {
-        const entries = mapEntries(currentMap);
-        rowsRef.current = field.uniquePropertyNames ? Array.from(new Map(entries)) : entries;
+        rowsRef.current = field.uniquePropertyNames ? jmsPropertyRows(currentMap) : mapEntries(currentMap);
         lastMapRef.current = currentMap;
     }
-    const rows = rowsRef.current!;
+    const rows = rowsRef.current;
+    if (!rows) return <p>{unsupportedJmsPropertyMap}</p>;
     const owner = currentMap && typeof currentMap === 'object' ? currentMap : rows;
     const commit = () => {
-        const written = writeMapEntries(getPath(properties, field.key!), rows, field.mapShape || 'string', field.uniquePropertyNames);
+        const value = getPath(properties, field.key!);
+        if (value !== currentMap) return;
+        const written = field.uniquePropertyNames ? writeJmsPropertyRows(value, rows) : writeMapEntries(value, rows, field.mapShape || 'string');
         setPath(properties, field.key!, written);
         lastMapRef.current = written;
         onChange();

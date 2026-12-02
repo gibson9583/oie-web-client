@@ -1,5 +1,5 @@
 import { channelEditState, isNewChannelDraft, loadChannelForEdit } from '../../core/channel-save.js';
-import { channelEditorOrigin } from '../channel-editor-return.js';
+import { channelEditorOrigin, freshChannelWizard, rememberNewChannelWizard, retainsChannelDraft } from '../channel-editor-return.js';
 import { persistChannelModel, confirmLibraryOverwrite, channelSessionActive, useChannelEditorOperation } from '../channel-persistence.js';
 import { withEditorSave } from '../save-lock.js';
 import { loadErrorMessage } from '../load-error.js';
@@ -19,7 +19,7 @@ import { channelDependencyState, persistLibraryAssociations, persistChannelDepen
  * the completion screen offers Open in Editor / Deploy / Done.
  */
 
-import { useEffect, useReducer, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import api from '@oie/web-api';
 import * as oie from '@oie/web-api';
 import { toast, confirmDialog, errorModal } from '@oie/web-ui';
@@ -632,7 +632,7 @@ function ChannelWizardView({ params, query = {} }: any) {
     const version = store.getState('serverVersion') || '4.5.2';
     const { model, isNew, ready } = useWizardModel({
         routeId: params && params.channelId,
-        fresh: query.fresh === '1',
+        fresh: freshChannelWizard(query, store.getState('editingChannel')),
         storeKey: 'editingChannel',
         isValid: (c: any) => !!c.id && !!c.sourceConnector,
         isNewModel: isNewChannelDraft,
@@ -649,13 +649,16 @@ function ChannelWizardView({ params, query = {} }: any) {
         backPath: '/channels'
     });
     if (!ready || !model) return <div className="view"><div className="view-body"><div className="dt-empty">Loading channel…</div></div></div>;
-    return <ChannelWizardInner key={model.id} channel={model} isNew={isNew} version={version} />;
+    return <ChannelWizardInner key={model.id} channel={model} isNew={isNew} version={version} newWizardRoute={!params?.channelId || params.channelId === 'new'} />;
 }
 
-function ChannelWizardInner({ channel, isNew, version }: any) {
+function ChannelWizardInner({ channel, isNew, version, newWizardRoute }: any) {
     const editState = channelEditState(channel);
     isNew = editState.isNew;
     const [, forceRender] = useReducer((x: any) => x + 1, 0);
+    useLayoutEffect(() => {
+        if (newWizardRoute) rememberNewChannelWizard(channel);
+    }, [newWizardRoute, channel]);
     const switchingRef = useRef(false);   // true when switching to the classic editor (keep editingChannel)
     const typesRef = useRef<any>(null);
     if (!typesRef.current) typesRef.current = dataTypeList();
@@ -699,6 +702,16 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
         model: channel, isNew: () => editState.isNew, storeKey: 'editingChannel', storeNewKey: 'editingChannelNew',
         dirtyKey: 'editingChannelDirty', entityLabel: 'channel',
         dirtyRef, savedRef, switchingRef, save: () => saveChannel(false),
+        onHandoff: (ctx: router.RouteContext) => {
+            if (!retainsChannelDraft(ctx, channel)) return false;
+            if (ctx.params.metaDataId == null) {
+                channelEditorOrigin.set(channel, { destinationId: oie.destinationsOf(channel)[selectedDest]?.metaDataId });
+            } else {
+                // Back to Channel in a standalone filter or transformer restores its own connector.
+                channelEditorOrigin.delete(channel);
+            }
+            return true;
+        },
         canSave: () => platform.checkTask('channelEdit', 'doSaveChannel')
     });
     const canSave = platform.checkTask('channelEdit', 'doSaveChannel');
@@ -820,11 +833,12 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
 
     /* ---- navigation + create / finish ---- */
     function switchToClassic() {
-        switchingRef.current = true;
-        channelEditorOrigin.set(channel, { destinationId: oie.destinationsOf(channel)[selectedDest]?.metaDataId });
-        store.setState('editingChannel', channel);
-        store.setState('editingChannelNew', isNew);
-        store.setState('navGuard', null);
+        if (newWizardRoute) {
+            // Back resumes this history entry after its original New command has been consumed.
+            const url = new URL(location.href);
+            url.searchParams.delete('fresh');
+            router.replaceCurrentEntry(history.state, url);
+        }
         router.navigate(`/channels/${channel.id}/edit${isNew ? '?new=1' : ''}`);
     }
 

@@ -9,6 +9,15 @@ export function hasXStreamOnlyCharacters(text) {
 export function requiresXStreamCharacterReferences(text) {
     return text.includes('\r') || hasXStreamOnlyCharacters(text);
 }
+/** The engine's JSON bridge writes literal whitespace in XML attributes,
+    where the XML reader normalizes tabs and line feeds to spaces. */
+export function needsNativeXStreamXml(value, field = '') {
+    if (typeof value === 'string') {
+        return requiresXStreamCharacterReferences(value) || (field.startsWith('@') && /[\t\n]/.test(value));
+    }
+    return value != null && typeof value === 'object'
+        && Object.entries(value).some(([key, child]) => needsNativeXStreamXml(child, key));
+}
 /** Encode XStream attributes, repeated elements and text without normalizing line endings. */
 export function toXStreamXml(root, body, model, { allowXStreamCharacterReferences = false } = {}) {
     const escape = (value) => {

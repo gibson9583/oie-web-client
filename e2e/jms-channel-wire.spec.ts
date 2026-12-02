@@ -92,3 +92,65 @@ test('one filtered XML list preserves engine order and exact JMS settings', asyn
         .toEqual([[ids[1], 4, '1.0'], [ids[0], 3, '1.00']]);
     expect(queries).toEqual([{ params: `?channelId=${ids[0]}&channelId=${ids[1]}&pollingOnly=true`, accept: 'application/xml' }]);
 });
+
+// ObjectXMLSerializer starts the document again in reference mode when a Java
+// object points back to itself (e.g. Collections.synchronizedMap's mutex).
+test('XML reads consume the complete engine serialization exactly once', async ({ page }) => {
+    const restart = '|__>==INVALID==<__|';
+    const data = `<![CDATA[${restart}]]><!--${restart}--><?literal ${restart}?>`;
+    const detail = jmsChannelXml(data);
+    const ids = Array.from({ length: 36 }, (_, index) => `jms-${index}`);
+    const rows = ids.map(channelId => jmsChannelXml(data, 3, channelId));
+    const inventory = `<list>${rows.join('')}</list>`;
+    const partialList = `<list>${rows.slice(0, 32).join('')}<channel><id>`;
+    let wire = detail;
+    await mockEngine(page, {
+        [`GET ${route}`]: () => wire,
+        'GET /channels?pollingOnly=false': partialList + restart + inventory
+    });
+    await page.goto('/events');
+    const read = () => page.evaluate(async channelId => {
+        const { getXml, channels } = await import(String('/core/api.js'));
+        const raw = await getXml(`/channels/${channelId}`);
+        const channel = await channels.get(channelId);
+        return { raw, value: channel.sourceConnector.properties.connectionProperties.entry[0].string[1] };
+    }, id);
+    expect(await read()).toEqual({ raw: detail, value: restart });
+    wire = `<channel><description>${data}</description><sourceConnector>` + restart + detail;
+    expect(await read()).toEqual({ raw: detail, value: restart });
+    const listed = await page.evaluate(async () => {
+        const { channels } = await import(String('/core/api.js'));
+        return (await channels.list(undefined, false)).map((channel: { id: string }) => channel.id);
+    });
+    expect(listed).toEqual(ids);
+    wire = '<channel><sourceConnector>' + restart + '<channel><revision>';
+    await expect(read()).rejects.toThrow('invalid channel XML');
+});
+
+for (const [label, separator, encoded] of [['tab', '\t', '&#9;'], ['line feed', '\n', '&#10;']]) {
+    test(`channel writes retain a Java Properties key containing a ${label} alongside its space variant`, async ({ page }) => {
+        const keys = [`broker${separator}URL`, 'broker URL'];
+        const properties = `<connectionProperties class="properties"><property name="broker${encoded}URL">first</property><property name="broker URL">second</property></connectionProperties>`;
+        const wire = normalChannelXml.replace('<enabled>true</enabled>', `<enabled>true</enabled><properties class="${listenerClass}">${properties}</properties>`);
+        const writes: Array<{ type: string; body: string | null }> = [];
+        function receive(request: Request) {
+            writes.push({ type: request.headers()['content-type'], body: request.postData() });
+            return true;
+        }
+        await mockEngine(page, { 'GET /channels/other': wire, 'PUT /channels/other': receive, 'POST /channels': receive });
+        await page.goto('/events');
+        const names = await page.evaluate(async () => {
+            const { channels } = await import(String('/core/api.js'));
+            const channel = await channels.get('other');
+            await channels.update('other', { ...channel, description: 'Changed' });
+            await channels.create({ ...channel, id: 'copy' });
+            return channel.sourceConnector.properties.connectionProperties.property.map((p: { '@name': string }) => p['@name']);
+        });
+        expect(names).toEqual(keys);
+        expect(writes).toHaveLength(2);
+        for (const write of writes) {
+            expect(write.type).toBe('application/xml');
+            expect(write.body).toContain(properties);
+        }
+    });
+}

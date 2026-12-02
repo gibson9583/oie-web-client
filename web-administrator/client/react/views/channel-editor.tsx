@@ -2,8 +2,8 @@ import { describeTargets } from '../action-targets.js';
 import { loadErrorMessage } from '../load-error.js';
 import { channelEditState, loadChannelForEdit } from '../../core/channel-save.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
-import { channelEditorOrigin } from '../channel-editor-return.js';
-import { persistChannelEdits, confirmLibraryOverwrite, channelSessionActive, useChannelEditorOperation } from '../channel-persistence.js';
+import { channelEditorOrigin, retainsChannelDraft } from '../channel-editor-return.js';
+import { persistChannelEdits, confirmLibraryOverwrite, channelSessionActive, confirmLeaveChannel, useChannelEditorOperation } from '../channel-persistence.js';
 import { channelDependencyState, copyLibrarySelection, copyDependencySelection, dependencySelection, librarySelection, refreshLibraryChoices, refreshDependencyChoices, hasDependencyChanges, hasLibraryChanges, persistChannelDependencies, persistLibraryAssociations } from '../../core/channel-dependencies.js';
 /*
  * Channel editor — parity with the Swing Administrator's channel setup pane,
@@ -159,35 +159,6 @@ function stepCount(connector: any, key: any) {
     return el ? oie.elementsToArray(el.elements).length : 0;
 }
 const withCount = (label: any, n: any) => n > 0 ? `${label} (${n})` : label;
-
-/* Leaving the editor with unsaved changes asks Save / Don't Save / Cancel
-   (classic behavior). Every dismissal path (Esc/backdrop/X) resolves 'cancel'
-   and blocks navigation. Users whose role can't save (channelEdit/doSaveChannel
-   denied) must not be offered a Save that the server would reject — they get an
-   OK-only notice instead. */
-function promptSaveChanges(channel: any) {
-    return new Promise((resolve: any) => {
-        if (!platform.checkTask('channelEdit', 'doSaveChannel')) {
-            modal({
-                title: 'Unsaved Changes',
-                body: h('div', `You don't have permission to save changes to "${channel.name || 'this channel'}". Your changes will be discarded.`),
-                onClose: () => resolve('cancel'),
-                buttons: [{ label: 'OK', primary: true, onClick: () => { resolve('discard'); } }]
-            });
-            return;
-        }
-        modal({
-            title: 'Unsaved Changes',
-            body: h('div', `Would you like to save the changes made to "${channel.name || 'this channel'}"?`),
-            onClose: () => resolve('cancel'),
-            buttons: [
-                { label: 'Cancel', onClick: () => { resolve('cancel'); } },
-                { label: "Don't Save", danger: true, onClick: () => { resolve('discard'); } },
-                { label: 'Save Changes', primary: true, onClick: () => { resolve('save'); } }
-            ]
-        });
-    });
-}
 
 /* ---- attachment handler properties modal (imperative, per handler type) ------- */
 
@@ -2907,19 +2878,19 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     /* Leaving the editor with unsaved changes prompts; a FAILED save blocks
        navigation and must not drop the working copy — state clears only on
        allow (Don't Save, or a successful Save). */
-    guardImplRef.current = async ({ path, params: next }: any) => {
-        const isCurrent = channelSessionActive();
+    guardImplRef.current = async (ctx: router.RouteContext) => {
+        const isCurrent = channelSessionActive(channel, ctx.signal);
         if (!isCurrent()) return false;
-        if (path.startsWith(`/channels/${params.channelId}/`)) {
-            if (next.metaDataId != null) {
+        if (retainsChannelDraft(ctx, channel)) {
+            if (ctx.params.metaDataId != null) {
                 rememberDestination(activeTabRef.current);
-            } else if (path === `/channels/${params.channelId}/guided`) {
+            } else {
                 rememberDestination();
             }
             return;
         }
         if (isDirty()) {
-            const choice = await promptSaveChanges(channel);
+            const choice = await confirmLeaveChannel(channel, ctx.signal);
             if (!isCurrent() || choice === 'cancel') return false;
             if (choice === 'save') {
                 const saved = await save();
@@ -2971,8 +2942,6 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
             openDebugDeployModal: debugDeploy,
             exportChannel, backToChannels,
             switchToWizard() {
-                rememberDestination();
-                store.setState('navGuard', null);
                 router.navigate(setup.isNew ? '/channels/new/guided' : `/channels/${channel.id}/guided`);
             },
             gotoElements, withCount,

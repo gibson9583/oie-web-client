@@ -50,6 +50,7 @@ import { NEW_CHANNEL_TASKS, EDIT_CHANNEL_TASKS, NEW_ALERT_TASKS, EDIT_ALERT_TASK
 import type { RouteTasks } from '../core/route-tasks.js';
 
 import { register as registerConnectors } from '../connectors/index.js';
+import { channelEditorRoutes, freshChannelWizard, retainsChannelDraft } from './channel-editor-return.js';
 import { hasJmsPropertyDraft } from '../connectors/property-drafts.js';
 
 const HOMEPAGE_URL = 'https://github.com/OpenIntegrationEngine/engine';
@@ -83,6 +84,12 @@ interface ViewRoute {
     pick: (module: any) => any;
 }
 
+function channelWizardTasks({ params, query }: router.RouteContext) {
+    const channel = store.getState('editingChannel');
+    return isNewChannelRoute(params.channelId, channel, true, freshChannelWizard(query, channel))
+        ? NEW_CHANNEL_TASKS : EDIT_CHANNEL_TASKS;
+}
+
 const VIEW_ROUTES: ViewRoute[] = [
     { path: '/dashboard', meta: { title: 'Dashboard' },
         nav: { id: 'dashboard', label: 'Dashboard', icon: 'dashboard', path: '/dashboard', section: 'Monitor', order: 0, task: 'doShowDashboard' },
@@ -108,11 +115,11 @@ const VIEW_ROUTES: ViewRoute[] = [
         load: () => import('./views/filter-transformer.jsx'), pick: (m: any) => m.ResponseTransformerView },
     { path: '/channels/new/guided', meta: { title: 'New Channel — Wizard' },
         editor: 'channel', wizard: true,
-        tasks: ({ params, query }) => isNewChannelRoute(params.channelId, store.getState('editingChannel'), true, query.fresh === '1') ? NEW_CHANNEL_TASKS : EDIT_CHANNEL_TASKS,
+        tasks: channelWizardTasks,
         load: () => import('./views/channel-wizard.jsx'), pick: (m: any) => m.ChannelWizardView },
     { path: '/channels/:channelId/guided', meta: { title: 'Channel — Wizard' },
         editor: 'channel', wizard: true,
-        tasks: ({ params, query }) => isNewChannelRoute(params.channelId, store.getState('editingChannel'), true, query.fresh === '1') ? NEW_CHANNEL_TASKS : EDIT_CHANNEL_TASKS,
+        tasks: channelWizardTasks,
         load: () => import('./views/channel-wizard.jsx'), pick: (m: any) => m.ChannelWizardView },
     /* Channel-less entry to the message browser: the same view, with its channel
        picker as the way in. Registered BEFORE the parameterised route so
@@ -212,9 +219,9 @@ type EditorDraft = ReturnType<typeof editorDrafts>[number];
 let draftPrompt: { models: any[]; displaced: EditorDraft[]; promise: Promise<boolean>; close: () => void } | null = null;
 
 function routeRetainsDraft(route: ViewRoute | undefined, ctx: router.RouteContext, draft: EditorDraft) {
+    if (draft.kind === 'channel') return retainsChannelDraft(ctx, draft.model);
     if (route?.editor !== draft.kind || !draft.model?.id) return false;
-    const valid = draft.kind === 'channel' ? draft.model.sourceConnector : draft.model.trigger;
-    if (!valid) return false;
+    if (!draft.model.trigger) return false;
     const id = ctx.params[draft.kind + 'Id'];
     if (route.wizard && (!id || id === 'new')) return ctx.query.fresh !== '1';
     return String(draft.model.id) === id;
@@ -339,6 +346,7 @@ function registerCommands(plat: any) {
 
 function registerViewRoutes(plat: any) {
     for (const route of VIEW_ROUTES) {
+        if (route.editor === 'channel') channelEditorRoutes.set(route.meta, route);
         if (route.nav) plat.registerNavItem(route.nav);
         plat.registerView(route.path, lazyView(route), route.meta);
     }

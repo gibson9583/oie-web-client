@@ -361,6 +361,112 @@ for (const origin of ['channel', 'template', 'connector XML import'] as const) {
     });
 }
 
+// Shapes emitted by the stock 4.7.0 serializer for Java Map implementations.
+const broker = ['brokerURL', 'tcp://broker.example:61616'];
+const backing = template('', [broker]).connectionProperties;
+const representedMaps = {
+    unmodifiable: { '@class': 'java.util.Collections$UnmodifiableMap', m: backing },
+    synchronized: { '@class': 'java.util.Collections$SynchronizedMap', '@serialization': 'custom',
+        'java.util.Collections_-SynchronizedMap': { default: {
+            m: { '@class': 'java.util.Collections$UnmodifiableMap', m: backing },
+            mutex: { '@class': 'java.util.Collections$SynchronizedMap', '@reference': '../../..' }
+        } } },
+    identity: { '@class': 'java.util.IdentityHashMap', '@serialization': 'custom', 'unserializable-parents': '',
+        'java.util.IdentityHashMap': { default: { size: '1' }, int: '1', string: broker } },
+    singleton: { '@class': 'singleton-map', entry: { string: broker } }
+};
+for (const [kind, map] of Object.entries(representedMaps)) {
+    test(`JMS copies and edits the stock ${kind} map without losing rows`, async ({ page }) => {
+        const imported = { ...template('cf.imported'), connectionProperties: map };
+        const templates: Templates = new Map([['Imported', imported as ReturnType<typeof template>]]);
+        const picker = await openPanel(page, 'JMS Listener', templates, undefined, { connectionProperties: map });
+        const controls = picker.locator('..');
+        const table = page.locator('label.cform-label').filter({ hasText: /^Connection Properties:/ }).locator('xpath=following-sibling::div[1]');
+        const value = table.getByPlaceholder('Value', { exact: true }).first();
+        const dialog = page.getByRole('dialog');
+        await controls.getByRole('button', { name: 'Save', exact: true }).click();
+        await dialog.getByRole('textbox').fill('Copy');
+        await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+        await expect(picker).toHaveValue('Copy');
+        expect(templates.get('Copy')?.connectionProperties).toEqual(backing);
+
+        await expect(value).toHaveValue(broker[1]);
+        await value.fill('updated');
+        await value.press('Enter');
+        await table.getByRole('button', { name: 'Add', exact: true }).click();
+        const saved = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === '/api/channels/jms-templates');
+        await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+        expect((await saved).postDataJSON().channel.sourceConnector.properties.connectionProperties).toEqual(
+            template('', [[broker[0], 'updated'], ['Property 1', '']]).connectionProperties);
+
+        await picker.selectOption('Imported');
+        await controls.getByRole('button', { name: 'Load', exact: true }).click();
+        await dialog.getByRole('button', { name: 'Load', exact: true }).click();
+        await expect(value).toHaveValue(broker[1]);
+        await expect(table.getByPlaceholder('Name', { exact: true })).toHaveCount(1);
+    });
+}
+
+test('JMS accepts direct string entries from previous JSON exports and handles unreadable entries atomically', async ({ page }) => {
+    await mockEngine(page);
+    await page.goto('/events');
+    const result = await page.evaluate(async () => {
+        const { jmsPropertyRows, writeJmsPropertyRows } = await import(String('/connectors/property-drafts.js'));
+        const oldExport = { '@class': 'another-entry-map', entry: [{ string: [1, false] }, { string: [true, 42] }] };
+        const rows = jmsPropertyRows(oldExport);
+        const before = structuredClone(oldExport);
+        return { rows, before, after: writeJmsPropertyRows(oldExport, rows),
+            singletonAfterRemovingOnlyRow: writeJmsPropertyRows({ '@class': 'singleton-map', entry: { string: ['k', 'v'] } }, []),
+            checkedTree: jmsPropertyRows({ '@class': 'java.util.Collections$CheckedNavigableMap',
+                m: { '@class': 'tree-map', comparator: { '@class': 'java.lang.String$CaseInsensitiveComparator' },
+                    entry: { string: ['clientID', '001'] } }, sm: { '@reference': '../m' }, nm: { '@reference': '../m' } }),
+            oldProperties: jmsPropertyRows({ '@class': 'properties', property: { '@name': 9, $: false } }),
+            malformed: jmsPropertyRows({ entry: [{ string: ['k', 'v'] }, null] }),
+            unresolved: jmsPropertyRows({ '@class': 'java.util.Collections$UnmodifiableMap', m: { '@reference': '../../other' } }) };
+    });
+    expect(result.rows).toEqual([['1', 'false'], ['true', '42']]);
+    expect(result.before['@class']).toBe('another-entry-map');
+    expect(result.after).toEqual(template('', result.rows).connectionProperties);
+    expect(result.singletonAfterRemovingOnlyRow).toEqual(template('').connectionProperties);
+    expect(result.checkedTree).toEqual([['clientID', '001']]);
+    expect(result.oldProperties).toEqual([['9', 'false']]);
+    expect(result.malformed).toBeNull();
+    expect(result.unresolved).toBeNull();
+});
+
+test('unrecognized JMS properties cannot be silently erased by table edits or template actions', async ({ page }) => {
+    // Stock XStream emits a custom Java stream for ConcurrentSkipListMap.
+    const unknown = { '@class': 'java.util.concurrent.ConcurrentSkipListMap', '@serialization': 'custom',
+        'unserializable-parents': '', 'java.util.concurrent.ConcurrentSkipListMap': { default: '', string: broker, null: '' } };
+    const templates: Templates = new Map([['Unknown', { ...template('cf.other'), connectionProperties: unknown }]]);
+    const requests = templateRequests(page);
+    const picker = await openPanel(page, 'JMS Sender', templates, undefined, {
+        connectionFactoryClass: 'cf.original', connectionProperties: unknown
+    });
+    const controls = picker.locator('..');
+    const table = page.locator('label.cform-label').filter({ hasText: /^Connection Properties:/ }).locator('xpath=following-sibling::div[1]');
+    const dialog = page.getByRole('dialog');
+    await expect(table).toContainText(/format/i);
+    await expect(table.getByRole('button', { name: 'Add', exact: true })).toHaveCount(0);
+    await controls.getByRole('button', { name: 'Save', exact: true }).click();
+    await dialog.getByRole('textbox').fill('Copy');
+    await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(dialog).toContainText(/format/i);
+    await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await picker.selectOption('Unknown');
+    await controls.getByRole('button', { name: 'Load', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Load', exact: true }).click();
+    await expect(dialog).toContainText(/format/i);
+    await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(page.locator('[data-fkey="connectionFactoryClass"]').first()).toHaveValue('cf.original');
+    expect(requests.filter(request => request.startsWith('PUT'))).toEqual([]);
+    await page.locator('[data-fkey="username"]').first().fill('new user');
+    const saved = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === '/api/channels/jms-templates');
+    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    const sender = fixtureDestinations((await saved).postDataJSON().channel)[0];
+    expect(sender.properties.connectionProperties).toEqual(unknown);
+});
+
 test('template Save copies imported properties into a LinkedHashMap in displayed order', async ({ page }) => {
     const templates: Templates = new Map();
     const sel = await openPanel(page, 'JMS Listener', templates, undefined, {

@@ -1,9 +1,9 @@
 import { isNewChannelDraft, loadChannelForEdit } from '../../core/channel-save.js';
 import { loadErrorMessage } from '../load-error.js';
 import { channelDependencyState } from '../../core/channel-dependencies.js';
-import { persistChannelEdits, channelSessionActive } from '../channel-persistence.js';
+import { persistChannelEdits, channelSessionActive, confirmLeaveChannel } from '../channel-persistence.js';
 import { withEditorSave } from '../save-lock.js';
-import { channelEditorOrigin } from '../channel-editor-return.js';
+import { channelEditorOrigin, retainsChannelDraft } from '../channel-editor-return.js';
 import { parseFilterTransformerImport, normalizeImportTypes, alignDestinationTypes, updateImportedAttachmentHandler, normalizeImportedElementTypes } from './editor-import.js';
 /*
  * Filter / Transformer / Response Transformer editor — parity with the Swing
@@ -1413,44 +1413,15 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
         }
     }
 
-    /* Leaving the channel's editing flow with unsaved step/rule edits asks
-       Save / Don't Save / Cancel (same as the channel editor). Navigation that
-       stays within /channels/<id>/... (back to the editor or another sub-editor)
-       keeps the working copy without prompting. */
-    function promptSaveChanges() {
-        return new Promise((resolve: any) => {
-            // No save permission -> OK-only notice (channel editor parity).
-            if (!platform.checkTask('channelEdit', 'doSaveChannel')) {
-                modal({
-                    title: 'Unsaved Changes',
-                    body: h('div', `You don't have permission to save changes to "${channel.name || 'this channel'}". Your changes will be discarded.`),
-                    onClose: () => resolve('cancel'),
-                    buttons: [{ label: 'OK', primary: true, onClick: () => resolve('discard') }]
-                });
-                return;
-            }
-            modal({
-                title: 'Unsaved Changes',
-                body: h('div', `Would you like to save the changes made to "${channel.name || 'this channel'}"?`),
-                onClose: () => resolve('cancel'),
-                buttons: [
-                    { label: 'Cancel', onClick: () => { resolve('cancel'); } },
-                    { label: "Don't Save", danger: true, onClick: () => { resolve('discard'); } },
-                    { label: 'Save Changes', primary: true, onClick: () => { resolve('save'); } }
-                ]
-            });
-        });
-    }
-
-    guardImplRef.current = async ({ path, params: next }: any) => {
-        const isCurrent = channelSessionActive();
+    guardImplRef.current = async (ctx: router.RouteContext) => {
+        const isCurrent = channelSessionActive(channel, ctx.signal);
         if (!isCurrent()) return false;
-        if (path.startsWith(`/channels/${params.channelId}/`)) {
-            if (path !== `/channels/${params.channelId}/edit` && next.metaDataId == null) channelEditorOrigin.delete(channel);
+        if (retainsChannelDraft(ctx, channel)) {
+            if (ctx.path !== `/channels/${params.channelId}/edit` && ctx.params.metaDataId == null) channelEditorOrigin.delete(channel);
             return;
         }
         if (channelDirty()) {
-            const choice = await promptSaveChanges();
+            const choice = await confirmLeaveChannel(channel, ctx.signal);
             if (!isCurrent() || choice === 'cancel') return false;
             // saveChannel() clears the dirty flag on success; if it's still dirty
             // (validation blocked or the request failed) keep the user here.

@@ -11,10 +11,11 @@ import { React } from './react-platform.js';
 import { h, select, icon, checkbox, toast, modal, confirmDialog, promptDialog } from '@oie/web-ui';
 import * as api from '../core/api.js';
 import { captureEngineSession, engineContext } from '../core/engine-fetch.js';
-import { requiresXStreamCharacterReferences, toXStreamXml } from '../core/xstream-xml.js';
+import { needsNativeXStreamXml, toXStreamXml } from '../core/xstream-xml.js';
+import { jmsPropertyRows, unsupportedJmsPropertyMap } from './property-drafts.js';
 import { parseStringObjectMapXml } from '../core/message-xml.js';
 import {
-    ConnectorForm, asBool, YES_NO, mapEntries, writeMapEntries, apiErrorMessage,
+    ConnectorForm, asBool, YES_NO, writeMapEntries, apiErrorMessage,
     defaultSourceProperties, defaultDestinationProperties, requireFields
 } from './react-forms.js';
 
@@ -68,7 +69,8 @@ const isDotSegment = (name: string) => name === '.' || name === '..';
 function cloneMap(map: any) {
     // Swing copies the property-table rows into a LinkedHashMap. For imports
     // with repeated keys, that keeps the first position and the last value.
-    return writeMapEntries(null, Array.from(new Map(mapEntries(map))), 'string', true);
+    const rows = jmsPropertyRows(map);
+    return rows && writeMapEntries(null, rows, 'string', true);
 }
 
 function connectionFields(properties: Record<string, unknown>): Record<string, string | boolean> {
@@ -79,12 +81,6 @@ function connectionFields(properties: Record<string, unknown>): Record<string, s
         jndiConnectionFactoryName: String(properties.jndiConnectionFactoryName ?? ''),
         connectionFactoryClass: String(properties.connectionFactoryClass ?? '')
     };
-}
-
-// Bypass the JSON-to-XML bridge when the engine needs character references.
-function needsTemplateXml(value: unknown): boolean {
-    if (typeof value === 'string') return requiresXStreamCharacterReferences(value);
-    return value !== null && typeof value === 'object' && Object.values(value).some(needsTemplateXml);
 }
 
 type ServerTemplates = ReturnType<typeof parseStringObjectMapXml>;
@@ -221,8 +217,9 @@ function connectionTemplatesField() {
                 if (!active(signal) || model.writing.has(name)) return;
                 const tpl = templateFor(name);
                 if (!tpl) { await warn(`The template "${templateLabel(name)}" no longer exists on the server.`, signal); return; }
-                Object.assign(p, connectionFields(tpl));
-                p.connectionProperties = cloneMap(tpl.connectionProperties);
+                const connectionProperties = cloneMap(tpl.connectionProperties);
+                if (!connectionProperties) { await warn(unsupportedJmsPropertyMap, signal); return; }
+                Object.assign(p, connectionFields(tpl), { connectionProperties });
                 ctx.onChange();
                 ctx.repaint();   // re-render the form so the loaded fields + map show
             }
@@ -259,9 +256,11 @@ function connectionTemplatesField() {
                         if (!overwrite || !active(signal)) return;
                     }
                     assertSession();
-                    const body = { ...connectionFields(p), connectionProperties: cloneMap(p.connectionProperties) };
+                    const connectionProperties = cloneMap(p.connectionProperties);
+                    if (!connectionProperties) throw new Error(unsupportedJmsPropertyMap);
+                    const body = { ...connectionFields(p), connectionProperties };
                     const path = `/connectors/jms/templates/${encodeURIComponent(name)}`;
-                    if (needsTemplateXml(body)) {
+                    if (needsNativeXStreamXml(body)) {
                         const xml = toXStreamXml(TEMPLATE_CLASS, body, 'JMS template', { allowXStreamCharacterReferences: true });
                         await api.put(path, xml, { ...templateWriteResponse, contentType: 'application/xml' });
                     } else {

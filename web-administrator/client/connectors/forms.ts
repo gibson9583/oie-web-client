@@ -158,7 +158,8 @@ export function mapEntries(map: any): Array<[string, string]> {
     if (!map || typeof map !== 'object') return out;
     if (isJavaProperties(map)) {
         for (const property of api.asList(map.property)) {
-            if (typeof property?.['@name'] === 'string') out.push([property['@name'], String(property.$ ?? '')]);
+            const name = property?.['@name'];
+            if (name != null && typeof name !== 'object') out.push([String(name), String(property.$ ?? '')]);
         }
         return out;
     }
