@@ -19,7 +19,9 @@
  *   rowDraggable (node) => bool; onRowDrop(draggedKey, node) — row reorder.
  *   onRowDragStart(node, e) / onRowDragEnd(node) — replace the reorder payload
  *                for rows dragged elsewhere (e.g. message-tree accessors).
- *   columnsKey   localStorage key (createColumnManager storageKey).
+ *   columnManager Optional shared layout when the parent needs column visibility.
+ *   onColumnVisibilityChange Called after a column toggle or layout reset.
+ *   columnsKey   localStorage key when the table creates its own column manager.
  *   columnWidths { key: px } default widths.
  *   defaultHidden [key] hidden by default.
  *   pinnedKeys   [key] that can never be hidden/reordered (the tree column).
@@ -40,6 +42,7 @@ export function TreeTable({
     columns, data, getChildren, rowKey, rowClassName,
     selectedKey, selectedKeys, onSelect, onActivate, onRowContextMenu, onEmptyContextMenu,
     rowDraggable, onRowDrop, onRowDragStart, onRowDragEnd,
+    columnManager, onColumnVisibilityChange,
     columnsKey, columnWidths = {}, defaultHidden = [], pinnedKeys = [],
     emptyText = 'No items', matches, collapsedKeys, onToggleCollapse,
     // Controlled sort (opt-in): pass `sort={{key,dir}}` + `onSort(key)` to let the
@@ -55,8 +58,8 @@ export function TreeTable({
 }: any) {
     const [, force] = useReducer((x: any) => x + 1, 0);
     const mgrRef = useRef<any>(null);
-    if (!mgrRef.current) mgrRef.current = createColumnManager(columnsKey, columnWidths, defaultHidden);
-    const mgr = mgrRef.current;
+    if (!columnManager && !mgrRef.current) mgrRef.current = createColumnManager(columnsKey, columnWidths, defaultHidden);
+    const mgr = columnManager ?? mgrRef.current;
     // Manual double-click: selecting a row re-renders and replaces its cell
     // content, which breaks the native `dblclick` (its two clicks land on
     // different nodes). Detect it on the row's onClick — bound to the stable
@@ -197,6 +200,10 @@ export function TreeTable({
     };
 
     /* ---- column menu (right-click header): show/hide + Restore Default ---- */
+    const visibilityChanged = () => {
+        force();
+        onColumnVisibilityChange?.();
+    };
     const headerMenu = (e: any) => {
         e.preventDefault();
         e.stopPropagation();
@@ -206,10 +213,10 @@ export function TreeTable({
             const shown = !mgr.isHidden(c.key);
             return {
                 label: `${shown ? '✓  ' : '     '}${c.label || c.key}`,
-                onClick: () => { if (shown && visibleCount <= 1) return; mgr.setHidden(c.key, shown); force(); }
+                onClick: () => { if (shown && visibleCount <= 1) return; mgr.setHidden(c.key, shown); visibilityChanged(); }
             };
         });
-        items.push('-', { label: 'Restore Default', onClick: () => { mgr.reset(); force(); } });
+        items.push('-', { label: 'Restore Default', onClick: () => { mgr.reset(); visibilityChanged(); } });
         contextMenu(e.clientX, e.clientY, items);
     };
 

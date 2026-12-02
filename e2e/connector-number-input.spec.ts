@@ -1,7 +1,7 @@
 import type { Page, Request } from '@playwright/test';
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
-import { CASES, makeChannel } from './connector-fixtures.js';
+import { CASES, fixtureDestinations, makeChannel } from './connector-fixtures.js';
 
 // Number fields: numeric-only fields save integers, templatable fields keep any
 // text the engine's Velocity replacer resolves.
@@ -29,7 +29,7 @@ async function open(page: Page, name: string, extras: Record<string, unknown>, i
     await page.goto(`/channels/${id}/edit`);
     await page.getByRole('tab', { name: spec.mode === 'SOURCE' ? 'Source' : 'Destinations', exact: true }).click();
     await expect(page.locator('.cform-section').first()).toBeVisible();
-    const saved = () => spec.mode === 'SOURCE' ? writes.at(-1).sourceConnector.properties : writes.at(-1).destinationConnectors.connector[0].properties;
+    const saved = () => spec.mode === 'SOURCE' ? writes.at(-1).sourceConnector.properties : fixtureDestinations(writes.at(-1))[0].properties;
     return { writes, saved };
 }
 

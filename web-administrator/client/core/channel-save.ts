@@ -36,25 +36,29 @@ function repairFileCredentials(channel: any): boolean {
 }
 
 /** Send the engine's exact name for every tag it already knows by id. */
-export async function restoreChannelTagNames(channel: any, originalTagIds?: Set<string>): Promise<void> {
+async function restoreChannelTagNames(channel: any, originalTagIds: Set<string>, currentTags: ChannelTag[]): Promise<void> {
     const tags = api.asList(channel?.exportData?.channelTags, 'channelTag');
     if (!tags.length) return;
     const assertSession = captureEngineSession();
-    let known: ChannelTag[];
-    try { known = await api.server.channelTags(); }
-    catch {
-        assertSession();
-        // Channel View also exposes assigned tags; Tags View is not required.
-        // Newly entered strings are already exact and are not in the saved export.
-        const assigned = tags.filter(tag => !originalTagIds || originalTagIds.has(String(tag?.id))
-            || typeof tag?.name !== 'string');
-        known = assigned.length ? await api.channels.tags(channel.id) : [];
-        if (assigned.some(tag => !known.some(existing => String(existing.id) === String(tag?.id)))) {
-            throw new Error('Cannot verify channel tag names. Retry before saving.');
+    // An existing channel's save preflight already read the engine's current
+    // assigned tag names in XML. Unassigned IDs may still exist in the global set.
+    const names = new Map(currentTags.map(tag => [String(tag.id), tag.name]));
+    if (tags.some(tag => !names.has(String(tag?.id)))) {
+        try {
+            const known = await api.server.channelTags();
+            for (const tag of known) names.set(String(tag.id), tag.name);
+        } catch {
+            assertSession();
+            // Channel View also exposes assigned tags; Tags View is not required.
+            // Newly entered strings are already exact and are not in the saved export.
+            const assigned = tags.filter(tag => originalTagIds.has(String(tag?.id))
+                || typeof tag?.name !== 'string');
+            if (assigned.some(tag => !names.has(String(tag?.id)))) {
+                throw new Error('Cannot verify channel tag names. Retry before saving.');
+            }
         }
     }
     assertSession();
-    const names = new Map(known.map(tag => [String(tag.id), tag.name]));
     for (const tag of tags) {
         const name = names.get(String(tag?.id)) ?? tag?.name;
         if (typeof name !== 'string') throw new Error('Cannot verify channel tag names. Retry before saving.');
@@ -80,8 +84,7 @@ export async function loadChannelForEdit(id: string): Promise<any> {
     const channel = await api.channels.get(id);
     if (!channel || channel.id !== id) throw new Error(`Channel ${id} was not found.`);
     const baseline = fingerprint(channel);
-    await restoreChannelTagNames(channel);
-    sessions.set(channel, { isNew: false, baseline, workingBaseline: fingerprint(channel), saving: false });
+    sessions.set(channel, { isNew: false, baseline, workingBaseline: baseline, saving: false });
     return channel;
 }
 
@@ -139,40 +142,26 @@ export async function updateChannelWithConflict(channelId: string, update: (over
 }
 
 function channelContent(channel: any): string {
-    // Compare templates in their wire form too: decoded template text must
-    // not acquire the scalar coercion applied to ordinary XML element text.
+    // Compare templates in their wire form too.
     const content = encodeChannelTemplates(clone(channel));
     delete content.exportData;
     delete content.revision;
     delete content.lastModified;
-    // Compare the XML represented by the engine's JSON bridge: arrays repeat
-    // child elements, so [] emits no child and an empty wrapper returns null.
-    // AutoPrimitiveTarget also converts exact JSON primitive text; attributes
-    // are exempt. Preserve other text, null children and element order.
+    // A number or boolean in a form and the equivalent XML text represent the
+    // same element. Keep distinct spellings and line endings in Java Strings.
+    // Arrays repeat child elements, so [] emits no child. Null is an empty element.
     const wireElements = (value: any): any => {
-        if (value === '') return null;
-        if (typeof value === 'string') {
-            // XML normalizes ordinary text line endings; encoded templates
-            // above and attributes below retain their original characters.
-            value = value.replace(/\r\n?/g, '\n');
-            const primitive = /^(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)$/.exec(value);
-            // Require the whole value: JS's $ can match before a final newline.
-            if (primitive?.[0] === value) {
-                const parsed = JSON.parse(value);
-                // JSON cloning loses non-finite numbers as null. They cannot
-                // provide reliable evidence that the submitted text matches.
-                if (typeof parsed !== 'number' || Number.isFinite(parsed)) return parsed;
-            }
-        }
         if (Array.isArray(value)) return value.length === 1
             ? wireElements(value[0]) : value.map(wireElements);
         if (value && typeof value === 'object') {
             const entries = Object.entries(value)
-                .filter(([key, node]) => key.startsWith('@') || !Array.isArray(node) || node.length > 0)
-                .map(([key, node]) => [key, key.startsWith('@') ? node : wireElements(node)]);
-            return entries.length ? Object.fromEntries(entries) : null;
+                .filter(([key, node]) => !(key === '$' && (node == null || node === ''))
+                    && (!Array.isArray(node) || node.length > 0))
+                .map(([key, node]) => [key, key.startsWith('@') && node == null ? node : wireElements(node)]);
+            if (entries.length === 1 && entries[0][0] === '$') return entries[0][1];
+            return entries.length ? Object.fromEntries(entries) : '';
         }
-        return value;
+        return String(value ?? '');
     };
     const normalized = wireElements(content);
     // AttachmentHandlerProperties.properties defaults to Java HashMap. Its
@@ -256,7 +245,8 @@ export async function saveChannelModel(channel: any, options: {
         const original = state.baseline ? JSON.parse(state.baseline) : null;
         const originalTagIds = new Set<string>(api.asList(original?.exportData?.channelTags, 'channelTag')
             .map(tag => String(tag?.id)));
-        await restoreChannelTagNames(submitted, originalTagIds);
+        const currentTags = api.asList<ChannelTag>(current?.exportData?.channelTags, 'channelTag');
+        await restoreChannelTagNames(submitted, originalTagIds, currentTags);
         assertSession();
         const exportData = submitted.exportData = submitted.exportData || {};
         const metadata = exportData.metadata = exportData.metadata || { enabled: true };
@@ -295,7 +285,7 @@ export async function saveChannelModel(channel: any, options: {
         try {
             const persisted = await api.channels.get(channel.id);
             assertSession();
-            if (persisted?.id === channel.id && modifiedTime(persisted) === stamp
+            if (persisted && persisted.id === channel.id && modifiedTime(persisted) === stamp
                 && (persisted.revision === channel.revision || persisted.revision === current?.revision)) {
                 channel.revision = persisted.revision;
                 state.baseline = fingerprint(persisted);

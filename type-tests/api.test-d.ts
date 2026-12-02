@@ -12,7 +12,8 @@ async function goodUsage() {
     // carries the right element/base type, not that it's required.
     // channels.get returns the RAW wire shape, not the clean generated model —
     // see WireChannel. Scalars are unaffected and still resolve off the schema.
-    const ch: WireChannel = await api.channels.get('cid');
+    const ch: WireChannel | null = await api.channels.get('cid');
+    if (!ch) return;
     const name: string | undefined = ch.name;
     const revision: number | undefined = ch.revision;
 
@@ -56,6 +57,7 @@ async function goodUsage() {
 
 async function badUsage() {
     const ch = await api.channels.get('cid');
+    if (!ch) return;
     // @ts-expect-error not a field on the generated Channel schema
     ch.totallyNotAField;
     // @ts-expect-error channelId must be a string, not a number

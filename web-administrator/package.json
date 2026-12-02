@@ -44,6 +44,7 @@
     "monaco-editor": "^0.56.0",
     "qrcode-generator": "2.0.4",
     "react-day-picker": "^10.0.1",
+    "saxes": "6.0.0",
     "seek-bzip": "2.0.0"
   },
   "devDependencies": {

@@ -19,13 +19,14 @@ test('real engine preserves libraries, graph intents, filters and selected desti
         await page.getByRole('dialog', { name: 'Warning', exact: true }).filter({ hasText: 'Web Support plugin is not installed' })
             .getByRole('button', { name: 'Close', exact: true }).last().click();
     }
-    const ids = await page.evaluate(async (name) => {
+    const descriptions = ['123', 'true', 'false', 'null', '001', '123\n', 'first\r\nsecond'];
+    const ids = await page.evaluate(async ({ name, descriptions }) => {
         const pkg = '@oie/web-api';
         const m = await import(pkg);
         const api = m.default;
         const channel = m.newChannel(name, '4.6.0');
         const prerequisite = m.newChannel(`${name} prerequisite`, '4.6.0');
-        const scalarChannels = ['123', 'true', 'false', 'null', '001', '123\n', 'first\r\nsecond'].map((description, index) => ({
+        const scalarChannels = descriptions.map((description, index) => ({
             ...m.newChannel(`${name} scalar ${index}`, '4.6.0'), description
         }));
         scalarChannels[0].sourceConnector.transformer.inboundTemplate = '123';
@@ -37,7 +38,7 @@ test('real engine preserves libraries, graph intents, filters and selected desti
         const templateId = crypto.randomUUID(), libraryId = crypto.randomUUID(), groupId = crypto.randomUUID();
         (window as any).__contract = { api, channel, prerequisite, scalarChannels, templateId, libraryId, groupId };
         return { channelId: channel.id, prerequisiteId: prerequisite.id, scalarIds: scalarChannels.map((draft: any) => draft.id), templateId, libraryId, groupId };
-    }, `Contract ${String(testInfo.config.metadata.runId).slice(-12)}`);
+    }, { name: `Contract ${String(testInfo.config.metadata.runId).slice(-12)}`, descriptions });
     let primaryFailure: unknown;
     try {
         const setup = await page.evaluate(async (base) => {
@@ -121,7 +122,7 @@ test('real engine preserves libraries, graph intents, filters and selected desti
         expect(String(setup.groups)).toBe('true');
         expect(setup.recoveries[0].columns).toBeTruthy();
         expect(setup.recoveries[1].columns).toBeNull();
-        expect(setup.recoveries.slice(2).map(item => item.description)).toEqual([123, true, false, null, '001', '123\n', 'first\nsecond']);
+        expect(setup.recoveries.slice(2).map(item => item.description)).toEqual(descriptions);
         expect(setup.recoveries[2].template).toBe('123');
         for (const recovery of setup.recoveries) {
             expect(recovery).toMatchObject({ createAttempts: 1, recovered: true, repeated: true,
