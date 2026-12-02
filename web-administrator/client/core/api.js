@@ -504,6 +504,7 @@ function restoreChannelMaps(channels) {
         }
     }
 }
+const CHANNEL_LIST_WORKER_IDLE_TIMEOUT_MS = 10_000;
 async function readChannelListInWorker(xml) {
     let worker;
     try {
@@ -512,9 +513,16 @@ async function readChannelListInWorker(xml) {
     catch {
         return null;
     }
+    let idleTimer;
     try {
         return await new Promise((resolve, reject) => {
             const channels = [];
+            // A stalled script request may never report an error. Each batch
+            // extends the deadline so large inventories can keep decoding.
+            const restartIdleTimer = () => {
+                clearTimeout(idleTimer);
+                idleTimer = setTimeout(() => resolve(null), CHANNEL_LIST_WORKER_IDLE_TIMEOUT_MS);
+            };
             worker.onmessage = ({ data }) => {
                 if (data === null)
                     resolve(channels);
@@ -523,6 +531,7 @@ async function readChannelListInWorker(xml) {
                 else {
                     restoreChannelMaps(data);
                     channels.push(...data);
+                    restartIdleTimer();
                 }
             };
             worker.onerror = event => {
@@ -530,10 +539,12 @@ async function readChannelListInWorker(xml) {
                 resolve(null);
             };
             worker.onmessageerror = () => reject(new Error('Could not read the channel list.'));
+            restartIdleTimer();
             worker.postMessage(xml);
         });
     }
     finally {
+        clearTimeout(idleTimer);
         worker.terminate();
     }
 }

@@ -888,7 +888,7 @@ test('large channel lists decode off the UI thread and match the native XML read
     expect(requests).toBe(1);
 });
 
-for (const failure of ['constructor', 'script']) {
+for (const failure of ['constructor', 'script', 'stall']) {
     test(`large channel lists fall back after a worker ${failure} failure`, async ({ page }) => {
         const names = Array.from({ length: 40 }, (_, i) => `Channel ${i}`);
         const xml = `<list>${names.map(name =>
@@ -901,7 +901,16 @@ for (const failure of ['constructor', 'script']) {
             requests++;
             return route.fulfill({ contentType: 'application/xml', body: xml });
         });
-        if (failure === 'script') {
+        const stalledScript = failure === 'stall' ? gate() : null;
+        const scriptRequested = gate();
+        if (stalledScript) {
+            await page.clock.install();
+            await page.route('**/vendor/channel-list.worker.js', async route => {
+                scriptRequested.release();
+                await stalledScript.promise;
+                await route.abort().catch(() => {});
+            }, { times: 1 });
+        } else if (failure === 'script') {
             await page.route('**/vendor/channel-list.worker.js', route => route.abort(), { times: 1 });
         }
         const read = (blockConstructor = false) => page.evaluate(async block => {
@@ -914,7 +923,16 @@ for (const failure of ['constructor', 'script']) {
             finally { window.Worker = NativeWorker; }
         }, blockConstructor);
 
-        await expect(read(failure === 'constructor')).resolves.toEqual(names);
+        const firstRead = read(failure === 'constructor');
+        try {
+            if (stalledScript) {
+                await scriptRequested.promise;
+                await page.clock.fastForward(10_100);
+            }
+            await expect(firstRead).resolves.toEqual(names);
+        } finally {
+            stalledScript?.release();
+        }
         expect(requests).toBe(1);
 
         const worker = page.waitForEvent('worker', worker => worker.url().includes('channel-list.worker.js'));

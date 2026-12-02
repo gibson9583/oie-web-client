@@ -781,6 +781,8 @@ function restoreChannelMaps(channels: WireChannel[]): void {
     }
 }
 
+const CHANNEL_LIST_WORKER_IDLE_TIMEOUT_MS = 10_000;
+
 async function readChannelListInWorker(xml: string): Promise<WireChannel[] | null> {
     let worker: Worker;
     try {
@@ -788,15 +790,23 @@ async function readChannelListInWorker(xml: string): Promise<WireChannel[] | nul
     } catch {
         return null;
     }
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
     try {
         return await new Promise<WireChannel[] | null>((resolve, reject) => {
             const channels: WireChannel[] = [];
+            // A stalled script request may never report an error. Each batch
+            // extends the deadline so large inventories can keep decoding.
+            const restartIdleTimer = () => {
+                clearTimeout(idleTimer);
+                idleTimer = setTimeout(() => resolve(null), CHANNEL_LIST_WORKER_IDLE_TIMEOUT_MS);
+            };
             worker.onmessage = ({ data }: MessageEvent<WireChannel[] | string | null>) => {
                 if (data === null) resolve(channels);
                 else if (typeof data === 'string') reject(new Error(data));
                 else {
                     restoreChannelMaps(data);
                     channels.push(...data);
+                    restartIdleTimer();
                 }
             };
             worker.onerror = event => {
@@ -804,9 +814,11 @@ async function readChannelListInWorker(xml: string): Promise<WireChannel[] | nul
                 resolve(null);
             };
             worker.onmessageerror = () => reject(new Error('Could not read the channel list.'));
+            restartIdleTimer();
             worker.postMessage(xml);
         });
     } finally {
+        clearTimeout(idleTimer);
         worker.terminate();
     }
 }
