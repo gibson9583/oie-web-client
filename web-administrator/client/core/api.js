@@ -490,12 +490,55 @@ function channelWire(channel) {
     return { body: toXStreamXml('channel', body, 'channel', { allowXStreamCharacterReferences: true }),
         options: { contentType: 'application/xml' } };
 }
+// Structured cloning preserves own keys but gives dictionaries Object.prototype.
+// Restore the same XStream maps returned by the native reader, one batch at a time.
+function restoreChannelMaps(channels) {
+    const pending = [...channels];
+    while (pending.length) {
+        const value = pending.pop();
+        if (!Array.isArray(value))
+            Object.setPrototypeOf(value, null);
+        for (const child of Object.values(value)) {
+            if (child !== null && typeof child === 'object')
+                pending.push(child);
+        }
+    }
+}
+async function readChannelList(xml) {
+    // Small filtered reads take only a few milliseconds in the native parser.
+    if (xml.length <= 32 * 1024 || typeof Worker === 'undefined')
+        return parseChannelListXml(xml);
+    const worker = new Worker(new URL('../vendor/channel-list.worker.js', import.meta.url));
+    try {
+        return await new Promise((resolve, reject) => {
+            const channels = [];
+            worker.onmessage = ({ data }) => {
+                if (data === null)
+                    resolve(channels);
+                else if (typeof data === 'string')
+                    reject(new Error(data));
+                else {
+                    restoreChannelMaps(data);
+                    channels.push(...data);
+                }
+            };
+            worker.onerror = event => reject(new Error(event.message || 'Could not load the channel list reader.'));
+            worker.onmessageerror = () => reject(new Error('Could not read the channel list.'));
+            worker.postMessage(xml);
+        });
+    }
+    finally {
+        worker.terminate();
+    }
+}
 export const channels = {
     async list(channelIds, pollingOnly) {
         const assertSession = captureEngineSession();
         const xml = await getXml('/channels', { channelId: channelIds, pollingOnly });
         assertSession();
-        return xml ? parseChannelListXml(xml) : [];
+        const channels = xml ? await readChannelList(xml) : [];
+        assertSession();
+        return channels;
     },
     // Transformer templates are base64-wrapped on the wire (engine
     // Base64StringConverter); decode on read and re-encode a clone on write so

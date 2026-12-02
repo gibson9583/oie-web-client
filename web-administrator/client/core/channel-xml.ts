@@ -171,7 +171,15 @@ const modelByPath = new Map(Object.entries({
     'pollConnectorProperties/pollConnectorPropertiesAdvanced': 'pollConnectorPropertiesAdvanced'
 }));
 
-function modelOf(node: Element): string {
+// The native DOM reader and the worker's streaming reader share the same
+// Java field types. Only the element's class and its ancestry are needed.
+export interface ChannelXmlElement {
+    tagName: string;
+    parentElement: ChannelXmlElement | null;
+    getAttribute(name: string): string | null;
+}
+
+function modelOf(node: ChannelXmlElement): string {
     const owner = node.parentElement?.tagName;
     if (node.tagName === 'channel' && (!owner || owner === 'list')) return 'channel';
     return node.getAttribute('class') ?? modelByPath.get(owner + '/' + node.tagName)
@@ -181,7 +189,7 @@ function modelOf(node: Element): string {
 const numberItems = new Set(['byte', 'short', 'int', 'long', 'float', 'double']);
 const collectionTypes = new Set(['list', 'array-list', 'linked-list', 'set', 'hash-set', 'linked-hash-set', 'sorted-set']);
 
-function channelScalar(node: Element, text: string): string | number | boolean | null {
+export function channelScalar(node: ChannelXmlElement, text: string): string | number | boolean | null {
     const tag = node.tagName;
     const parent = node.parentElement;
     if (!parent) return text;

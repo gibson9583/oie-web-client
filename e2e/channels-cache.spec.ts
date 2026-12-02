@@ -851,6 +851,69 @@ test('filtered channel lists and current definitions use one XML read each and p
     expect(savedXml).toContain('<description>first&#13;&#10;second&#31;third</description>');
 });
 
+test('large channel lists decode off the UI thread and match the native XML reader', async ({ page }) => {
+    const fixture = Array.from({ length: 80 }, (_, i) => `<channel version="4.6.0">
+        <name>Channel ${i}</name><revision>${i}</revision>
+        <description>first&#13;&#10;second&#31;third<![CDATA[&#31;]]>\uE0000;</description>
+        <sourceConnector><enabled>false</enabled><properties class="com.mirth.connect.connectors.file.FileReceiverProperties">
+            <anonymous>true</anonymous><fileFilter>1.00</fileFilter><sourceConnectorProperties>
+                <responseVariable>false</responseVariable></sourceConnectorProperties>
+        </properties></sourceConnector><destinationConnectors/>
+        <properties><resourceIds><entry><string>001</string><string></string></entry></resourceIds></properties>
+        <preprocessingScript>${'// example\n'.repeat(40)}</preprocessingScript>
+    </channel>`).join('');
+    const xml = '<list>' + fixture + '</list>';
+    await mockEngine(page);
+    await page.goto('/events');
+    let requests = 0;
+    await page.route('**/api/channels?*', route => {
+        expect(route.request().headers().accept).toBe('application/xml');
+        requests++;
+        return route.fulfill({ contentType: 'application/xml', body: xml });
+    });
+    const worker = page.waitForEvent('worker', worker => worker.url().includes('channel-list.worker.js'));
+    const result = await page.evaluate(async xml => {
+        const { channels } = await import(String('/core/api.js'));
+        const { parseChannelListXml } = await import(String('/core/channel-xml.js'));
+        const expected = parseChannelListXml(xml);
+        const actual = await channels.list(undefined, true);
+        return {
+            sameValuesAndOrder: JSON.stringify(actual) === JSON.stringify(expected),
+            nullPrototype: Object.getPrototypeOf(actual[0].sourceConnector.properties) === null,
+            count: actual.length
+        };
+    }, xml);
+    await worker;
+    expect(result).toEqual({ sameValuesAndOrder: true, nullPrototype: true, count: 80 });
+    expect(requests).toBe(1);
+});
+
+test('a failed or signed-out channel list worker never publishes a partial inventory', async ({ page }) => {
+    const channels = '<channel><name>Example</name><description>' + 'a'.repeat(1024) + '</description></channel>';
+    const prefix = '<list>' + channels.repeat(64);
+    let xml = prefix + '<channel></list>';
+    await mockEngine(page);
+    await page.goto('/events');
+    await page.route('**/api/channels?*', route => route.fulfill({ contentType: 'application/xml', body: xml }));
+    const read = () => page.evaluate(async () => (await import(String('/core/api.js'))).channels.list(undefined, true));
+    await expect(read()).rejects.toThrow('invalid channel XML');
+
+    xml = prefix + '</list>';
+    const staleRead = page.evaluate(async () => {
+        const { channels } = await import(String('/core/api.js'));
+        const { discardEngineResponses } = await import(String('/core/engine-fetch.js'));
+        const post = Worker.prototype.postMessage;
+        Worker.prototype.postMessage = function (payload) {
+            post.call(this, payload);
+            discardEngineResponses();
+        };
+        try { return await channels.list(undefined, true); }
+        finally { Worker.prototype.postMessage = post; }
+    });
+    await expect(staleRead).rejects.toThrow('previous session');
+    await expect(read()).resolves.toHaveLength(64);
+});
+
 test('Clone reads the current source model before writing its independent copy', async ({ page }) => {
     const held = gate();
     const source = makeChannel('c-started');

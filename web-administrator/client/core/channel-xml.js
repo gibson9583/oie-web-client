@@ -142,7 +142,7 @@ function modelOf(node) {
 }
 const numberItems = new Set(['byte', 'short', 'int', 'long', 'float', 'double']);
 const collectionTypes = new Set(['list', 'array-list', 'linked-list', 'set', 'hash-set', 'linked-hash-set', 'sorted-set']);
-function channelScalar(node, text) {
+export function channelScalar(node, text) {
     const tag = node.tagName;
     const parent = node.parentElement;
     if (!parent)
