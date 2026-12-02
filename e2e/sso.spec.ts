@@ -306,15 +306,15 @@ test.describe('SSO through the engine', () => {
         await expect(page.locator('input[type=password]')).toBeVisible();
     });
 
-    test('a callback answer without a username is not redeemed', async ({ page, baseURL }) => {
+    test('a callback answer without a username is redeemed under the legacy placeholder', async ({ page, baseURL }) => {
+        // OIDC plugins up to 1.0.3 send no username and ignore the submitted one.
         const received = await mockSso(page, baseURL!, { callback: { ok: true, ticket: 'ticket-1', returnPath: '/' } });
         await page.goto('/');
-        const returned = page.waitForURL(/\/oidc\/callback\?/, { waitUntil: 'commit' });
         await page.getByRole('button', { name: 'Sign in with Acme SSO' }).click();
-        await returned;
-        await expect(page.getByText('SSO sign-in failed.')).toBeVisible({ timeout: 15_000 });
-        await expect(page.locator('input[type=password]')).toBeVisible();
-        expect(received.logins).toHaveLength(0);
+        await expect(page.locator('.shell')).toBeVisible({ timeout: 15_000 });
+        expect(received.logins).toHaveLength(1);
+        expect(received.logins[0].username).toBe('oidc');
+        expect(received.logins[0].password).toBe('oidc:ticket:ticket-1');
     });
 
     test("the engine's refusal at login names its reason even without a message", async ({ page, baseURL }) => {

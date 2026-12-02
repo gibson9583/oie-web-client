@@ -306,16 +306,17 @@ export function LoginForm({ onSuccess }: any) {
                     chooseLocal(true);
                     return;
                 }
-                // The engine refuses a ticket under any name but the token's own
-                // user, and the callback says which name that is.
-                if (!done.ok || !done.ticket || !done.username) {
+                if (!done.ok || !done.ticket) {
                     setError(done.message || 'SSO sign-in failed.');
                     chooseLocal(true);
                     setSsoReauth(true);
                     return;
                 }
+                // Fallback for OIDC plugins <= 1.0.3: they send no username and ignore
+                // the submitted one. Newer plugins require the username they return.
+                const username = typeof done.username === 'string' && done.username ? done.username : 'oidc';
                 setSubmitting(true);
-                await runLogin(done.username, `oidc:ticket:${done.ticket}`, { sso: true, returnPath: done.returnPath || '/' });
+                await runLogin(username, `oidc:ticket:${done.ticket}`, { sso: true, returnPath: done.returnPath || '/' });
             } finally {
                 callbackInFlight.current = false;
                 setSubmitting(false);
