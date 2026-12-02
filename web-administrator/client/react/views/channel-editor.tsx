@@ -103,7 +103,7 @@ const DEFAULT_ATTACHMENT_SCRIPT = '// Modify the message variable below to creat
 export { DESTINATION_MAPPINGS } from '../../core/mappings.js';
 import { destinationMappingsFor, SCRIPT_REFERENCE } from '../../core/mappings.js';
 import { ConnectorMappingProvider } from '../../connectors/react-forms.js';
-import { discardJmsPropertyDraft, hasJmsPropertyDraft } from '../../connectors/property-drafts.js';
+import { discardJmsPropertyDraft } from '../../connectors/property-drafts.js';
 
 /* Summary text shown next to the Advanced Queue Settings button, replicating
    the Swing DestinationSettingsPanel.updateAdvancedSettingsLabel(). */
@@ -2150,14 +2150,12 @@ function MappingsRail({ onInsert, dragRef, mappings }: any) {
     );
 }
 
-function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef, destTasksRef, onTasksChange, gotoElements, initialDestinationId }: any) {
+function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef, destTasksRef, onTasksChange, gotoElements, selectedIdRef }: any) {
     const mountedRef = useRef(true);
     const importingRef = useRef(false);
     useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
-    // Selection lives in the ref (execution-time reads); the state twin only
-    // drives re-renders.
-    const [, setSelectedIdState] = useState<any>(initialDestinationId ?? null);
-    const selectedIdRef = useRef<any>(initialDestinationId ?? null);
+    // The editor owns the selection across tabs. Local state repaints this panel.
+    const [, setSelectedIdState] = useState(selectedIdRef.current);
     const tableHostRef = useRef<any>(null);
     const tableRef = useRef<any>(null);
 
@@ -2391,10 +2389,11 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
         });
         tableRef.current = table;
         host.appendChild(table.el);
+        const restoringSelection = selectedIdRef.current != null;
         refresh();
-        const frame = initialDestinationId == null ? null : requestAnimationFrame(() => {
+        const frame = restoringSelection ? requestAnimationFrame(() => {
             table.el.querySelector('tr.selected')?.scrollIntoView({ block: 'nearest' });
-        });
+        }) : null;
         return () => {
             if (frame != null) cancelAnimationFrame(frame);
             tableRef.current = null;
@@ -2615,12 +2614,12 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     const [, bumpRev] = useReducer((x: any) => x + 1, 0);
     const [activeTab, setActiveTabState] = useState<string>(setup.origin?.tab ?? 'Summary');
     const activeTabRef = useRef(activeTab);
+    const selectedDestinationIdRef = useRef<number | string | null>(setup.origin?.destinationId ?? null);
     const mountedRef = useRef(true);
     const sourceImportingRef = useRef(false);
     useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
     const [sourceImportRevision, bumpSourceImportRevision] = useReducer((revision: number) => revision + 1, 0);
     const setActiveTab = (label: string) => {
-        setup.origin = undefined;
         activeTabRef.current = label;
         setActiveTabState(label);
         onTasksChange();
@@ -2909,7 +2908,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         if (!isCurrent()) return false;
         if (path.startsWith(`/channels/${params.channelId}/`)) {
             if (next.metaDataId != null) {
-                channelEditorOrigin.set(channel, { tab: activeTabRef.current, destinationId: destTasksRef.current?.selected()?.metaDataId });
+                channelEditorOrigin.set(channel, { tab: activeTabRef.current, destinationId: selectedDestinationIdRef.current ?? undefined });
             }
             return;
         }
@@ -2939,7 +2938,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
             detail: { title: bannerTitle }
         })));
         onTasksChange();
-        const unregister = registerUnsavedCheck(() => isDirty() || hasJmsPropertyDraft(channel));
+        const unregister = registerUnsavedCheck(isDirty);
         return () => {
             // In-flow hops (filter/transformer) re-register on return; anything
             // else must not inherit a stale guard. Drop the channel's completion
@@ -2994,7 +2993,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     } else if (activeTab === 'Destinations') {
         body = <DestinationsTab key="Destinations" channel={channel} version={version} engineTypes={engineTypes}
             markDirty={markDirty} actionsRef={actionsRef} destTasksRef={destTasksRef}
-            onTasksChange={onTasksChange} gotoElements={gotoElements} initialDestinationId={setup.origin?.destinationId} />;
+            onTasksChange={onTasksChange} gotoElements={gotoElements} selectedIdRef={selectedDestinationIdRef} />;
     } else if (activeTab === 'Scripts') {
         body = <ScriptsTab key="Scripts" channel={channel} markDirty={markDirty} />;
     } else {

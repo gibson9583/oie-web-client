@@ -43,8 +43,7 @@ import {
 // import is what would otherwise chain the two into one bundle chunk.
 import { destinationMappingsFor } from '../../core/mappings.js';
 import { ConnectorMappingProvider } from '../../connectors/react-forms.js';
-import { discardJmsPropertyDraft, hasJmsPropertyDraft } from '../../connectors/property-drafts.js';
-import { registerUnsavedCheck } from '../../core/unsaved.js';
+import { discardJmsPropertyDraft } from '../../connectors/property-drafts.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
 import { usePaletteContext } from '../palette-context.js';
 
@@ -678,7 +677,6 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
     const [deploying, setDeploying] = useState(false);
     const actionRef = useRef(false);
     const editorOperation = useChannelEditorOperation(channel);
-    useEffect(() => registerUnsavedCheck(() => hasJmsPropertyDraft(channel)), [channel]);
     const [stageFailure, setStageFailure] = useState<{ stage: string; message: string } | null>(null);
     const pendingDependencies = channelDependencyState(channel);
     const libStateRef = pendingDependencies.libraries;

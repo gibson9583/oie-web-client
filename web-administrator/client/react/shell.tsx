@@ -50,6 +50,7 @@ import { NEW_CHANNEL_TASKS, EDIT_CHANNEL_TASKS, NEW_ALERT_TASKS, EDIT_ALERT_TASK
 import type { RouteTasks } from '../core/route-tasks.js';
 
 import { register as registerConnectors } from '../connectors/index.js';
+import { hasJmsPropertyDraft } from '../connectors/property-drafts.js';
 
 const HOMEPAGE_URL = 'https://github.com/OpenIntegrationEngine/engine';
 const ISSUES_URL = 'https://github.com/OpenIntegrationEngine/engine/issues';
@@ -1168,15 +1169,14 @@ export function App() {
 
     };
 
-    // Tab-close guard (Swing's confirmLeave on window close): the native browser
-    // prompt when any editor holds unsaved work. Channel editor/wizard share the
-    // Dirty flags span channel/alert editor handoffs; other editors register
-    // checks (core/unsaved).
+    // A channel and its unfinished JMS cells survive editor handoffs, even if
+    // the next view's module fails to load. Check the retained model on unload.
     useEffect(() => {
         const onBeforeUnload = (e: any) => {
             if (!store.getState('user')) return;
             if (store.getState('editorSave') || store.getState('editingChannelDirty') || store.getState('editingAlertDirty')
-                || editorDrafts().some(draft => draft.unsaved) || hasUnsavedWork()) {
+                || editorDrafts().some(draft => draft.unsaved) || hasUnsavedWork()
+                || hasJmsPropertyDraft(store.getState('editingChannel'))) {
                 e.preventDefault();
                 e.returnValue = '';
             }

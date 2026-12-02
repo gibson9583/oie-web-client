@@ -4,9 +4,8 @@
  * dirty state register a SYNCHRONOUS check alongside their navGuard; the shell's
  * single beforeunload listener consults them. navGuard itself can't serve this:
  * it is async and may open dialogs (forbidden inside beforeunload), and its mere
- * presence doesn't mean anything is dirty. The shell checks committed channel
- * edits through 'editingChannelDirty' and uses this registry for focused drafts
- * that have not reached the channel model yet.
+ * presence doesn't mean anything is dirty. The shell checks retained channel
+ * and alert models separately, including during navigation between views.
  */
 const checks = new Set();
 /** Registers a synchronous dirty check and returns its unregister function. */
