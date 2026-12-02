@@ -102,6 +102,49 @@ async function drag(page: Page, source: Locator, target: Locator) {
 }
 
 for (const surface of ['classic', 'wizard']) {
+    test(`dropping a destination mapping accepts the previous JMS property edit in ${surface}`, async ({ page }) => {
+        const id = 'jms-property-mapping-drop';
+        const sender = CASES.find(connector => connector.name === 'JMS Sender')!;
+        const channel = makeChannel(id, { destination: {
+            transportName: sender.name,
+            properties: {
+                ...sender.properties(),
+                connectionProperties: { '@class': 'linked-hash-map', entry: [
+                    { string: ['brokerURL', 'primary'] }, { string: ['clientID', ''] }, { string: ['Property 1', ''] }
+                ] }
+            }
+        } });
+        await mockEngine(page, {
+            [`GET /channels/${id}`]: { channel },
+            [`PUT /channels/${id}`]: 'true',
+            'GET /connectors/jms/templates': { 'linked-hash-map': {} }
+        });
+        await page.goto(`/channels/${id}/${surface === 'wizard' ? 'guided' : 'edit'}`);
+        await destinations(page, surface);
+        const values = page.getByPlaceholder('Value', { exact: true });
+        const channelIdMapping = rail(page, surface).getByTitle('${channelId}', { exact: true });
+
+        await values.nth(0).fill('secondary');
+        await drag(page, channelIdMapping, values.nth(1));
+        await expect(values.nth(1)).toHaveValue('${channelId}');
+        await values.nth(1).press('Enter');
+        await page.getByPlaceholder('Name', { exact: true }).nth(2).fill('connectionName');
+        await drag(page, channelIdMapping, values.nth(2));
+        await expect(values.nth(2)).toHaveValue('${channelId}');
+        await values.nth(2).press('Enter');
+
+        const write = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === `/api/channels/${id}`);
+        await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+        const dest = (await write).postDataJSON().channel.destinationConnectors.connector;
+        expect((Array.isArray(dest) ? dest[0] : dest).properties.connectionProperties.entry).toEqual([
+            { string: ['brokerURL', 'secondary'] },
+            { string: ['clientID', '${channelId}'] },
+            { string: ['connectionName', '${channelId}'] }
+        ]);
+    });
+}
+
+for (const surface of ['classic', 'wizard']) {
     for (const fallback of [true, false]) for (const mode of ['js', 'file']) {
         test(`${surface} ${mode} ${fallback ? 'textarea' : 'Monaco'}: channel mappings follow selection and insert through rail and code view`, async ({ page }) => {
             const writes = await open(page, surface, mode, fallback);

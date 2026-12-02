@@ -152,50 +152,6 @@ for (const editor of ['edit', 'guided']) {
 }
 
 for (const editor of ['edit', 'guided']) {
-    test(`dropping a destination mapping accepts the previous JMS property edit in ${editor}`, async ({ page }) => {
-        const id = 'jms-property-mapping-drop';
-        const sender = CASES.find(connector => connector.name === 'JMS Sender')!;
-        const channel = makeChannel(id, { destination: {
-            transportName: sender.name,
-            properties: {
-                ...sender.properties(),
-                connectionProperties: { '@class': 'linked-hash-map', entry: [
-                    { string: ['brokerURL', 'primary'] }, { string: ['clientID', ''] }, { string: ['Property 1', ''] }
-                ] }
-            }
-        } });
-        await mockEngine(page, {
-            [`GET /channels/${id}`]: { channel },
-            [`PUT /channels/${id}`]: 'true',
-            'GET /connectors/jms/templates': { 'linked-hash-map': {} }
-        });
-        await page.goto(`/channels/${id}/${editor}`);
-        const destinations = editor === 'edit'
-            ? page.getByRole('tab', { name: 'Destinations', exact: true })
-            : page.locator('.wiz-steps').getByRole('button', { name: 'Destinations', exact: true });
-        await destinations.click();
-        const values = page.getByPlaceholder('Value', { exact: true });
-        const mapping = page.getByTitle('${channelId}', { exact: true });
-
-        await values.nth(0).fill('secondary');
-        await mapping.dragTo(values.nth(1));
-        await values.nth(1).press('Enter');
-        await page.getByPlaceholder('Name', { exact: true }).nth(2).fill('connectionName');
-        await mapping.dragTo(values.nth(2));
-        await values.nth(2).press('Enter');
-
-        const write = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === `/api/channels/${id}`);
-        await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
-        const dest = (await write).postDataJSON().channel.destinationConnectors.connector;
-        expect((Array.isArray(dest) ? dest[0] : dest).properties.connectionProperties.entry).toEqual([
-            { string: ['brokerURL', 'secondary'] },
-            { string: ['clientID', '${channelId}'] },
-            { string: ['connectionName', '${channelId}'] }
-        ]);
-    });
-}
-
-for (const editor of ['edit', 'guided']) {
     for (const [dirty, field] of [[false, 'Name'], [false, 'Value'], [true, 'Name'], [true, 'Value']] as const) {
         test(`Deploy leaves an unfinished JMS ${field.toLowerCase()} out of a ${dirty ? 'dirty' : 'clean'} ${editor} channel`, async ({ page }) => {
             const id = 'jms-property-deploy';
