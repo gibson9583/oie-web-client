@@ -209,6 +209,10 @@ function connectionTemplatesField() {
                     await warn(`The template "${templateLabel(name)}" no longer exists on the server.`, signal);
                     return;
                 }
+                if (tpl['@reference'] != null) {
+                    await warn('The web client cannot resolve the connection settings referenced by this template.', signal);
+                    return;
+                }
                 const connectionProperties = cloneMap(tpl.connectionProperties);
                 if (!connectionProperties) {
                     await warn(unsupportedJmsPropertyMap, signal);
@@ -347,8 +351,12 @@ function connectionTemplatesField() {
 }
 /* Connection fields shared by listener and sender. */
 function JmsConnectionForm({ properties, onChange, fields }) {
-    const templateField = React.useMemo(connectionTemplatesField, [properties]);
-    React.useEffect(() => templateField.mount(), [templateField]);
+    // Channel reads retain native references for a faithful write. The engine
+    // ignores any fields added beside a reference to another connector's bean.
+    const templateField = React.useMemo(() => properties['@reference'] == null ? connectionTemplatesField() : null, [properties]);
+    React.useEffect(() => templateField?.mount(), [templateField]);
+    if (!templateField)
+        return React.createElement("p", null, "This connector shares another connector\u2019s settings. Edit the original connector to change the shared settings.");
     return React.createElement(ConnectorForm, { properties: properties, onChange: onChange, fields: [
             { section: 'Connection Settings' },
             templateField,
@@ -405,6 +413,8 @@ const jmsListener = {
     // when not JNDI -> connection factory class required, plus client ID required only when the
     // destination is a durable Topic; destination name always required.
     validate(properties) {
+        if (properties?.['@reference'] != null)
+            return [];
         return requireFields(properties, [
             { key: 'jndiProviderUrl', label: 'Provider URL', when: usingJndi },
             { key: 'jndiInitialContextFactory', label: 'Initial Context Factory', when: usingJndi },
@@ -443,6 +453,8 @@ const jmsSender = {
     // when not JNDI -> connection factory class required; destination name always required.
     // (The durable-topic client ID requirement is listener-only.)
     validate(properties) {
+        if (properties?.['@reference'] != null)
+            return [];
         return requireFields(properties, [
             { key: 'jndiProviderUrl', label: 'Provider URL', when: usingJndi },
             { key: 'jndiInitialContextFactory', label: 'Initial Context Factory', when: usingJndi },

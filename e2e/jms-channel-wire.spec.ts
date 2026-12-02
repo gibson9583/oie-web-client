@@ -1,6 +1,7 @@
 import type { Request } from '@playwright/test';
 import { expect, test } from './base.js';
 import { mockEngine } from './mock.js';
+import { makeChannel } from './connector-fixtures.js';
 
 const id = 'jms-channel-exact-text';
 const route = `/channels/${id}`;
@@ -77,6 +78,63 @@ test('native JMS references survive channel and list reads and unrelated channel
     }
     expect(writes[0].body).toContain('<description>An unrelated edit</description>');
     expect(writes[1].body).toContain('<description>1.00</description>');
+});
+
+test('shared JMS destination settings stay read-only and retain their reference on a channel save', async ({ page }) => {
+    // Stock 4.7 retries this cyclic synchronized map in reference mode. A
+    // second destination sharing the first one's properties gets this path.
+    const alias = { '@class': senderClass, '@reference': '../../connector/properties' };
+    const sync = 'java.util.Collections$SynchronizedMap';
+    const connectionProperties = {
+        '@class': sync, '@serialization': 'custom',
+        'java.util.Collections_-SynchronizedMap': { default: {
+            m: { '@class': 'linked-hash-map', entry: { string: ['brokerURL', 'tcp://broker:61616'] } },
+            mutex: { '@class': sync, '@reference': '../../..' }
+        } }
+    };
+    let channel = makeChannel(id, { destination: { transportName: 'JMS Sender', properties: {
+        '@class': senderClass, '@version': '4.7.0', useJndi: false, connectionFactoryClass: 'cf.Shared',
+        connectionProperties, destinationName: 'orders', template: '${message.encodedData}'
+    } } });
+    const [first] = channel.destinationConnectors.connector;
+    channel.destinationConnectors.connector.push({ ...first, metaDataId: 2, name: 'Second', properties: alias });
+    channel.nextMetaDataId = 3;
+    let channelWrites = 0;
+    const templateWrites: string[] = [];
+    page.on('request', req => {
+        if (req.method() !== 'GET' && new URL(req.url()).pathname.includes('/connectors/jms/templates')) {
+            templateWrites.push(req.method());
+        }
+    });
+    await mockEngine(page, {
+        [`GET ${route}`]: () => ({ channel }),
+        'GET /connectors/jms/templates': { 'linked-hash-map': {} },
+        [`PUT ${route}`]: (req: Request) => {
+            channel = req.postDataJSON().channel;
+            channelWrites++;
+            return true;
+        }
+    });
+    await page.goto(`${route}/edit`);
+    await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
+    const factory = page.locator('input[data-fkey="connectionFactoryClass"]');
+    const template = page.getByRole('combobox', { name: 'Connection Template' });
+    await expect(factory).toHaveValue('cf.Shared');
+    await expect(page.getByPlaceholder('Value', { exact: true })).toHaveValue('tcp://broker:61616');
+    await expect(template).toBeEnabled();
+    await page.getByRole('cell', { name: 'JMS Sender', exact: true }).nth(1).click();
+    await expect(page.getByText('This connector shares another connector’s settings.', { exact: false })).toBeVisible();
+    await expect(factory).toHaveCount(0);
+    await expect(template).toHaveCount(0);
+    await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+    await page.getByPlaceholder('Describe what this channel does…').fill('Unrelated description change');
+    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    await expect.poll(() => channelWrites).toBe(1);
+    expect(channel.description).toBe('Unrelated description change');
+    const [original, shared] = channel.destinationConnectors.connector;
+    expect(original.properties.connectionProperties).toEqual(connectionProperties);
+    expect(shared.properties).toEqual(alias);
+    expect(templateWrites).toEqual([]);
 });
 
 test('one filtered XML list preserves engine order and exact JMS settings', async ({ page }) => {

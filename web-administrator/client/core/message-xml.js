@@ -85,6 +85,9 @@ export function parseMessageDocument(text) {
     return doc;
 }
 export function readXStreamElement(node, readScalar = scalar) {
+    return readElement(node, readScalar);
+}
+function readElement(node, readScalar, readChild) {
     // A null prototype keeps arbitrary engine map/metadata names, including
     // __proto__ and constructor, as data without invoking object setters.
     const result = Object.create(null);
@@ -92,7 +95,7 @@ export function readXStreamElement(node, readScalar = scalar) {
         result['@' + attribute.name] = attribute.value;
     for (const child of node.children) {
         const key = child.tagName;
-        const value = readXStreamElement(child, readScalar);
+        const value = readChild ? readChild(child) : readElement(child, readScalar);
         if (!Object.hasOwn(result, key))
             result[key] = value;
         else if (Array.isArray(result[key]))
@@ -109,6 +112,41 @@ export function readXStreamElement(node, readScalar = scalar) {
         result.$ = text;
     return result;
 }
+// OIE retries circular graphs with XStream's relative references. An alias of
+// an earlier, completed value can reuse that value. A back-reference to an
+// ancestor (e.g. a synchronized map's mutex) stays in its native wire form.
+function templateValueReader(root) {
+    const decoded = new Map();
+    function read(node, path) {
+        const reference = node.getAttribute('reference');
+        if (reference) {
+            const parts = path.split('/');
+            for (const step of reference.split('/')) {
+                if (step === '..')
+                    parts.pop();
+                else
+                    parts.push(step.replace(/\[1\]$/, ''));
+            }
+            const target = decoded.get(parts.join('/'));
+            if (target !== undefined) {
+                decoded.set(path, target);
+                return target;
+            }
+        }
+        const counts = new Map();
+        const value = readElement(node, scalar, child => {
+            const index = (counts.get(child.tagName) ?? 0) + 1;
+            counts.set(child.tagName, index);
+            return read(child, path + '/' + child.tagName + (index === 1 ? '' : `[${index}]`));
+        });
+        decoded.set(path, value);
+        return value;
+    }
+    return (node, entryIndex) => {
+        const entry = entryIndex === 0 ? 'entry' : `entry[${entryIndex + 1}]`;
+        return read(node, `${root.tagName}/${entry}/${node.tagName}`);
+    };
+}
 /** XStream Map<String, Object> in server order, with exact Java String keys and fields and nullable values. */
 export function parseStringObjectMapXml(text, expectedRoot) {
     const root = parseMessageDocument(text).documentElement;
@@ -116,7 +154,9 @@ export function parseStringObjectMapXml(text, expectedRoot) {
     if ((expectedRoot && root.tagName !== expectedRoot) || Array.from(root.childNodes).some(node => (node.nodeType === 3 || node.nodeType === 4) && node.textContent?.trim()))
         throw invalid();
     const entries = new Map();
-    for (const entry of root.children) {
+    const readValue = root.querySelector('[reference]') ? templateValueReader(root) : (node) => readXStreamElement(node);
+    for (let index = 0; index < root.children.length; index++) {
+        const entry = root.children[index];
         const [key, value] = entry.children;
         if (entry.tagName !== 'entry' || entry.children.length !== 2 || key.tagName !== 'string' || key.children.length)
             throw invalid();
@@ -127,7 +167,7 @@ export function parseStringObjectMapXml(text, expectedRoot) {
             entries.set(name, null);
             continue;
         }
-        const object = readXStreamElement(value);
+        const object = readValue(value, index);
         if (!object || typeof object !== 'object')
             throw invalid();
         entries.set(name, object);

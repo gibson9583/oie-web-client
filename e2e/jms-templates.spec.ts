@@ -35,7 +35,8 @@ function pause() {
 }
 
 type FailedReply = { __status: number; body: { message: string } };
-async function openPanel(page: Page, connector: Connector, templates: Templates, beforeReply?: (req: Request) => void | FailedReply | Promise<void | FailedReply>, initialProperties = {}) {
+type TemplateReply = void | FailedReply | string;
+async function openPanel(page: Page, connector: Connector, templates: Templates, beforeReply?: (req: Request) => TemplateReply | Promise<TemplateReply>, initialProperties = {}) {
     const source = connector === 'JMS Listener';
     const id = 'jms-templates';
     const settings = (name: Connector) => ({
@@ -375,6 +376,72 @@ const representedMaps = {
         'java.util.IdentityHashMap': { default: { size: '1' }, int: '1', string: broker } },
     singleton: { '@class': 'singleton-map', entry: { string: broker } }
 };
+
+test('restored JMS templates load and copy shared settings, property maps and backing maps', async ({ page }) => {
+    // A synchronized map's mutex makes stock OIE 4.7 retry with XStream
+    // references. These paths are from its serialized template list.
+    const sync = 'java.util.Collections$SynchronizedMap';
+    const original = { ...template('cf.original'), connectionProperties: {
+        '@class': sync, '@serialization': 'custom', 'java.util.Collections_-SynchronizedMap': { default: {
+            m: backing, mutex: { '@class': sync, '@reference': '../../..' }
+        } }
+    } };
+    const entries = [
+        { string: 'Unrelated', [JMS]: template('cf.other') },
+        { string: 'Original', [JMS]: original },
+        { string: 'Alias', [JMS]: { '@reference': `../../entry[2]/${JMS}` } },
+        { string: 'Map Alias', [JMS]: { ...template('cf.map'), connectionProperties: {
+            '@class': sync, '@reference': `../../../entry[2]/${JMS}/connectionProperties`
+        } } },
+        { string: 'Backing Alias', [JMS]: { ...template('cf.backing'), connectionProperties: {
+            '@class': 'java.util.Collections$UnmodifiableMap', m: { '@class': 'linked-hash-map',
+                '@reference': `../../../../entry[2]/${JMS}/connectionProperties/java.util.Collections_-SynchronizedMap/default/m` }
+        } } }
+    ];
+    const xml = fixtureXml('linked-hash-map', { entry: entries });
+    const templates: Templates = new Map();
+    const picker = await openPanel(page, 'JMS Listener', templates, req => req.method() === 'GET' ? xml : undefined);
+    const controls = picker.locator('..');
+    const dialog = page.getByRole('dialog');
+    for (const [name, factory] of [['Alias', 'cf.original'], ['Map Alias', 'cf.map'], ['Backing Alias', 'cf.backing']]) {
+        await picker.selectOption(name);
+        await controls.getByRole('button', { name: 'Load', exact: true }).click();
+        await dialog.getByRole('button', { name: 'Load', exact: true }).click();
+        await expect(page.locator('[data-fkey="connectionFactoryClass"]').first()).toHaveValue(factory);
+        await expect(page.getByPlaceholder('Name', { exact: true })).toHaveValue(broker[0]);
+        await expect(page.getByPlaceholder('Value', { exact: true })).toHaveValue(broker[1]);
+        const copy = `Copy of ${name}`;
+        await controls.getByRole('button', { name: 'Save', exact: true }).click();
+        await dialog.getByRole('textbox').fill(copy);
+        await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+        await expect(picker).toHaveValue(copy);
+        expect(templates.get(copy)).toMatchObject({ connectionFactoryClass: factory, connectionProperties: backing });
+    }
+});
+
+test('an unresolved JMS template reference leaves the current connection settings intact', async ({ page }) => {
+    const current = { ...template('cf.keep', [broker]), useJndi: true, jndiProviderUrl: 'jnp://broker.example:1099',
+        jndiInitialContextFactory: 'ctx.keep', jndiConnectionFactoryName: 'jms/Keep' };
+    const xml = fixtureXml('linked-hash-map', { entry: {
+        string: 'Unavailable', [JMS]: { '@reference': `../../entry[9]/${JMS}` }
+    } });
+    const templates: Templates = new Map();
+    const picker = await openPanel(page, 'JMS Sender', templates, req => req.method() === 'GET' ? xml : undefined, current);
+    const controls = picker.locator('..');
+    await picker.selectOption('Unavailable');
+    await controls.getByRole('button', { name: 'Load', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: 'Load', exact: true }).click();
+    await expect(dialog).toContainText(/reference/i);
+    await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toHaveCount(0);
+    await controls.getByRole('button', { name: 'Save', exact: true }).click();
+    await dialog.getByRole('textbox').fill('Current Settings');
+    await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(picker).toHaveValue('Current Settings');
+    expect(templates.get('Current Settings')).toMatchObject(current);
+});
+
 for (const [kind, map] of Object.entries(representedMaps)) {
     test(`JMS copies and edits the stock ${kind} map without losing rows`, async ({ page }) => {
         const imported = { ...template('cf.imported'), connectionProperties: map };
