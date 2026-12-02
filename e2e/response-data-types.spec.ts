@@ -27,7 +27,7 @@ async function open(page: any, prepare?: (channel: any) => void) {
     }
     channel.sourceConnector.transformer.inboundProperties.batchProperties = {
         '@class': 'com.mirth.connect.plugins.datatypes.raw.RawBatchProperties', '@version': '4.6.0',
-        splitType: 'JavaScript', batchScript: null,
+        splitType: 'JavaScript', batchScript: '',
     };
     prepare?.(channel);
     const initial = structuredClone(channel);

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import api from './api.js';
+import { decodeChannelTemplates } from './oie.js';
 import { channelEditState, loadChannelForEdit, saveChannelModel, updateChannelWithConflict } from './channel-save.js';
 import { captureEngineSession, discardEngineResponses } from './engine-fetch.js';
 
@@ -7,13 +9,14 @@ const original = () => ({ id: 'one', name: 'Original', revision: 3, pluginField:
 let server = original(), readFails = false, writeFails = false, loseAfterWrite = false, accepted = true, retainRevision = false;
 let readbackFailure = null, nextReadbackFailure = null;
 const writes = [];
+api.channels.get = async () => {
+    const failure = nextReadbackFailure;
+    nextReadbackFailure = null;
+    if (failure === 'session ended') discardEngineResponses();
+    if (readFails || failure === 'unavailable') throw new Error('offline');
+    return server && decodeChannelTemplates(structuredClone(server));
+};
 globalThis.fetch = async (url, init) => {
-    if (init.method === 'GET') {
-        const failure = nextReadbackFailure;
-        nextReadbackFailure = null;
-        if (failure === 'session ended') discardEngineResponses();
-        return readFails || failure === 'unavailable' ? new Response('offline', { status: 503 }) : Response.json({ channel: server });
-    }
     const submitted = JSON.parse(init.body).channel;
     writes.push({ url: String(url), submitted });
     if (writeFails) throw new Error('lost response');
@@ -135,7 +138,7 @@ assert.equal(await saveChannelModel(unknown, { ...allow, confirmCreationRetry: a
 assert.equal(writes.length, beforeRetry + 1);
 console.log('channel-save: partial-stage retry, lost creation receipt, later edits and explicit unknown-outcome retry passed');
 
-// Engine JSON collapses singleton collection elements, without changing the
+// Reading one repeated XML child yields a singleton, without changing the
 // Java model. Keep identity, timestamps, actual content and ordering strict.
 for (const mismatch of [null, 'content', 'timestamp', 'identity', 'order']) {
     server = null;
@@ -216,13 +219,17 @@ for (const mismatch of [null, 'column', 'missing wrapper', 'null child', 'attrib
 }
 console.log('channel-save: empty collections, attributes and scalar/missing-field rejection boundaries passed');
 
-// AutoPrimitiveTarget converts only exact non-attribute JSON primitive text.
-// Other lexical forms must stay distinct; do not coerce with Number()/trim().
+// Form primitives and their exact XML text agree. Java Strings retain their spelling.
+const createChannel = api.channels.create;
+api.channels.create = async submitted => {
+    server = { ...structuredClone(submitted), revision: 1 };
+    writes.push({ url: '/channels', submitted });
+    throw new Error('lost create response');
+};
 for (const [submitted, persisted] of [
-    ['123', 123], ['-0', 0], ['12.50', 12.5], ['1e3', 1000], ['-2.5E-2', -0.025],
-    ['true', true], ['false', false], ['null', null],
-    ['first\rsecond', 'first\nsecond'], ['first\r\nsecond', 'first\nsecond'],
-    ['9007199254740993', 9007199254740992],
+    ['123', 123], ['true', true], ['false', false],
+    ...['-0', '12.50', '1e3', '-2.5E-2', 'null', 'first\rsecond', 'first\r\nsecond',
+        '9007199254740993'].map(value => [value, value]),
     ...['001', '+1', '1.', 'TRUE', ' false ', 'null\n', '123\n', '123\r', 'NaN', 'Infinity', '[1]', '{"x":1}'].map(value => [value, value])
 ]) {
     server = null;
@@ -240,7 +247,9 @@ for (const [submitted, persisted] of [
     assert.equal(scalar.description, submitted, 'comparison leaves submitted text intact');
     assert.equal(scalar.pluginField['@text'], submitted);
 }
-for (const [submitted, persisted] of [['001', 1], ['+1', 1], ['123\n', 123], ['123\r', 123], ['true', false], ['null', 'Null'], ['123', 124]]) {
+for (const [submitted, persisted] of [['001', 1], ['+1', 1], ['123\n', 123], ['123\r', 123], ['true', false], ['null', 'Null'], ['123', 124],
+    ['-0', 0], ['12.50', 12.5], ['1e3', 1000], ['null', null], ['9007199254740993', 9007199254740992],
+    ['first\rsecond', 'first\nsecond'], ['first\r\nsecond', 'first\nsecond']]) {
     server = null;
     const scalar = { id: 'changed-scalar', description: submitted, revision: 0 };
     channelEditState(scalar, true);
@@ -253,6 +262,7 @@ for (const [submitted, persisted] of [['001', 1], ['+1', 1], ['123\n', 123], ['1
     assert.equal(writes.length, before);
 }
 console.log('channel-save: exact scalar text recovery and lexical/content rejection boundaries passed');
+api.channels.create = createChannel;
 
 for (const changed of [false, true]) {
     server = null;
@@ -331,14 +341,13 @@ console.log('channel-save: readback availability and session cancellation preser
 function conflictAttempt({ firstResult = false, retryResult = true, userId = 4,
     latest = original(), consent = true, readFailure, writeFailure, invalidateAt } = {}) {
     const events = [];
-    globalThis.fetch = async (url, init) => {
-        assert.equal(init.method, 'GET', 'conflict resolution only reads the latest channel');
-        assert.match(String(url), /\/channels\/one(?:\?|$)/);
+    api.channels.get = async id => {
+        assert.equal(id, 'one');
         events.push('read');
         if (invalidateAt === 'read') discardEngineResponses();
         if (readFailure instanceof Error) throw readFailure;
-        if (readFailure) return new Response('latest channel unavailable', { status: readFailure });
-        return Response.json({ channel: latest });
+        if (readFailure) throw Object.assign(new Error('latest channel unavailable'), { status: readFailure });
+        return structuredClone(latest);
     };
     const assertSession = captureEngineSession();
     if (invalidateAt === 'before') discardEngineResponses();
@@ -426,8 +435,8 @@ console.log('channel-save: shared conflict receipts, saver identity, cancellatio
 // dropping that prerequisite only for a confirmed overriding retry.
 let editorServer = original();
 const editorWrites = [];
+api.channels.get = async () => structuredClone(editorServer);
 globalThis.fetch = async (url, init) => {
-    if (init.method === 'GET') return Response.json({ channel: editorServer });
     const query = new URL(String(url), 'https://engine.invalid').searchParams;
     editorWrites.push(query);
     if (query.get('override') === 'false') return Response.json(false);

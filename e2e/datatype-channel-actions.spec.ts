@@ -26,16 +26,16 @@ function legacyChannel() {
     return channel;
 }
 
-function expectNormalized(channel: any) {
+function expectNormalized(channel: any, input: 'json' | 'xml' = 'json') {
     const destination = Array.isArray(channel.destinationConnectors.connector)
         ? channel.destinationConnectors.connector[0] : channel.destinationConnectors.connector;
     for (const connector of [channel.sourceConnector, destination]) {
         for (const transformer of [connector.transformer, connector.responseTransformer].filter(Boolean)) {
             for (const side of ['inbound', 'outbound']) {
                 const props = transformer[`${side}Properties`];
-                expect(props.future).toEqual({ keep: true });
-                expect(props.serializationProperties.unknown).toBe(42);
-                expect(props.deserializationProperties).toEqual({ optional: null });
+                expect(props.future).toEqual({ keep: input === 'xml' ? 'true' : true });
+                expect(props.serializationProperties.unknown).toBe(input === 'xml' ? '42' : 42);
+                expect(props.deserializationProperties).toEqual({ optional: input === 'xml' ? '' : null });
                 if (transformer === channel.sourceConnector.transformer && side === 'outbound') {
                     expect(props.serializationProperties.columnWidths).toEqual({ int: [5, 3] });
                     expect(props.serializationProperties.columnNames).toEqual({ string: ['ª', 'µ', 'º'] });
@@ -170,7 +170,7 @@ test('Clone normalizes its isolated model and preserves the source channel', asy
     expect(writes[0].id).not.toBe(source.id);
     expect(writes[0].name).toBe(`${source.name} copy`);
     expect(writes[0].revision).toBe(0);
-    expectNormalized(writes[0]);
+    expectNormalized(writes[0], 'xml');
     expect(await page.evaluate(() => {
         const captured = (window as any).__cloneSource;
         return captured && JSON.stringify(captured.value) === captured.before;

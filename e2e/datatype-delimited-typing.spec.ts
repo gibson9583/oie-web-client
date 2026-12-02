@@ -1,12 +1,12 @@
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
-import { makeChannel } from './connector-fixtures.js';
+import { fixtureDestinations, makeChannel } from './connector-fixtures.js';
 import type { Locator, Page } from '@playwright/test';
 
 const PKG = 'com.mirth.connect.plugins.datatypes.delimited';
 const properties = () => ({
-    '@class': `${PKG}.DelimitedDataTypeProperties`, '@version': '4.6.0', future: { keep: true },
-    serializationProperties: { '@class': `${PKG}.DelimitedSerializationProperties`, columnDelimiter: ',', recordDelimiter: '\\n', future: 17 },
+    '@class': `${PKG}.DelimitedDataTypeProperties`, '@version': '4.6.0', future: { keep: 'true' },
+    serializationProperties: { '@class': `${PKG}.DelimitedSerializationProperties`, columnDelimiter: ',', recordDelimiter: '\\n', future: '17' },
     deserializationProperties: { '@class': `${PKG}.DelimitedDeserializationProperties`, columnDelimiter: ',', recordDelimiter: '\\n' },
 });
 async function setup(page: Page, surface = 'edit', loaded = false) {
@@ -53,8 +53,8 @@ async function typeLists(host: Page | Locator) {
     await expect(names(host)).toHaveValue('lastName,firstName');
 }
 function expectLists(properties: any) {
-    expect(properties).toMatchObject({ future: { keep: true }, serializationProperties: {
-        columnWidths: { int: [10, 20] }, columnNames: { string: ['lastName', 'firstName'] }, future: 17,
+    expect(properties).toMatchObject({ future: { keep: 'true' }, serializationProperties: {
+        columnWidths: { int: [10, 20] }, columnNames: { string: ['lastName', 'firstName'] }, future: '17',
     } });
 }
 
@@ -88,9 +88,9 @@ test('appending and replacing middle entries preserves caret, attributes, and si
     const saved = (await save(page, writes)).sourceConnector.transformer.inboundProperties;
     expect(saved.serializationProperties).toMatchObject({
         columnWidths: { int: [10, 25, 30], '@class': 'int-array', '@future': 'widths' },
-        columnNames: { string: ['first', 'middle', 'third'], '@class': 'string-array', '@future': 'names' }, future: 17,
+        columnNames: { string: ['first', 'middle', 'third'], '@class': 'string-array', '@future': 'names' }, future: '17',
     });
-    expect(saved.future).toEqual({ keep: true });
+    expect(saved.future).toEqual({ keep: 'true' });
 });
 
 test('invalid typed lists survive remount, can be corrected, and Cancel and clear retain their contracts', async ({ page }) => {
@@ -124,7 +124,7 @@ test('invalid typed lists survive remount, can be corrected, and Cancel and clea
     const saved = (await save(page, writes)).sourceConnector.transformer.inboundProperties.serializationProperties;
     expect(saved).not.toHaveProperty('columnWidths');
     expect(saved).not.toHaveProperty('columnNames');
-    expect(saved.future).toBe(17);
+    expect(saved.future).toBe('17');
 });
 
 for (const surface of ['transformer/0', 'response/1', 'guided']) {
@@ -151,7 +151,7 @@ for (const surface of ['transformer/0', 'response/1', 'guided']) {
             await page.getByRole('button', { name: 'Back to Channel', exact: true }).click();
         }
         const saved = await save(page, writes);
-        const transformer = surface === 'response/1' ? saved.destinationConnectors.connector[0].responseTransformer
+        const transformer = surface === 'response/1' ? fixtureDestinations(saved)[0].responseTransformer
             : saved.sourceConnector.transformer;
         expectLists(transformer.inboundProperties);
     });

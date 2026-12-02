@@ -168,14 +168,15 @@ let invalidName;
 try { await api.channels.create(responseChannel('bad\0key')); } catch (error) { invalidName = error; }
 ok(/engine cannot reload/.test(invalidName?.message), 'unreloadable XML control names fail before saving');
 ok(lastInit === writesBeforeInvalid, 'invalid response name sends no write');
-crChannel.description = 'bad\0description';
-let invalidField;
-try { await api.channels.update('response-channel', crChannel); } catch (error) { invalidField = error; }
-ok(/engine cannot reload/.test(invalidField?.message), 'rare XML writes also reject invalid controls in other channel fields');
-ok(lastInit === writesBeforeInvalid, 'invalid XML field sends no write');
+const nativeDescription = responseChannel('ordinary');
+nativeDescription.description = 'stored\0description';
+await api.channels.update('response-channel', nativeDescription);
+ok(new Headers(lastInit.headers).get('Content-Type') === 'application/xml', 'a native control anywhere in the channel selects XML');
+ok(lastInit.body.includes('<description>stored&#0;description</description>'), 'native XML preserves a stored NUL in the description');
+const lastValidWrite = lastInit;
 let invalidSurrogate;
 try { await api.channels.create(responseChannel('bad\ud800key\r')); } catch (error) { invalidSurrogate = error; }
-ok(/engine cannot reload/.test(invalidSurrogate?.message) && lastInit === writesBeforeInvalid, 'unpaired surrogates fail before UTF-8 can replace them');
+ok(/engine cannot reload/.test(invalidSurrogate?.message) && lastInit === lastValidWrite, 'unpaired surrogates fail before UTF-8 can replace them');
 await api.channels.create(responseChannel('😀\r'));
 ok(lastInit.body.includes('<responseVariable>😀&#13;</responseVariable>'), 'valid supplementary characters remain supported');
 

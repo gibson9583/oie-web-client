@@ -71,8 +71,8 @@ export interface UsersApi {
 }
 export interface ChannelsApi {
     list(channelIds?: string | string[], pollingOnly?: boolean): Promise<WireChannel[]>;
-    /** Returns the RAW engine shape (see `WireChannel`) — read destinations via `destinationsOf`. */
-    get(channelId: string): Promise<WireChannel>;
+    /** Returns the raw engine shape, or null when the engine returns no channel. */
+    get(channelId: string): Promise<WireChannel | null>;
     tags(channelId: string): Promise<ChannelTag[]>;
     create(channel: WireChannel | Channel | OieObject): Promise<Json>;
     /**

@@ -2,7 +2,7 @@ import type { Page, Request } from '@playwright/test';
 import { test, expect } from './base.js';
 import { login, mockEngine } from './mock.js';
 import { SAMPLE_CHANNELS, SAMPLE_STATUSES } from './fixtures.js';
-import { makeChannel } from './connector-fixtures.js';
+import { CASES, makeChannel } from './connector-fixtures.js';
 
 // These exercise a client lifecycle bug: an engine request can take arbitrarily
 // long, while route changes destroy and recreate the Channels component. Gates
@@ -800,6 +800,55 @@ test('a full page reload does not restore the in-memory channel snapshot', async
         await finishChannels(page, held);
         await loaded(page);
     } finally { held.release(); }
+});
+
+test('filtered channel lists and current definitions use one XML read each and preserve exact text through save', async ({ page }) => {
+    const ids = ['c024448d-2534-4d50-90c4-9b58ed9a815b', '8ba5cd50-2812-4337-a82e-2e7ad8c4a30e'];
+    const reader = CASES.find(connector => connector.name === 'File Reader')!;
+    const channels = ids.map((id, index) => {
+        const source = { transportName: reader.name, properties: { ...reader.properties(), fileFilter: index ? '1.0' : '1.00' } };
+        const channel = makeChannel(id, { source });
+        channel.description = 'first\r\nsecond\x1fthird';
+        return channel;
+    });
+    const requests: Array<[string, string]> = [];
+    let savedXml: string | null = null;
+    await mockEngine(page, {
+        'GET /channels': () => ({ list: { channel: [channels[1], channels[0]] } }),
+        [`GET /channels/${ids[0]}`]: () => ({ channel: { ...channels[0], name: 'null', revision: 4 } }),
+        [`PUT /channels/${ids[0]}`]: (request: Request) => {
+            expect(request.headers()['content-type']).toBe('application/xml');
+            savedXml = request.postData();
+            return true;
+        }
+    });
+    await page.goto('/events');
+    page.on('request', request => {
+        const { pathname, search } = new URL(request.url());
+        if (request.method() === 'GET' && (pathname === '/api/channels' || ids.some(id => pathname === `/api/channels/${id}`))) {
+            requests.push([pathname + search, request.headers().accept]);
+        }
+    });
+    const { list, current } = await page.evaluate(async ids => {
+        const { channels } = await import(String('/core/api.js'));
+        const list = await channels.list(ids, true);
+        const current = await channels.get(ids[0]);
+        await channels.update(ids[0], { ...current, name: 'Edited file reader' });
+        return { list, current };
+    }, ids);
+    expect(requests).toEqual([
+        [`/api/channels?channelId=${ids[0]}&channelId=${ids[1]}&pollingOnly=true`, 'application/xml'],
+        [`/api/channels/${ids[0]}`, 'application/xml']
+    ]);
+    expect(list.map((channel: any) => [channel.id, channel.revision, channel.sourceConnector.properties.fileFilter]))
+        .toEqual([[ids[1], 3, '1.0'], [ids[0], 3, '1.00']]);
+    expect(current).toMatchObject({
+        id: ids[0], name: 'null', revision: 4, description: channels[0].description,
+        sourceConnector: { enabled: true, properties: { fileFilter: '1.00', anonymous: true } }
+    });
+    expect(list[1].description).toBe(channels[0].description);
+    expect(savedXml).toContain('<name>Edited file reader</name>');
+    expect(savedXml).toContain('<description>first&#13;&#10;second&#31;third</description>');
 });
 
 test('Clone reads the current source model before writing its independent copy', async ({ page }) => {

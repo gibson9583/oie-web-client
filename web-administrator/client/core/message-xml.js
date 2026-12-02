@@ -78,38 +78,41 @@ export function parseMessageDocument(text) {
                 child.nodeValue = restore(child.nodeValue || '');
         }
     };
-    walk(root);
+    // Most channel lists contain no protected characters. Their validated DOM
+    // can go straight to the model reader without a second tree traversal.
+    if (xml.includes('\uE000'))
+        walk(root);
     return doc;
+}
+export function readXStreamElement(node, readScalar = scalar) {
+    // A null prototype keeps arbitrary engine map/metadata names, including
+    // __proto__ and constructor, as data without invoking object setters.
+    const result = Object.create(null);
+    for (const attribute of node.attributes)
+        result['@' + attribute.name] = attribute.value;
+    for (const child of node.children) {
+        const key = child.tagName;
+        const value = readXStreamElement(child, readScalar);
+        if (!Object.hasOwn(result, key))
+            result[key] = value;
+        else if (Array.isArray(result[key]))
+            result[key].push(value);
+        else
+            result[key] = [result[key], value];
+    }
+    const text = Array.from(node.childNodes)
+        .filter(child => child.nodeType === 3 || child.nodeType === 4)
+        .map(child => child.textContent || '').join('');
+    if (!node.children.length && !node.attributes.length)
+        return readScalar(node, text);
+    if (text && (!node.children.length || text.trim()))
+        result.$ = text;
+    return result;
 }
 function parseMessageElement(root) {
     if (root.tagName !== 'message')
         throw new Error('Engine returned invalid message XML');
-    const read = (node) => {
-        // A null prototype keeps arbitrary engine map/metadata names, including
-        // __proto__ and constructor, as data without invoking object setters.
-        const result = Object.create(null);
-        for (const attribute of node.attributes)
-            result['@' + attribute.name] = attribute.value;
-        for (const child of node.children) {
-            const key = child.tagName;
-            const value = read(child);
-            if (!Object.hasOwn(result, key))
-                result[key] = value;
-            else if (Array.isArray(result[key]))
-                result[key].push(value);
-            else
-                result[key] = [result[key], value];
-        }
-        const text = Array.from(node.childNodes)
-            .filter(child => child.nodeType === 3 || child.nodeType === 4)
-            .map(child => child.textContent || '').join('');
-        if (!node.children.length && !node.attributes.length)
-            return scalar(node, text);
-        if (text && (!node.children.length || text.trim()))
-            result.$ = text;
-        return result;
-    };
-    const result = read(root);
+    const result = readXStreamElement(root);
     if (!result || typeof result !== 'object')
         throw new Error('Engine returned invalid message XML');
     return result;

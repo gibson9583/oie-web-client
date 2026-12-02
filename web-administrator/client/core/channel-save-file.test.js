@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import api from './api.js';
 import { channelEditState, loadChannelForEdit, saveChannelModel } from './channel-save.js';
 
 const file = (transportName, scheme, anonymous, username, password) => ({
@@ -18,8 +19,8 @@ const writes = [];
 let fail = false;
 let loseCreate = false;
 let duringPut = null;
+api.channels.get = async () => structuredClone(server);
 globalThis.fetch = async (_url, init) => {
-    if (init.method === 'GET') return Response.json({ channel: server });
     const submitted = JSON.parse(init.body).channel;
     writes.push(structuredClone(submitted));
     if (duringPut) { const edit = duringPut; duringPut = null; edit(); }

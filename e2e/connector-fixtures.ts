@@ -31,7 +31,7 @@ export const sourceConnectorProperties = (overrides = {}) => ({
 export const destinationConnectorProperties = (overrides = {}) => ({
     '@version': V, queueEnabled: false, sendFirst: false, retryIntervalMillis: 10000,
     regenerateTemplate: false, retryCount: 0, rotate: false, includeFilterTransformer: false,
-    threadCount: 1, threadAssignmentVariable: null, validateResponse: false, reattachAttachments: true,
+    threadCount: 1, threadAssignmentVariable: '', validateResponse: false, reattachAttachments: true,
     resourceIds: RESOURCE_IDS(), queueBufferSize: 1000, ...overrides
 });
 
@@ -239,6 +239,11 @@ export const CASES = [
     { name: 'Document Writer', mode: 'DESTINATION', class: 'com.mirth.connect.connectors.doc.DocumentDispatcherProperties', properties: docDispatcher, edit: { key: 'outputPattern', value: 'edited.pdf' } },
 ];
 
+export function fixtureDestinations(channel: any): any[] {
+    const connectors = channel.destinationConnectors?.connector;
+    return ([] as any[]).concat(connectors ?? []);
+}
+
 /* Build a channel with `conn` ({ transportName, properties }) plugged in as the
    source or single destination; the other side is a plain VM connector. */
 export function makeChannel(id: any, { source, destination }: any = {}): any {
@@ -248,15 +253,15 @@ export function makeChannel(id: any, { source, destination }: any = {}): any {
         '@version': V, id, nextMetaDataId: 2, name: `RT ${id}`, description: 'desc', revision: 3,
         sourceConnector: {
             '@version': V, metaDataId: 0, name: 'sourceConnector', properties: src.properties,
-            transformer: { '@version': V, elements: '', inboundTemplate: '', outboundTemplate: '', inboundDataType: 'HL7V2', outboundDataType: 'HL7V2', inboundProperties: null, outboundProperties: null },
-            filter: { '@version': V, elements: '' },
+            transformer: { '@version': V, elements: null, inboundTemplate: '', outboundTemplate: '', inboundDataType: 'HL7V2', outboundDataType: 'HL7V2' },
+            filter: { '@version': V, elements: null },
             transportName: src.transportName, mode: 'SOURCE', enabled: true, waitForPrevious: true
         },
         destinationConnectors: { connector: [{
             '@version': V, metaDataId: 1, name: 'Destination 1', properties: dst.properties,
-            transformer: { '@version': V, elements: '', inboundDataType: 'HL7V2', outboundDataType: 'HL7V2', inboundProperties: null, outboundProperties: null },
-            responseTransformer: { '@version': V, elements: '', inboundDataType: 'HL7V2', outboundDataType: 'HL7V2', inboundProperties: null, outboundProperties: null },
-            filter: { '@version': V, elements: '' },
+            transformer: { '@version': V, elements: null, inboundDataType: 'HL7V2', outboundDataType: 'HL7V2' },
+            responseTransformer: { '@version': V, elements: null, inboundDataType: 'HL7V2', outboundDataType: 'HL7V2' },
+            filter: { '@version': V, elements: null },
             transportName: dst.transportName, mode: 'DESTINATION', enabled: true, waitForPrevious: true
         }] },
         preprocessingScript: 'return message;', postprocessingScript: 'return;', deployScript: 'return;', undeployScript: 'return;',

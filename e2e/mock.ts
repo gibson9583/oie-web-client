@@ -3,7 +3,7 @@ import { DEFAULT_FIXTURES } from './fixtures.js';
 // These engine reads negotiate XML to preserve Java String fields that the
 // engine's JSON bridge treats as primitives. Keep JSON fixtures available for
 // their other consumers; individual wire-contract tests can provide raw XML.
-function fixtureXml(tag: string, value: any): string {
+export function fixtureXml(tag: string, value: any): string {
     if (Array.isArray(value)) return value.map(item => fixtureXml(tag, item)).join('');
     const escape = (text: any) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\r]/g, c => `&#x${c.charCodeAt(0).toString(16)};`);
@@ -13,7 +13,7 @@ function fixtureXml(tag: string, value: any): string {
     const content = typeof value === 'object'
         ? entries.filter(([key]) => !key.startsWith('@')).map(([key, child]) => key === '$' ? escape(child) : fixtureXml(key, child)).join('')
         : escape(value);
-    return `<${tag}${attributes}>${content}</${tag}>`;
+    return content ? `<${tag}${attributes}>${content}</${tag}>` : `<${tag}${attributes}/>`;
 }
 
 /*
@@ -59,6 +59,11 @@ export async function mockEngine(page: any, overrides = {}) {
         }
 
         if (typeof fx === 'function') fx = await fx(req);
+        const wantsXml = req.method() === 'GET' && req.headers().accept?.includes('application/xml');
+        if (wantsXml && /^\/channels\/[^/]+$/.test(path)
+            && (fx == null || fx === '' || fx.channel === null || fx.__status === 204)) {
+            return route.fulfill({ status: 204 });
+        }
         if (fx === undefined) {
             if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method())) {
                 const message = `Unexpected engine mutation: ${queryKey}\nBody: ${req.postData() ?? '<empty>'}`;
@@ -68,13 +73,19 @@ export async function mockEngine(page: any, overrides = {}) {
             return route.fulfill({ status: 200, contentType: 'text/plain', body: '' });
         }
         if (typeof fx === 'string') {
-            return route.fulfill({ status: 200, contentType: 'text/plain', body: fx });
+            return route.fulfill({ status: 200, contentType: wantsXml ? 'application/xml' : 'text/plain', body: fx });
         }
         if (fx && fx.__status) {
             return route.fulfill({ status: fx.__status, contentType: 'application/json', body: JSON.stringify(fx.body ?? {}) });
         }
-        if (req.method() === 'GET' && req.headers().accept?.includes('application/xml')
-            && (path === '/server/globalScripts' || path === '/server/channelTags' || /^\/channels(?:\/[^/]+)?$/.test(path) || /^\/channels\/[^/]+\/status$/.test(path) || /^\/channels\/[^/]+\/messages(?:\/[^/]+)?$/.test(path))) {
+        if (wantsXml
+            && (path === '/server/globalScripts' || path === '/server/channelTags'
+                || /^\/channels(?:\/[^/]+)?$/.test(path) || /^\/channels\/[^/]+\/status$/.test(path) || /^\/channels\/[^/]+\/messages(?:\/[^/]+)?$/.test(path))) {
+            if (path === '/channels') {
+                const list = fx && Object.hasOwn(fx, 'list') ? fx.list : fx;
+                return route.fulfill({ status: 200, contentType: 'application/xml',
+                    body: fixtureXml('list', Array.isArray(list) ? { channel: list } : list) });
+            }
             if (/^\/channels\/[^/]+\/messages\/maxMessageId$/.test(path)) {
                 return route.fulfill({ status: 200, contentType: 'application/xml', body: fixtureXml('long', fx.long ?? fx) });
             }

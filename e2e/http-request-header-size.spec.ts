@@ -22,12 +22,6 @@ async function setup(page: Page, version: string, value?: string) {
             state.writes.push(submitted);
             if (state.fail) return { __status: 503, body: { error: 'Temporary save failure' } };
             stored = structuredClone(submitted);
-            // The real XML reader normalizes numeric String fields to numbers.
-            // Keep templates intact while exercising that shipped read shape.
-            const size = stored.sourceConnector.properties[key];
-            if (typeof size === 'string' && /^\+?\d+$/.test(size)) {
-                stored.sourceConnector.properties[key] = Number(size);
-            }
             return true;
         }
     });
@@ -90,7 +84,7 @@ test('4.7 preserves template expressions and numeric limits through save and reo
         expect(state.writes.at(-1).sourceConnector.properties[key]).toBe(value);
         await page.reload();
         await page.getByRole('tab', { name: 'Source', exact: true }).click();
-        await expect(input(page)).toHaveValue(value.includes('$') ? value : String(Number(value)));
+        await expect(input(page)).toHaveValue(value);
     }
 });
 
