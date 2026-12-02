@@ -2,6 +2,7 @@
 import api from './api.js';
 import { encodeChannelTemplates } from './oie.js';
 import { captureEngineSession } from './engine-fetch.js';
+import { detachSharedJmsMaps } from './jms-properties.js';
 import { normalizeChannelDataTypeArrays } from './datatype-arrays.js';
 const sessions = new WeakMap();
 const clone = (value) => JSON.parse(JSON.stringify(value));
@@ -85,7 +86,8 @@ export async function loadChannelForEdit(id) {
     if (!channel || channel.id !== id)
         throw new Error(`Channel ${id} was not found.`);
     const baseline = fingerprint(channel);
-    sessions.set(channel, { isNew: false, baseline, workingBaseline: baseline, saving: false });
+    const workingBaseline = detachSharedJmsMaps(channel) ? fingerprint(channel) : baseline;
+    sessions.set(channel, { isNew: false, baseline, workingBaseline, saving: false });
     return channel;
 }
 /** Identity follows the working model through classic, wizard and subeditors.
@@ -93,6 +95,7 @@ export async function loadChannelForEdit(id) {
 export function channelEditState(channel, isNew = false) {
     let state = sessions.get(channel);
     if (!state) {
+        detachSharedJmsMaps(channel);
         state = { isNew, baseline: null, workingBaseline: null, saving: false };
         sessions.set(channel, state);
     }

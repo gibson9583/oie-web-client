@@ -1,7 +1,7 @@
 import type { Request } from '@playwright/test';
 import { expect, test } from './base.js';
 import { mockEngine } from './mock.js';
-import { makeChannel } from './connector-fixtures.js';
+import { CASES, fixtureDestinations, makeChannel } from './connector-fixtures.js';
 
 const id = 'jms-channel-exact-text';
 const route = `/channels/${id}`;
@@ -136,6 +136,67 @@ test('shared JMS destination settings stay read-only and retain their reference 
     expect(shared.properties).toEqual(alias);
     expect(templateWrites).toEqual([]);
 });
+
+for (const change of ['edit', 'load']) {
+    test(`a source property ${change} preserves the destination's shared broker settings`, async ({ page }) => {
+        const sync = 'java.util.Collections$SynchronizedMap';
+        const broker = ['brokerURL', 'tcp://shared.example:61616'];
+        const connector = (name: string, map: object) => ({ transportName: name, properties: {
+            ...CASES.find(connector => connector.name === name)!.properties(), connectionProperties: map
+        } });
+        let channel = makeChannel(id, {
+            source: connector('JMS Listener', {
+                '@class': sync, '@serialization': 'custom', 'java.util.Collections_-SynchronizedMap': { default: {
+                    m: { '@class': 'linked-hash-map', entry: { string: broker } }, mutex: { '@class': sync, '@reference': '../../..' }
+                } }
+            }),
+            destination: connector('JMS Sender', { '@class': 'linked-hash-map',
+                '@reference': '../../../../sourceConnector/properties/connectionProperties/java.util.Collections_-SynchronizedMap/default/m' })
+        });
+        const writes: any[] = [], copies: any[] = [];
+        await mockEngine(page, {
+            [`GET ${route}`]: () => ({ channel }),
+            [`PUT ${route}`]: (req: Request) => {
+                channel = req.postDataJSON().channel;
+                writes.push(channel);
+                return true;
+            },
+            'GET /connectors/jms/templates': { 'linked-hash-map': {} },
+            'PUT /connectors/jms/templates/Copy': (req: Request) => {
+                copies.push(req.postDataJSON()['com.mirth.connect.connectors.jms.JmsConnectorProperties']);
+                return { set: { string: 'Copy' } };
+            }
+        });
+        await page.goto(`${route}/edit`);
+        await page.getByRole('tab', { name: 'Source', exact: true }).click();
+        const value = page.getByPlaceholder('Value', { exact: true }).first();
+        const picker = page.getByRole('combobox', { name: 'Connection Template' });
+        await expect(value).toHaveValue(broker[1]);
+        if (change === 'edit') {
+            await value.fill('tcp://edited.example:61616');
+            await value.press('Enter');
+        } else {
+            await picker.selectOption('ActiveMQ');
+            await picker.locator('..').getByRole('button', { name: 'Load', exact: true }).click();
+            await page.getByRole('dialog').getByRole('button', { name: 'Load', exact: true }).click();
+        }
+        const newValue = change === 'edit' ? 'tcp://edited.example:61616' : 'failover:(tcp://localhost:61616)?maxReconnectAttempts=0';
+        await expect(value).toHaveValue(newValue);
+        await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
+        await expect(value).toHaveValue(broker[1]);
+        await picker.locator('..').getByRole('button', { name: 'Save', exact: true }).click();
+        const dialog = page.getByRole('dialog');
+        await dialog.getByRole('textbox').fill('Copy');
+        await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+        await expect(picker).toHaveValue('Copy');
+        const independent = { '@class': 'linked-hash-map', entry: [{ string: broker }] };
+        expect(copies.map(copy => copy.connectionProperties)).toEqual([independent]);
+        await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+        await expect.poll(() => writes.length).toBe(1);
+        expect(fixtureDestinations(channel)[0].properties.connectionProperties).toEqual(independent);
+        expect(channel.sourceConnector.properties.connectionProperties.entry[0].string).toEqual(['brokerURL', newValue]);
+    });
+}
 
 test('one filtered XML list preserves engine order and exact JMS settings', async ({ page }) => {
     const ids = ['c024448d-2534-4d50-90c4-9b58ed9a815b', '8ba5cd50-2812-4337-a82e-2e7ad8c4a30e'];

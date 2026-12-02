@@ -4,6 +4,7 @@
    their type from their contents. Keep the same singleton/repeated-child and
    @attribute/$text shape consumed by the existing message/map viewers. */
 import type { Message } from './wire-types.js';
+import { xstreamReferencePath } from './xstream-xml.js';
 
 type Value = string | number | boolean | null | ObjectValue;
 interface ObjectValue { [key: string]: Value | Value[] }
@@ -124,12 +125,8 @@ function templateValueReader(root: Element) {
     function read(node: Element, path: string): Value {
         const reference = node.getAttribute('reference');
         if (reference) {
-            const parts = path.split('/');
-            for (const step of reference.split('/')) {
-                if (step === '..') parts.pop();
-                else parts.push(step.replace(/\[1\]$/, ''));
-            }
-            const target = decoded.get(parts.join('/'));
+            const address = xstreamReferencePath(path, reference);
+            const target = address ? decoded.get(address) : undefined;
             if (target !== undefined) {
                 decoded.set(path, target);
                 return target;

@@ -17,7 +17,7 @@
  */
 import * as oie from './oie.js';
 import { channelTagElements, parseChannelXml, parseChannelListXml } from './channel-xml.js';
-import { needsNativeXStreamXml, toXStreamXml } from './xstream-xml.js';
+import { needsNativeXStreamXml, toXStreamXml, xstreamReferenceTargets } from './xstream-xml.js';
 import { API_BASE } from './deployment.js';
 import { engineFetch, assertEngineResponse, captureEngineSession } from './engine-fetch.js';
 import { parseMessageDocument, parseMessageXml, parseMessageListXml } from './message-xml.js';
@@ -480,6 +480,11 @@ const hasResponseName = (value, test, parent = '') => Array.isArray(value)
     : !!value && typeof value === 'object' && Object.entries(value).some(([key, child]) => responseName(key, parent) && test(child) || hasResponseName(child, test, key));
 function channelWire(channel) {
     const body = oie.encodeChannelTemplates(cloneJson(channel));
+    // The engine can acknowledge a broken reference and persist an InvalidChannel.
+    for (const target of xstreamReferenceTargets('channel', body).values()) {
+        if (target === undefined)
+            throw new Error('This channel contains a reference to settings that are missing or have moved. Restore the referenced settings before saving.');
+    }
     if (hasResponseName(body, value => typeof value === 'string' && /[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/u.test(value))) {
         throw new Error('This response name contains a character the engine cannot reload. Choose a different response name.');
     }

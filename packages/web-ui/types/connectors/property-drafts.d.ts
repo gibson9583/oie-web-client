@@ -1,5 +1,6 @@
+import { type PropertyRow } from '../core/jms-properties.js';
 import type { OieObject } from '../core/wire-types.js';
-export type PropertyRow = [string, string];
+export { jmsPropertyRows, type PropertyRow } from '../core/jms-properties.js';
 export type PropertyColumn = 0 | 1;
 export type PropertyDraft = {
     name: string;
@@ -7,8 +8,6 @@ export type PropertyDraft = {
     text: string;
 };
 export declare const unsupportedJmsPropertyMap = "The web client cannot read this connection property format. Use the Swing Administrator to edit or copy these properties.";
-/** Decode stock XStream Map<String,String> forms, keeping Swing's first position and last value for repeated keys. */
-export declare function jmsPropertyRows(map: any): PropertyRow[] | null;
 /** Write accepted rows into a resizable map while keeping the wire object that owns any unfinished cell. */
 export declare function writeJmsPropertyRows(map: any, rows: PropertyRow[]): any;
 export declare const propertyDrafts: WeakMap<object, PropertyDraft>;

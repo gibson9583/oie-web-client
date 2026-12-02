@@ -21,6 +21,53 @@ export function needsNativeXStreamXml(value: unknown, field = ''): boolean {
         && Object.entries(value).some(([key, child]) => needsNativeXStreamXml(child, key));
 }
 
+/** XStream leaves the first child of a given name unnumbered. */
+export function xstreamReferencePath(path: string, reference: string): string | undefined {
+    if (!reference) return undefined;
+    const parts = reference.startsWith('/') ? [] : path.split('/');
+    for (const step of reference.replace(/^\//, '').split('/')) {
+        if (step === '..') {
+            if (!parts.length) return undefined;
+            parts.pop();
+        } else if (step !== '.') {
+            parts.push(step.replace(/\[1\]$/, ''));
+        }
+    }
+    return parts.join('/');
+}
+
+/** Index native references against their actual wire positions. XStream can
+    reference an ancestor or a previously written value, including an alias. */
+export function xstreamReferenceTargets(root: string, model: unknown): Map<object, unknown> {
+    const targets = new Map<object, unknown>();
+    function hasReference(value: unknown): boolean {
+        return value != null && typeof value === 'object'
+            && (Object.hasOwn(value, '@reference') || Object.values(value).some(hasReference));
+    }
+    if (!hasReference(model)) return targets;
+    const written = new Map<string, unknown>();
+    function visit(value: unknown, path: string): void {
+        if (value != null && typeof value === 'object' && '@reference' in value) {
+            const address = typeof value['@reference'] === 'string' && xstreamReferencePath(path, value['@reference']);
+            const target = address ? written.get(address) : undefined;
+            targets.set(value, target);
+            written.set(path, target);
+            return;
+        }
+        written.set(path, value);
+        if (value == null || typeof value !== 'object') return;
+        for (const [name, child] of Object.entries(value)) {
+            if (name.startsWith('@') || name === '$') continue;
+            const childPath = path + '/' + name;
+            if (Array.isArray(child)) {
+                child.forEach((item, index) => visit(item, index ? `${childPath}[${index + 1}]` : childPath));
+            } else visit(child, childPath);
+        }
+    }
+    visit(model, root);
+    return targets;
+}
+
 /** Encode XStream attributes, repeated elements and text without normalizing line endings. */
 export function toXStreamXml(root: string, body: unknown, model: string,
     { allowXStreamCharacterReferences = false }: { allowXStreamCharacterReferences?: boolean } = {}): string {
