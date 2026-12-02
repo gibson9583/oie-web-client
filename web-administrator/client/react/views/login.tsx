@@ -312,8 +312,11 @@ export function LoginForm({ onSuccess }: any) {
                     setSsoReauth(true);
                     return;
                 }
+                // Fallback for OIDC plugins <= 1.0.3: they send no username and ignore
+                // the submitted one. Newer plugins require the username they return.
+                const username = typeof done.username === 'string' && done.username ? done.username : 'oidc';
                 setSubmitting(true);
-                await runLogin('oidc', `oidc:ticket:${done.ticket}`, { sso: true, returnPath: done.returnPath || '/' });
+                await runLogin(username, `oidc:ticket:${done.ticket}`, { sso: true, returnPath: done.returnPath || '/' });
             } finally {
                 callbackInFlight.current = false;
                 setSubmitting(false);
