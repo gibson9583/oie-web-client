@@ -28,8 +28,15 @@ const connector = (name: string) => {
 const JS_CHANNEL_ID = 'reference-js-channel';
 const jsChannel = () => {
     const channel = makeChannel(JS_CHANNEL_ID, { source: connector('JavaScript Reader'), destination: connector('JavaScript Writer') });
-    // Data type properties as the engine sends them, so the properties editor renders.
-    Object.assign(channel.sourceConnector.transformer, { inboundProperties: {}, outboundProperties: {} });
+    const hl7Properties = () => ({
+        '@class': 'com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties',
+        '@version': channel['@version'],
+        batchProperties: {
+            '@class': 'com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties',
+            '@version': channel['@version'], splitType: 'MSH_Segment', batchScript: ''
+        }
+    });
+    Object.assign(channel.sourceConnector.transformer, { inboundProperties: hl7Properties(), outboundProperties: hl7Properties() });
     return channel;
 };
 
