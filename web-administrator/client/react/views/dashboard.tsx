@@ -17,7 +17,7 @@ import { describeTargets } from '../action-targets.js';
 
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { h, toast, confirmDialog, modal, checkbox, contextMenu, createColumnManager, fmtNumber, fmtDate } from '@oie/web-ui';
+import { h, toast, confirmDialog, modal, contextMenu, createColumnManager, fmtNumber, fmtDate } from '@oie/web-ui';
 import api, { statePip, stateLabel } from '@oie/web-api';
 import { platform } from '@oie/web-shell';
 import * as store from '../../core/store.js';
@@ -38,6 +38,7 @@ import {
 } from './channel-display.jsx';
 import { CardsView } from './cards.jsx';
 import { runLifecycle } from './channel-lifecycle.js';
+import { openClearStatisticsDialog } from '../clear-statistics.js';
 import { openRemoveAllMessagesDialog } from '../remove-all-messages.js';
 import { usePaletteContext } from '../palette-context.js';
 import { useListState } from '../list-state.js';
@@ -488,48 +489,6 @@ function DashboardView({ onToggleView }: any) {
         }
     }
 
-    /* Classic Clear Statistics dialog: pick which counters to reset. The body
-       is the same {channelId: null} map (null metaDataId list = whole channel,
-       verified in ChannelStatisticsServletInterface POST /_clearStatistics);
-       received/filtered/sent/error become query params via
-       api.statistics.clear. Queued is a live queue depth, not a counter, so
-       it cannot be cleared. */
-    function openClearStatisticsDialog(ids: any) {
-        const received = checkbox('Received', true);
-        const filtered = checkbox('Filtered', true);
-        const sent = checkbox('Sent', true);
-        const errored = checkbox('Errored', true);
-        modal({
-            title: 'Clear Statistics',
-            body: h('div',
-                h('div.mb-[13px]', { style: { overflowWrap: 'anywhere' } }, `Clear the selected statistics for ${describeTargets('channel', ids.map((id: string) => statuses.find(status => status.channelId === id) || { channelId: id }))}? This cannot be undone.`),
-                h('div', { class: 'flex flex-col gap-1.5' },
-                    received.el, filtered.el, sent.el, errored.el),
-                h('div.hint.mt-[13px]', 'Queued statistics cannot be cleared.')),
-            buttons: [
-                { label: 'Cancel' },
-                {
-                    label: 'Clear', primary: true,
-                    onClick: async () => {
-                        const flags = [received, filtered, sent, errored].map(c => c.input.checked);
-                        if (!flags.some(Boolean)) {
-                            toast('Select at least one statistic to clear', 'warn');
-                            return false;
-                        }
-                        try {
-                            await api.statistics.clear(Object.fromEntries(ids.map((id: any) => [id, null])), ...flags);
-                            toast('Statistics cleared');
-                        } catch (e: any) {
-                            toast(`Clear statistics failed: ${e.message}`, 'error');
-                            return false;
-                        }
-                        refresh();
-                    }
-                }
-            ]
-        });
-    }
-
     // Task handlers, mirroring the Swing context group (Send/View/Remove
     // All/Clear Statistics/Start/Pause/Stop/Halt/Undeploy). All take explicit ids.
     const needIds = (ids: any) => {
@@ -544,9 +503,6 @@ function DashboardView({ onToggleView }: any) {
         if (await confirmDialog('Halt channels', `Halting forcibly kills processing threads. Halt ${describeTargets('channel', ids.map((id: string) => statuses.find(status => status.channelId === id) || { channelId: id }))}?`, { danger: true, okLabel: 'Halt' })) {
             controlChannels('halt', 'Halt', ids);
         }
-    }
-    function clearStatsTask(ids: any) {
-        if (needIds(ids)) openClearStatisticsDialog(ids);
     }
     async function undeployTask(ids: any) {
         if (!needIds(ids)) return;
@@ -969,7 +925,7 @@ function DashboardView({ onToggleView }: any) {
             { label: 'Send Message', icon: 'send', task: 'doSendMessage', onClick: () => sendMessageTask(ids) },
             { label: 'View Messages', icon: 'messages', task: 'doShowMessages', onClick: () => router.navigate(`/messages/${first.channelId}`) },
             { label: 'Remove All Messages', icon: 'trash', danger: true, task: 'doRemoveAllMessages', onClick: () => removeAllTask(ids) },
-            { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: () => clearStatsTask(ids) },
+            { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: () => openClearStatisticsDialog(members, refresh) },
             '-',
             { label: 'Start', icon: 'play', hidden: !anyState((x: any) => x.state === 'STOPPED' || x.state === 'PAUSED'), task: 'doStart', onClick: () => controlChannels('start', 'Start', ids) },
             { label: 'Pause', icon: 'pause', hidden: !anyState((x: any) => x.state === 'STARTED'), task: 'doPause', onClick: () => controlChannels('pause', 'Pause', ids) },
@@ -1016,7 +972,7 @@ function DashboardView({ onToggleView }: any) {
             { label: 'Send Message', icon: 'send', task: 'doSendMessage', onClick: () => sendMessageTask(ids) },
             { label: 'View Messages', icon: 'messages', task: 'doShowMessages', onClick: () => router.navigate(`/messages/${st.channelId}`) },
             { label: 'Remove All Messages', icon: 'trash', danger: true, task: 'doRemoveAllMessages', onClick: () => removeAllTask(ids) },
-            { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: () => clearStatsTask(ids) },
+            { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: () => openClearStatisticsDialog(sel, refresh) },
             '-',
             { label: 'Start', icon: 'play', hidden: !anyState((x: any) => x.state === 'STOPPED' || x.state === 'PAUSED'), task: 'doStart', onClick: () => controlChannels('start', 'Start', ids) },
             { label: 'Pause', icon: 'pause', hidden: !anyState((x: any) => x.state === 'STARTED'), task: 'doPause', onClick: () => controlChannels('pause', 'Pause', ids) },
@@ -1172,7 +1128,7 @@ function DashboardView({ onToggleView }: any) {
                         {hasSel && <TaskButton label="Send Message" icon="send" task="doSendMessage" onClick={() => sendMessageTask([...selected])} />}
                         {hasSel && <TaskButton label="View Messages" icon="messages" task="doShowMessages" onClick={() => viewMessagesTask([...selected])} />}
                         {hasSel && <TaskButton label="Remove All Messages" icon="trash" danger task="doRemoveAllMessages" onClick={() => removeAllTask([...selected])} />}
-                        {showClearStats && <TaskButton label="Clear Statistics" icon="clear" task="doClearStats" onClick={() => clearStatsTask([...selected])} />}
+                        {showClearStats && <TaskButton label="Clear Statistics" icon="clear" task="doClearStats" onClick={() => openClearStatisticsDialog(sel, refresh)} />}
                         {showStart && <TaskButton label="Start" icon="play" task="doStart" onClick={() => startTask([...selected])} />}
                         {showPause && <TaskButton label="Pause" icon="pause" task="doPause" onClick={() => pauseTask([...selected])} />}
                         {showStop && <TaskButton label="Stop" icon="stop" task="doStop" onClick={() => stopTask([...selected])} />}

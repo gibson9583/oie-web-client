@@ -21,6 +21,7 @@ import * as router from '../../core/router.js';
 import { getPref, setPrefs } from '../../core/prefs.js';
 import { statsOf } from './dashboard.jsx';
 import { runLifecycle } from './channel-lifecycle.js';
+import { openClearStatisticsDialog } from '../clear-statistics.js';
 import { usePaletteContext } from '../palette-context.js';
 import { useListState } from '../list-state.js';
 
@@ -224,12 +225,6 @@ function CardsView({ onToggleView }: any) {
             if (await runLifecycle(kind, ids)) refresh();
         } catch (e: any) { toast(e && e.message ? e.message : 'Action failed', 'error'); refresh(); }
     }
-    async function clearStats(targets: any) {
-        if (!targets.length) return;
-        if (!await confirmDialog('Clear Statistics', `Clear statistics for ${describeTargets('channel', targets)}? This cannot be undone.`, { okLabel: 'Clear' })) return;
-        try { await api.statistics.clear(Object.fromEntries(targets.map((s: any) => [s.channelId, null]))); refresh(); }
-        catch (e: any) { toast(e && e.message ? e.message : 'Clear statistics failed', 'error'); }
-    }
 
     // Right-click a card → the same gated actions as the Dashboard Tasks rail.
     // If the card isn't part of the current selection, right-clicking selects just it.
@@ -242,7 +237,7 @@ function CardsView({ onToggleView }: any) {
         const items: any[] = [
             { header: true, label: targets.length > 1 ? `${targets.length} channels selected` : status.name },
             { label: 'View Messages', icon: 'messages', task: 'doShowMessages', onClick: () => openMessages(targets[0]) },
-            { label: 'Clear Statistics', icon: 'clear', task: 'doClearStats', onClick: () => clearStats(targets) },
+            { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: () => openClearStatisticsDialog(targets, refresh) },
             '-'
         ];
         if (has((st: any) => st === 'STOPPED' || st === 'PAUSED')) items.push({ label: 'Start', icon: 'play', task: 'doStart', onClick: () => bulkControl('start', targets.filter((s: any) => ['STOPPED', 'PAUSED'].includes(s.state))) });
@@ -312,7 +307,7 @@ function CardsView({ onToggleView }: any) {
                         {onToggleView && <TaskButton label="Table view" icon="menu" onClick={onToggleView} />}
                         <TaskButton label="Refresh" icon="refresh" task="doRefreshStatuses" onClick={refresh} />
                         {hasSel && <TaskButton label={sel.length > 1 ? `View Messages (${sel.length})` : 'View Messages'} icon="messages" task="doShowMessages" onClick={() => openMessages(sel[0])} />}
-                        {hasSel && <TaskButton label="Clear Statistics" icon="clear" task="doClearStats" onClick={() => clearStats(sel)} />}
+                        {hasSel && !lifetime && <TaskButton label="Clear Statistics" icon="clear" task="doClearStats" onClick={() => openClearStatisticsDialog(sel, refresh)} />}
                         {showStart && <TaskButton label="Start" icon="play" task="doStart" onClick={() => bulkControl('start', sel.filter((s: any) => ['STOPPED', 'PAUSED'].includes(s.state)))} />}
                         {showPause && <TaskButton label="Pause" icon="pause" task="doPause" onClick={() => bulkControl('pause', sel.filter((s: any) => s.state === 'STARTED'))} />}
                         {showStop && <TaskButton label="Stop" icon="stop" danger task="doStop" onClick={() => bulkControl('stop', sel.filter((s: any) => ['STARTED', 'PAUSED'].includes(s.state)))} />}

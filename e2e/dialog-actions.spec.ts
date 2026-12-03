@@ -1,4 +1,5 @@
 import { test, expect } from './base.js';
+import type { Request } from '@playwright/test';
 import { mockEngine } from './mock.js';
 
 for (const kind of ['channel', 'alert'] as const) {
@@ -48,20 +49,119 @@ test('channel context-menu deletion lists its captured selection', async ({ page
 });
 
 for (const cards of [false, true]) {
-    test(`clear statistics names the channels in ${cards ? 'card' : 'table'} view`, async ({ page }) => {
-        await mockEngine(page);
+    test(`clear statistics resets only the chosen counters across selected channels and connectors in ${cards ? 'card' : 'table'} view`, async ({ page }) => {
+        const writes: Request[] = [];
+        const channel = (channelId: string, name: string, destinationId: number) => ({
+            channelId, name, statusType: 'CHANNEL', state: 'STARTED',
+            childStatuses: { dashboardStatus: [
+                { channelId, metaDataId: 0, name: 'Source', statusType: 'SOURCE_CONNECTOR', state: 'STARTED' },
+                { channelId, metaDataId: destinationId, name: `${name} destination`, statusType: 'DESTINATION_CONNECTOR', state: 'STARTED',
+                    statistics: { entry: [
+                        { 'com.mirth.connect.donkey.model.message.Status': 'ERROR', long: writes.length && channelId !== 'third' ? 0 : 1 },
+                        { 'com.mirth.connect.donkey.model.message.Status': 'SENT', long: 17 }
+                    ] } },
+                { channelId, metaDataId: 12, name: 'Archive', statusType: 'DESTINATION_CONNECTOR', state: 'STARTED' }
+            ] }
+        });
+        await mockEngine(page, {
+            'GET /channels/statuses': () => ({ list: { dashboardStatus: [
+                channel('first', 'First channel', 7), channel('second', 'Second channel', 3), channel('third', 'Third channel', 5)
+            ] } }),
+            'POST /channels/_clearStatistics': (request: Request) => { writes.push(request); return ''; }
+        });
         await page.goto('/dashboard');
         if (cards) await page.getByRole('button', { name: 'Card view', exact: true }).click();
-        await page.getByText('Demo Started', { exact: true }).click();
-        await page.getByText('Demo Stopped', { exact: true }).click({ modifiers: ['ControlOrMeta'] });
-        await page.getByRole('button', { name: 'Clear Statistics', exact: true }).click();
+        const destination = page.getByRole('row').filter({ has: page.getByText('First channel destination', { exact: true }) });
+        if (!cards) {
+            await page.getByRole('row').filter({ has: page.getByText('First channel', { exact: true }) }).locator('.twisty').click();
+            await expect(destination.locator('.cell-flag-err')).toHaveText('1');
+        }
+        await page.getByText('First channel', { exact: true }).click();
+        await page.getByText('Second channel', { exact: true }).click({ modifiers: ['ControlOrMeta'] });
+        const open = page.getByRole('button', { name: 'Clear Statistics', exact: true });
+        await open.click();
         const dialog = page.getByRole('dialog', { name: 'Clear Statistics', exact: true });
-        await expect(dialog).toContainText('"Demo Started"');
-        await expect(dialog).toContainText('"Demo Stopped"');
-        await expect(dialog.getByRole('button', { name: 'Clear', exact: true })).toBeVisible();
+        await expect(dialog).toContainText('"First channel"');
+        await expect(dialog).toContainText('"Second channel"');
+        await expect(dialog).not.toContainText('Third channel');
+        const clear = dialog.getByRole('button', { name: 'Clear', exact: true });
+        const errors = dialog.getByRole('checkbox', { name: 'Errored', exact: true });
+        await expect(dialog.getByRole('checkbox')).toHaveCount(4);
+        await expect(dialog.getByRole('checkbox', { checked: true })).toHaveCount(0);
+        await clear.click();
+        const warning = page.getByRole('dialog', { name: 'Warning', exact: true });
+        await expect(warning).toContainText('Select at least one statistic to clear');
+        await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+        await expect(dialog).toBeVisible();
+        expect(writes).toHaveLength(0);
+
+        await errors.check();
+        await dialog.getByRole('button', { name: 'Invert Selection' }).click();
+        await expect(errors).not.toBeChecked();
+        await expect(dialog.getByRole('checkbox', { checked: true })).toHaveCount(3);
         await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        expect(writes).toHaveLength(0);
+
+        await open.click();
+        await expect(dialog.getByRole('checkbox', { checked: true })).toHaveCount(0);
+        await errors.check();
+        await clear.click();
+        await expect(dialog).toHaveCount(0);
+        expect(writes).toHaveLength(1);
+        expect(writes[0].headers()['content-type']).toContain('application/xml');
+        expect(Object.fromEntries(new URL(writes[0].url()).searchParams)).toEqual({
+            received: 'false', filtered: 'false', sent: 'false', error: 'true'
+        });
+        expect(writes[0].postData()).toBe('<map>'
+            + '<entry><string>first</string><list><null/><int>0</int><int>7</int><int>12</int></list></entry>'
+            + '<entry><string>second</string><list><null/><int>0</int><int>3</int><int>12</int></list></entry></map>');
+        if (cards) {
+            await page.getByRole('radio', { name: 'Lifetime' }).click();
+            await expect(open).toHaveCount(0);
+            await page.getByText('First channel', { exact: true }).click({ button: 'right' });
+            await expect(page.getByRole('menuitem', { name: 'View Messages' })).toBeVisible();
+            await expect(page.getByRole('menuitem', { name: 'Clear Statistics' })).toHaveCount(0);
+        } else {
+            await expect(destination.locator('.cell-flag-err')).toHaveCount(0);
+            await expect(destination.getByRole('gridcell', { name: '17', exact: true })).toBeVisible();
+        }
     });
 }
+
+test('clear statistics keeps the choices for retry after an engine failure', async ({ page }) => {
+    const writes: Request[] = [];
+    await mockEngine(page, {
+        'GET /channels/statuses': { list: { dashboardStatus: {
+            channelId: 'source-only', name: 'Source only', state: 'STARTED',
+            childStatuses: { dashboardStatus: {
+                channelId: 'source-only', metaDataId: 0, name: 'Source', statusType: 'SOURCE_CONNECTOR', state: 'STARTED'
+            } }
+        } } },
+        'POST /channels/_clearStatistics': (request: Request) => {
+            writes.push(request);
+            return writes.length === 1 ? { __status: 500, body: 'Unable to clear statistics' } : '';
+        }
+    });
+    await page.goto('/dashboard');
+    await page.getByText('Source only', { exact: true }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Clear Statistics', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Clear Statistics', exact: true });
+    const received = dialog.getByRole('checkbox', { name: 'Received', exact: true });
+    const clear = dialog.getByRole('button', { name: 'Clear', exact: true });
+    await received.check();
+    await clear.click();
+    const error = page.getByRole('dialog', { name: 'Error', exact: true });
+    await expect(error).toContainText('Clear statistics failed');
+    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(received).toBeChecked();
+    await clear.click();
+    await expect(dialog).toHaveCount(0);
+    expect(writes).toHaveLength(2);
+    expect(writes[0].postData()).toBe('<map><entry><string>source-only</string><list><null/><int>0</int></list></entry></map>');
+    expect(writes[1].url()).toBe(writes[0].url());
+    expect(writes[1].postData()).toBe(writes[0].postData());
+});
 
 test('remove-all confirmation names only the channels included by the running-channel option', async ({ page }) => {
     const removed: string[] = [];

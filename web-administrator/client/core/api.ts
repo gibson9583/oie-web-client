@@ -538,7 +538,7 @@ export interface StatusApi {
 export interface StatisticsApi {
     list(channelIds?: string | string[], includeUndeployed?: boolean): Promise<ChannelStatistics[]>;
     one(channelId: string): Promise<ChannelStatistics>;
-    /** Map of channelId → metaDataIds to clear (empty/null array clears the whole channel). */
+    /** Map of channelId → metadata IDs. Null selects the channel counter row, 0 the source, and positive IDs the destinations. A null or empty list selects only the channel row. */
     clear(
         channelIdsToConnectors: Record<string, Array<number | null> | null>,
         received?: boolean,
@@ -931,9 +931,8 @@ export const statistics: StatisticsApi = {
         // Serialize Map<String, List<Integer>> as XStream's native XML — JSON
         // can't unambiguously express a list element of null. A plain
         // {id: null} object 500s, and a NULL list NPEs the donkey layer (it
-        // iterates the list). A list of [null] targets metaDataId=null, which
-        // the DAO maps to resetChannelStatistics (clears the whole channel) —
-        // exactly what the Swing client sends.
+        // iterates the list). A <null/> list item selects only the channel
+        // counter row. To include connector rows, send their IDs as well.
         const esc = (s: string | number | null) => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] as string));
         const entries = Object.entries(channelIdsToConnectors).map(([channelId, metaDataIds]) => {
             const ids = Array.isArray(metaDataIds) && metaDataIds.length ? metaDataIds : [null];

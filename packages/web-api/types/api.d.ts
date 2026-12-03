@@ -116,7 +116,7 @@ export interface StatusApi {
 export interface StatisticsApi {
     list(channelIds?: string | string[], includeUndeployed?: boolean): Promise<ChannelStatistics[]>;
     one(channelId: string): Promise<ChannelStatistics>;
-    /** Map of channelId → metaDataIds to clear (empty/null array clears the whole channel). */
+    /** Map of channelId → metadata IDs. Null selects the channel counter row, 0 the source, and positive IDs the destinations. A null or empty list selects only the channel row. */
     clear(channelIdsToConnectors: Record<string, Array<number | null> | null>, received?: boolean, filtered?: boolean, sent?: boolean, errored?: boolean): Promise<Json>;
     clearAll(): Promise<Json>;
 }

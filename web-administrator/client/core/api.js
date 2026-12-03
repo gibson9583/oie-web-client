@@ -652,9 +652,8 @@ export const statistics = {
         // Serialize Map<String, List<Integer>> as XStream's native XML — JSON
         // can't unambiguously express a list element of null. A plain
         // {id: null} object 500s, and a NULL list NPEs the donkey layer (it
-        // iterates the list). A list of [null] targets metaDataId=null, which
-        // the DAO maps to resetChannelStatistics (clears the whole channel) —
-        // exactly what the Swing client sends.
+        // iterates the list). A <null/> list item selects only the channel
+        // counter row. To include connector rows, send their IDs as well.
         const esc = (s) => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
         const entries = Object.entries(channelIdsToConnectors).map(([channelId, metaDataIds]) => {
             const ids = Array.isArray(metaDataIds) && metaDataIds.length ? metaDataIds : [null];
