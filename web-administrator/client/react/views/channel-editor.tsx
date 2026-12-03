@@ -2864,7 +2864,10 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         let assertSession: () => void;
         try { assertSession = captureEngineSession(); } catch { return; }
         try {
-            await saveFile(`${channel.name || channel.id}.json`, 'application/json', () => JSON.stringify({ channel }, null, 2), assertSession);
+            await saveFile(`${channel.name || channel.id}.json`, 'application/json', () => {
+                rebaseChannelReferences(channel);
+                return JSON.stringify({ channel }, null, 2);
+            }, assertSession);
         } catch (e: any) {
             try { assertSession(); } catch { return; }
             toast(`Export failed: ${e.message}`, 'error');

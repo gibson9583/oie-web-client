@@ -426,18 +426,23 @@ function KeyValueEditor({ properties, field, onChange, disabled }: { properties:
                 const tab = tabNavigation.current;
                 tabNavigation.current = null;
                 // Wait for the browser to choose its focus target before commit re-enables Remove.
-                if (tab?.target === e.currentTarget && !tab.defaultPrevented && matches(currentDraft())) {
+                // Option+Tab navigates controls in Safari. An application switch has no focus target here.
+                if (tab?.target === e.currentTarget && !tab.defaultPrevented && (!tab.altKey || e.relatedTarget)
+                    && matches(currentDraft())) {
                     finishDraft(true);
                 }
             } : undefined}
             onKeyDown={field.uniquePropertyNames ? e => {
                 if (!matches(currentDraft()) || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-                if (e.key === 'Tab' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+                if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey) {
                     tabNavigation.current = e.nativeEvent;
                 } else if (e.key === 'Enter' || e.key === 'Escape') {
                     e.preventDefault();
                     finishDraft(e.key === 'Enter');
                 }
+            } : undefined}
+            onKeyUp={field.uniquePropertyNames ? e => {
+                if (e.key === 'Tab') tabNavigation.current = null;
             } : undefined} />;
     };
     return (

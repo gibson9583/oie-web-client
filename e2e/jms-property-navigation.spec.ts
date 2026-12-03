@@ -106,7 +106,7 @@ for (const editor of ['edit', 'guided']) {
 }
 
 for (const editor of ['edit', 'guided']) {
-    test(`JMS value drafts can be canceled or accepted in ${editor}`, async ({ page }) => {
+    test(`JMS value drafts can be canceled or accepted in ${editor}`, async ({ page, browserName }) => {
         const id = 'jms-property-value-draft';
         const listener = CASES.find(connector => connector.name === 'JMS Listener')!;
         const channel = makeChannel(id, { source: {
@@ -134,10 +134,18 @@ for (const editor of ['edit', 'guided']) {
         await expect(value).toHaveValue('primary');
         expect(await preventsClose(page)).toBe(false);
 
-        await value.fill('');
+        await value.fill('accepted with Enter');
         await value.press('Enter');
         await expect(save).toBeVisible();
+        // Safari on macOS uses Option+Tab to include buttons in focus navigation.
+        // Leaving the last cell commits the empty value before the subsequent draft.
+        await value.fill('');
+        await value.press(browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab');
+        await expect(value).not.toBeFocused();
         await value.fill('second unfinished value');
+        // A modified Tab that leaves focus in the cell must not make a later click commit it.
+        await value.dispatchEvent('keydown', { key: 'Tab', altKey: true });
+        await value.dispatchEvent('keyup', { key: 'Tab', altKey: true });
         const write = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === `/api/channels/${id}`);
         await save.click();
         const stored = (await write).postDataJSON().channel.sourceConnector.properties.connectionProperties.entry;

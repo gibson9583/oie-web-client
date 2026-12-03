@@ -88,6 +88,7 @@ type TemplateRead = { subscribers: number; result: Promise<void> };
 let templateModel: {
     context: string;
     templates: ServerTemplates;
+    listReadSucceeded: boolean;
     pending: Promise<void>;
     reading?: TemplateRead;
     writing: Set<string>;
@@ -127,9 +128,14 @@ function templateLabel(name: string): string {
 function connectionTemplatesField() {
     const context = engineContext();
     if (templateModel?.context !== context) {
-        templateModel = { context, templates: new Map(), pending: Promise.resolve(), writing: new Set() };
+        templateModel = { context, templates: new Map(), listReadSucceeded: false, pending: Promise.resolve(), writing: new Set() };
     }
     const model = templateModel;
+    async function refreshTemplates() {
+        model.listReadSucceeded = false;
+        model.templates = await readTemplates();
+        model.listReadSucceeded = true;
+    }
     let wrap: HTMLElement;
     let subscribe: () => () => void;
     return {
@@ -253,6 +259,12 @@ function connectionTemplatesField() {
                 }
                 let canceledOverwrite = false;
                 await updateModel(async () => {
+                    // After a failed list read, a missing name in the cache may already exist on the engine.
+                    if (!model.listReadSucceeded && !model.templates.has(name)) {
+                        if (!active(signal)) return;
+                        await refreshTemplates();
+                        if (!active(signal)) return;
+                    }
                     if (model.templates.has(name)) {
                         if (!active(signal)) return;
                         const overwrite = await confirmDialog('Save Connection Template', `Overwrite the existing template "${templateLabel(name)}"?`, { danger: true, okLabel: 'Overwrite', signal });
@@ -317,7 +329,7 @@ function connectionTemplatesField() {
                         result: model.pending.then(async () => {
                             if (!read.subscribers) return;
                             assertSession();
-                            model.templates = await readTemplates();
+                            await refreshTemplates();
                         }).finally(() => {
                             if (model.reading === read) model.reading = undefined;
                         })

@@ -868,6 +868,39 @@ test('a failed initial list is read again on connector entry', async ({ page }) 
     expect(reads).toBe(2);
 });
 
+test('Save retries a failed template list before deciding whether to overwrite', async ({ page }) => {
+    const templates: Templates = new Map([['Existing', template('cf.original')]]);
+    const requests = templateRequests(page);
+    let reads = 0;
+    const sel = await openPanel(page, 'JMS Listener', templates, req => {
+        if (req.method() === 'GET' && ++reads <= 2) return { __status: 503, body: { message: 'List unavailable' } };
+    });
+    const save = sel.locator('..').getByRole('button', { name: 'Save', exact: true });
+    const dialog = page.getByRole('dialog');
+    const path = '/api' + templatesPath;
+    async function enterName(name: string) {
+        await save.click();
+        await dialog.getByRole('textbox').fill(name);
+        await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+    }
+    async function dismissError() {
+        await expect(dialog).toContainText('List unavailable');
+        await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+    }
+    await dismissError();
+    await enterName('Existing');
+    await dismissError();
+    expect(requests).toEqual([`GET ${path}`, `GET ${path}`]);
+    await enterName('Existing');
+    await expect(dialog).toContainText('Overwrite the existing template "Existing"?');
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(sel.locator('option')).toHaveText([...predefined, 'Existing']);
+    expect(templates.get('Existing')?.connectionFactoryClass).toBe('cf.original');
+    await enterName('New');
+    await expect(sel).toHaveValue('New');
+    expect(requests).toEqual([`GET ${path}`, `GET ${path}`, `GET ${path}`, `PUT ${path}/New`]);
+});
+
 test('a list failure after leaving the panel does not open a dialog over Summary', async ({ page }) => {
     const held = pause(), received = pause();
     let reads = 0;

@@ -1,4 +1,5 @@
-import type { Request } from '@playwright/test';
+import type { Download, Request } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 import { expect, test } from './base.js';
 import { mockEngine } from './mock.js';
 import { CASES, fixtureDestinations, makeChannel } from './connector-fixtures.js';
@@ -152,56 +153,77 @@ test('shared JMS destination settings stay read-only and retain their reference 
 
 // A restored channel can have two independent senders and a third that
 // shares the second sender's settings. Stock XStream binds by XML position.
-for (const change of ['move owner up', 'move owner after alias', 'delete owner'] as const) {
-    test(`shared JMS settings keep their owner when destinations change: ${change}`, async ({ page }) => {
-        const sender = CASES.find(connector => connector.name === 'JMS Sender')!;
-        const channel = makeChannel(id, { destination: { transportName: sender.name, properties: sender.properties() } });
-        const [first] = fixtureDestinations(channel);
-        first.name = 'A';
-        first.properties.connectionFactoryClass = 'factory.A';
-        const second = structuredClone(first);
-        second.metaDataId = 2;
-        second.name = 'B';
-        second.properties.connectionFactoryClass = 'factory.B';
-        const sync = 'java.util.Collections$SynchronizedMap';
-        second.properties.connectionProperties = {
-            '@class': sync, '@serialization': 'custom', 'java.util.Collections_-SynchronizedMap': { default: {
-                m: { '@class': 'linked-hash-map', entry: { string: ['brokerURL', 'tcp://B.example:61616'] } },
-                mutex: { '@class': sync, '@reference': '../../..' }
-            } }
-        };
-        const third = { ...structuredClone(second), metaDataId: 3, name: 'C',
-            properties: { '@class': senderClass, '@reference': '../../connector[2]/properties' } };
-        channel.destinationConnectors.connector = [first, second, third];
-        channel.nextMetaDataId = 4;
-        const writes: any[] = [];
-        await mockEngine(page, {
-            [`GET ${route}`]: () => ({ channel }),
-            [`PUT ${route}`]: (req: Request) => { writes.push(req.postDataJSON().channel); return true; }
+function sharedSenderChannel() {
+    const sender = CASES.find(connector => connector.name === 'JMS Sender')!;
+    const channel = makeChannel(id, { destination: { transportName: sender.name, properties: sender.properties() } });
+    const [first] = fixtureDestinations(channel);
+    first.name = 'A';
+    first.properties.connectionFactoryClass = 'factory.A';
+    const second = structuredClone(first);
+    second.metaDataId = 2;
+    second.name = 'B';
+    second.properties.connectionFactoryClass = 'factory.B';
+    const sync = 'java.util.Collections$SynchronizedMap';
+    second.properties.connectionProperties = {
+        '@class': sync, '@serialization': 'custom', 'java.util.Collections_-SynchronizedMap': { default: {
+            m: { '@class': 'linked-hash-map', entry: { string: ['brokerURL', 'tcp://B.example:61616'] } },
+            mutex: { '@class': sync, '@reference': '../../..' }
+        } }
+    };
+    const third = { ...structuredClone(second), metaDataId: 3, name: 'C',
+        properties: { '@class': senderClass, '@reference': '../../connector[2]/properties' } };
+    channel.destinationConnectors.connector = [first, second, third];
+    channel.nextMetaDataId = 4;
+    return channel;
+}
+
+for (const action of ['Save Changes', 'Export Channel']) {
+    for (const change of ['move owner up', 'move owner after alias', 'delete owner']) {
+        test(`${action} keeps shared JMS settings bound to the original owner: ${change}`, async ({ page }) => {
+            const channel = sharedSenderChannel();
+            const writes: any[] = [];
+            const downloads: Download[] = [];
+            if (action === 'Export Channel') {
+                await page.addInitScript(() => Reflect.deleteProperty(window, 'showSaveFilePicker'));
+                page.on('download', file => downloads.push(file));
+            }
+            await mockEngine(page, {
+                [`GET ${route}`]: () => ({ channel }),
+                [`PUT ${route}`]: (req: Request) => { writes.push(req.postDataJSON().channel); return true; }
+            });
+            await page.goto(`${route}/edit`);
+            await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
+            await page.locator('.dest-grid').getByRole('cell', { name: 'JMS Sender', exact: true }).nth(1).click();
+            if (change === 'delete owner') {
+                await page.getByRole('button', { name: 'Delete Destination', exact: true }).click();
+                await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
+            } else {
+                const button = change === 'move owner up' ? 'Move Dest. Up' : 'Move Dest. Down';
+                await page.getByRole('button', { name: button, exact: true }).click();
+            }
+            await page.getByRole('button', { name: action, exact: true }).click();
+            if (change === 'move owner up') {
+                let transferred;
+                if (action === 'Export Channel') {
+                    await expect.poll(() => downloads.length).toBe(1);
+                    transferred = JSON.parse(await readFile(await downloads[0].path(), 'utf8')).channel;
+                    expect(writes).toHaveLength(0);
+                } else {
+                    await expect.poll(() => writes.length).toBe(1);
+                    transferred = writes[0];
+                }
+                const [owner, other, alias] = fixtureDestinations(transferred);
+                expect([owner.name, other.name, alias.name]).toEqual(['B', 'A', 'C']);
+                expect(owner.properties.connectionFactoryClass).toBe('factory.B');
+                expect(other.properties.connectionFactoryClass).toBe('factory.A');
+                expect(alias.properties['@reference']).toMatch(/^(?:\.\.\/\.\.\/|\/channel\/destinationConnectors\/)connector(?:\[1\])?\/properties$/);
+            } else {
+                await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText(/referenc|shared/i);
+                expect(writes).toHaveLength(0);
+                expect(downloads).toHaveLength(0);
+            }
         });
-        await page.goto(`${route}/edit`);
-        await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
-        await page.locator('.dest-grid').getByRole('cell', { name: 'JMS Sender', exact: true }).nth(1).click();
-        if (change === 'delete owner') {
-            await page.getByRole('button', { name: 'Delete Destination', exact: true }).click();
-            await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
-        } else {
-            const button = change === 'move owner up' ? 'Move Dest. Up' : 'Move Dest. Down';
-            await page.getByRole('button', { name: button, exact: true }).click();
-        }
-        await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
-        if (change === 'move owner up') {
-            await expect.poll(() => writes.length).toBe(1);
-            const [owner, other, alias] = fixtureDestinations(writes[0]);
-            expect([owner.name, other.name, alias.name]).toEqual(['B', 'A', 'C']);
-            expect(owner.properties.connectionFactoryClass).toBe('factory.B');
-            expect(other.properties.connectionFactoryClass).toBe('factory.A');
-            expect(alias.properties['@reference']).toMatch(/^(?:\.\.\/\.\.\/|\/channel\/destinationConnectors\/)connector(?:\[1\])?\/properties$/);
-        } else {
-            await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText(/referenc|shared/i);
-            expect(writes).toHaveLength(0);
-        }
-    });
+    }
 }
 
 for (const change of ['edit', 'load']) {

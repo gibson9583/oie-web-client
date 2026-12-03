@@ -285,6 +285,93 @@ test.describe('Channels React view', () => {
         expect(groupWrites).toBe(0);
     });
 
+    test('channel and group backups keep each channel’s shared tag and exact XML text', async ({ page }) => {
+        await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+        const tag = '<channelTag><id>tag-id</id><name>Shared</name></channelTag>';
+        const external = '<channelTag reference="../../../../channel/exportData/channelTags/channelTag"/>';
+        const local = '<connectionProperties class="java.util.Collections$SynchronizedMap" serialization="custom">'
+            + '<java.util.Collections_-SynchronizedMap><default><m class="linked-hash-map"/>'
+            + '<mutex class="java.util.Collections$SynchronizedMap" reference="../../.."/>'
+            + '</default></java.util.Collections_-SynchronizedMap></connectionProperties>';
+        const channel = (id: string, name: string, settings: string, channelTag: string, revision = 1) =>
+            `<channel version="4.6.0"><id>${id}</id><name>${name}</name><revision>${revision}</revision><description>one&#13;two&amp;#31;</description>`
+            + `<sourceConnector><properties>${settings}</properties></sourceConnector><exportData><channelTags>${channelTag}</channelTags></exportData></channel>`;
+        const owner = channel('c-started', 'Demo Started', local, tag);
+        const dependent = channel('c-stopped', 'Demo Stopped', '', external);
+        const detailRequests: string[] = [];
+        let ownerReads = 0;
+        let detail: string | { __status: number; body: { message: string } } = '';
+        await mockEngine(page, {
+            ...GROUPS_FIXTURE,
+            'GET /channelgroups': (request: { headers(): Record<string, string> }) => request.headers().accept?.includes('application/xml')
+                ? '<list><channelGroup version="4.6.0"><id>g-1</id><name>Demo Group</name><channels><channel><id>c-started</id></channel></channels></channelGroup></list>'
+                : GROUPS_FIXTURE['GET /channelgroups'],
+            'GET /channels': '<list><channel>|__>==INVALID==<__|' + `<list>${owner}${dependent}</list>`,
+            'GET /channels/c-started': () => { ownerReads++; return owner; },
+            'GET /channels/c-stopped': (request: { url(): string }) => {
+                detailRequests.push(new URL(request.url()).search);
+                return detail;
+            }
+        });
+        await gotoChannels(page);
+        await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'yes' }));
+        await page.getByRole('gridcell', { name: '[Default Group]', exact: true }).click();
+        const exportGroup = page.getByRole('button', { name: 'Export Group', exact: true });
+        const downloads: string[] = [];
+        page.on('download', file => downloads.push(file.suggestedFilename()));
+        const error = page.getByRole('dialog', { name: 'Error' });
+        for (const [reply, message] of [
+            [{ __status: 403, body: { message: 'Channel access denied' } }, 'Channel access denied'],
+            [owner, 'The engine did not return a standalone copy of channel c-stopped.'],
+            [channel('c-stopped', 'Demo Stopped', '', tag, 2), 'Channel c-stopped changed during export.']
+        ] as const) {
+            detail = reply;
+            await exportGroup.click();
+            await expect(error).toContainText(message);
+            await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+            expect(downloads).toEqual([]);
+        }
+        detail = channel('c-stopped', 'Demo Stopped', '', tag);
+
+        const checkDependent = (xml: string) => {
+            expect(xml).toContain('<id>c-stopped</id>');
+            expect(xml).toContain(tag);
+            expect(xml).not.toContain(external);
+            expect(xml).toContain('one&#13;two&amp;#31;');
+        };
+        const single = page.waitForEvent('download');
+        await exportGroup.click();
+        const groupFile = await (await single).path();
+        checkDependent(await readFile(groupFile, 'utf8'));
+
+        for (const scope of ['groups', 'channels']) {
+            const download = page.waitForEvent('download');
+            if (scope === 'groups') {
+                await page.getByRole('button', { name: 'Export All Groups', exact: true }).click();
+            } else {
+                await page.getByRole('gridcell', { name: 'Demo Stopped', exact: true }).click({ button: 'right' });
+                await page.getByRole('menuitem', { name: 'Export All Channels', exact: true }).click();
+            }
+            const file = await (await download).path();
+            const reader = new zipjs.ZipReader(new zipjs.BlobReader(new Blob([await readFile(file)])));
+            const entries: any[] = await reader.getEntries();
+            const data = await Promise.all(entries.map(entry => entry.getData(new zipjs.TextWriter()) as Promise<string>));
+            checkDependent(data.find(xml => xml.includes('<id>c-stopped</id>'))!);
+            expect(data.find(xml => xml.includes('<id>c-started</id>'))).toContain('reference="../../.."');
+            await reader.close();
+        }
+        expect(detailRequests).toEqual(Array(6).fill('?includeCodeTemplateLibraries=true'));
+        expect(ownerReads).toBe(0);
+
+        // Import the downloaded group into an empty inventory using the public action.
+        await mockEngine(page, { ...GROUPS_FIXTURE, 'GET /channels': '<list/>', 'PUT /channels/c-stopped': true });
+        const save = page.waitForRequest(request => request.method() === 'PUT' && new URL(request.url()).pathname === '/api/channels/c-stopped');
+        const picker = page.waitForEvent('filechooser');
+        await page.getByRole('button', { name: 'Import Group', exact: true }).click();
+        await (await picker).setFiles({ name: 'restored-group.xml', mimeType: 'application/xml', buffer: await readFile(groupFile) });
+        checkDependent((await save).postData()!);
+    });
+
     test('exports full associated channels for one group and all groups', async ({ page }) => {
         await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
         let invalidTag = 'channel';
@@ -337,9 +424,7 @@ test.describe('Channels React view', () => {
         // normalizes older XML carrying the fully qualified InvalidChannel tag.
         invalidTag = 'com.mirth.connect.model.InvalidChannel';
         const allChannelsDownload = page.waitForEvent('download');
-        const wrap = page.locator('.dt-wrap');
-        const box = await wrap.boundingBox();
-        await wrap.click({ button: 'right', position: { x: 8, y: box!.height - 8 } });
+        await page.getByRole('gridcell', { name: 'Demo Started', exact: true }).click({ button: 'right' });
         await page.getByRole('menu').getByText('Export All Channels', { exact: true }).click();
         const channelZip = await allChannelsDownload;
         expect(channelZip.suggestedFilename()).toBe('channels.zip');
