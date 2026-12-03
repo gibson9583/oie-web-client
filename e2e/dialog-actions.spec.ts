@@ -191,7 +191,7 @@ test('clear statistics scopes the connector task and context menu to a single co
         platform.setAuthorizationController({ checkTask: (group: string, action: string) =>
             group !== 'dashboard' || action !== 'doClearStats' });
     });
-    await source.click();
+    await page.getByText('First channel destination', { exact: true }).click();
     await expect(task).toHaveCount(0);
     await archive.click({ button: 'right' });
     await expect(page.getByRole('menuitem', { name: 'Refresh', exact: true })).toBeVisible();
