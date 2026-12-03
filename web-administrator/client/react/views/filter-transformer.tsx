@@ -65,6 +65,7 @@ import { PluginSlot } from '../plugin-slot.jsx';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
 import { RailPane, TaskButton, SegPill, useSideCollapse, CollapsedSideStrip, SideCollapseButton } from '../ui.jsx';
 import { TreeTable } from '../tree-table.jsx';
+import { branchKeys, jsonTree, messageRows, rowText, xmlTree } from '../message-tree-model.js';
 import { Icon } from '../bridges.jsx';
 import { usePaletteContext } from '../palette-context.js';
 
@@ -309,74 +310,6 @@ function accessorDragProps(dragRef: any, token: any) {
         },
         onDragEnd: () => { dragRef.current = null; }
     };
-}
-
-/* ---- message tree models (pure) ----------------------------------------------- */
-
-function escapeKey(key: any) {
-    return String(key).replace(/\\/g, '\\\\').replace(/'/g, '\\\'');
-}
-
-function xmlElementNode(element: any, accessor: any, descriptions: any) {
-    const children: any[] = [];
-    for (const attr of element.attributes) {
-        children.push({
-            label: `@${attr.name}`, name: `@${attr.name}`, desc: '', value: attr.value,
-            accessor: `${accessor}['@${escapeKey(attr.name)}'].toString()`, children: []
-        });
-    }
-    const childElements = [...element.children];
-    const counts: any = {};
-    for (const child of childElements) counts[child.tagName] = (counts[child.tagName] || 0) + 1;
-    const seen: any = {};
-    for (const child of childElements) {
-        const index = seen[child.tagName] || 0;
-        seen[child.tagName] = index + 1;
-        let childAcc = `${accessor}['${escapeKey(child.tagName)}']`;
-        if (counts[child.tagName] > 1) childAcc += `[${index}]`;
-        const node = xmlElementNode(child, childAcc, descriptions);
-        if (counts[child.tagName] > 1) node.index = index;
-        children.push(node);
-    }
-    const text = childElements.length ? null : (element.textContent ?? '');
-    // Overlay the engine vocabulary description on the display label only;
-    // the accessor stays the raw node name (matches the Swing tree).
-    const desc = (descriptions && descriptions[element.tagName]) || '';
-    const label = desc ? `${element.tagName} (${desc})` : element.tagName;
-    return { label, name: element.tagName, desc, value: text, accessor: `${accessor}.toString()`, children } as any;
-}
-
-function xmlTree(text: any, varName: any, meta?: any) {
-    const doc = new DOMParser().parseFromString(text, 'text/xml');
-    if (doc.getElementsByTagName('parsererror').length) throw new Error('not XML');
-    // The E4X root element is the msg/tmp variable itself.
-    const descriptions = (meta && meta.descriptions) || null;
-    const root = xmlElementNode(doc.documentElement, varName, descriptions);
-    // Label the root with the message type/version/description (e.g.
-    // "OML-O21 (2.5.1) (Laboratory Order)") while keeping its accessor.
-    if (meta && meta.root) root.label = meta.root;
-    return [root];
-}
-
-function jsonValueNode(label: any, value: any, accessor: any): any {
-    if (Array.isArray(value)) {
-        return {
-            label, name: label, desc: '', value: null, accessor,
-            children: value.map((item: any, i: any) => jsonValueNode(`[${i}]`, item, `${accessor}[${i}]`))
-        };
-    }
-    if (value && typeof value === 'object') {
-        return {
-            label, name: label, desc: '', value: null, accessor,
-            children: Object.entries(value).map(([key, val]) =>
-                jsonValueNode(key, val, `${accessor}['${escapeKey(key)}']`))
-        };
-    }
-    return { label, name: label, desc: '', value: value === null ? 'null' : String(value), accessor, children: [] };
-}
-
-function jsonTree(text: any, varName: any) {
-    return [jsonValueNode(varName, JSON.parse(text), varName)];
 }
 
 /* Steps created from a tree node's accessor — the Swing TreePanel popup
@@ -939,68 +872,6 @@ function TemplatesTab({ target, version, connectorType, channel, commit }: any) 
    ⋯ button. The message root is the caption above the table. */
 
 const NO_KEYS = new Set<string>();
-
-function isEmptyNode(node: any): boolean {
-    return (node.value == null || node.value === '') && node.children.every(isEmptyNode);
-}
-
-// The component and subcomponent separators from MSH.2 (HL7 v2).
-function hl7Separators(root: any) {
-    const msh = root.children.find((c: any) => c.name === 'MSH');
-    const enc = String(msh?.children.find((c: any) => c.name === 'MSH.2')?.value || '^~\\&');
-    return { component: enc[0] || '^', subcomponent: enc[3] || '&' };
-}
-
-// Children named after their parent (PID.5 → PID.5.1) — the non-strict HL7 v2
-// layout. The strict parser names components by data type (XPN.1) instead.
-function numberedChildren(node: any) {
-    return node.children.length > 0 && node.children.every((c: any) => c.name.startsWith(`${node.name}.`));
-}
-
-// A field or component value joined with the message's own separators.
-function joinedValue(node: any, seps: any): string | null {
-    const sep = seps && numberedChildren(node) && [null, seps.component, seps.subcomponent][node.name.split('.').length - 1];
-    if (!sep) return null;
-    return node.children.map((c: any) => (c.value ?? (c.children.length ? joinedValue(c, seps) : null)) ?? '').join(sep);
-}
-
-// The non-strict HL7 v2 serializer stores every simple field as a lone `.1`
-// component. Such a field is one row that reads, drags and maps that component.
-// Segments (no dot) and strict-parser components (HD.1) keep their own rows.
-function treeRow(node: any, key: string, seps: any, top: boolean): any {
-    const only = seps && node.name.includes('.') && node.children.length === 1 ? node.children[0] : null;
-    const source = only && !only.children.length && only.name === `${node.name}.1` ? only : node;
-    const children = source === node ? node.children.map((c: any, i: number) => treeRow(c, `${key}/${i}`, seps, false)) : [];
-    const joined = source.value == null && source.children.length ? joinedValue(source, seps) : null;
-    const row: any = {
-        key, node, source, children,
-        field: node.index == null ? node.name : `${node.name}[${node.index}]`,
-        desc: node.desc || source.desc || '',
-        value: joined ?? source.value,
-        joined: joined != null,
-        empty: isEmptyNode(node),
-        group: top && children.length > 0
-    };
-    if (row.group && seps && numberedChildren(node)) row.count = { filled: children.filter((c: any) => !c.empty).length, total: children.length };
-    return row;
-}
-
-function messageRows(root: any, side: string, hl7: boolean) {
-    const seps = hl7 ? hl7Separators(root) : null;
-    const nodes = root.children.length && root.value == null ? root.children : [root];
-    return nodes.map((n: any, i: number) => treeRow(n, `${side}/${i}`, seps, true));
-}
-
-function branchKeys(rows: any[], out = new Set<string>()) {
-    for (const r of rows) {
-        if (r.children.length) { out.add(r.key); branchKeys(r.children, out); }
-    }
-    return out;
-}
-
-function rowText(row: any) {
-    return `${row.field} ${row.desc} ${row.value ?? ''}`.toLowerCase();
-}
 
 function copyAccessor(text: string) {
     if (!navigator.clipboard?.writeText) { toast('Clipboard unavailable', 'warn'); return; }
