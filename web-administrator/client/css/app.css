@@ -98,7 +98,6 @@
 
     /* Chrome surfaces (sidebar backdrop + title strip). */
     --rail-bg: linear-gradient(180deg, #101a26 0%, #0c141d 100%);
-    --chrome-texture: none;
     --rail-fg: #c8d4e0;
     --rail-fg-dim: #74859a;
     --pane-bg: #16212c;
@@ -310,8 +309,7 @@ code, pre, .mono { font-family: var(--font-mono); }
 
 .rail {
     grid-area: rail;
-    --rail-fg-dim: var(--rail-fg);
-    background: var(--chrome-texture), var(--rail-bg);
+    background: var(--rail-bg);
     background-attachment: fixed;
     display: flex;
     flex-direction: column;
@@ -405,7 +403,7 @@ code, pre, .mono { font-family: var(--font-mono); }
     gap: 13px;
     padding: 0 var(--topbar-pad-x);
     /* Align the dark-theme and environment gradients across the rail and topbar. */
-    background: var(--chrome-texture), var(--rail-bg);
+    background: var(--rail-bg);
     background-attachment: fixed;
     color: var(--topbar-fg);
 }
@@ -1233,7 +1231,7 @@ input[type=checkbox]:focus-visible, input[type=radio]:focus-visible {
     display: flex;
     flex-direction: column;
     gap: 7px;
-    background: var(--chrome-texture), var(--rail-bg);
+    background: var(--rail-bg);
 }
 .pref-preview-rail span { height: 5px; border-radius: 3px; background: color-mix(in srgb, var(--rail-fg) 42%, transparent); }
 .pref-preview-rail .pref-preview-brand { height: 7px; background: color-mix(in srgb, var(--rail-fg) 72%, transparent); }
@@ -2576,7 +2574,7 @@ input.grid-name::placeholder { color: var(--text-faint); }
     margin: 1px 0;
     color: var(--rail-fg-dim);
 }
-.shell:not(.rail-collapsed) .rail .rail-item { font-size: 12px; }
+.shell:not(.rail-collapsed) .rail .rail-item { font-size: 12px; color: var(--rail-fg); }
 .rail-pane .rail-item svg,
 .rail-customize .rail-chrome svg { width: 14px; height: 14px; }
 .rail-pane .rail-item:hover,
@@ -2592,7 +2590,8 @@ input.grid-name::placeholder { color: var(--text-faint); }
     box-shadow: inset 2px 0 0 var(--rail-fg);
 }
 @media (forced-colors: active) {
-    .rail .rail-pane .rail-item.active { border-inline-start: 2px solid Highlight; }
+    .rail .rail-pane .rail-item.active { border-inline-start: 2px solid Highlight; padding-inline-start: 7px; }
+    .rail-collapsed .rail .rail-pane .rail-item.active { padding-inline-start: 0; padding-inline-end: 2px; }
 }
 .rail-pane-body .taskbar .btn { border-radius: 5px; margin: 1px 0; padding: 4px 9px; }
 
