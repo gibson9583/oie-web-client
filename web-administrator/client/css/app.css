@@ -2416,6 +2416,7 @@ input.grid-name::placeholder { color: var(--text-faint); }
 .rail .rail-pane-header {
     font-size: 10px;
     letter-spacing: 0.14em;
+    color: var(--rail-fg);
 }
 .rail-pane-header:hover { color: var(--rail-fg); }
 /* The header is keyboard-operable, so it needs a focus cue that reads against the

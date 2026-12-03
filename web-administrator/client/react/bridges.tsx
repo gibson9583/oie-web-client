@@ -124,8 +124,18 @@ export function environmentColorVars(colorObj: any, dark: any) {
     const r = clamp((Number(colorObj.red) || 0) * dimmed);
     const g = clamp((Number(colorObj.green) || 0) * dimmed);
     const b = clamp((Number(colorObj.blue) || 0) * dimmed);
-    const shift = (amt: any) => `rgb(${clamp(r + amt)}, ${clamp(g + amt)}, ${clamp(b + amt)})`;
     const darkBg = (0.299 * r + 0.587 * g + 0.114 * b) < 140;   // perceived luminance
+    const fgRgb = darkBg ? 255 : 0;
+    const lum = (v: number) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+    const contrast = (c: number[]) => {
+        const l = 0.2126 * lum(c[0]) + 0.7152 * lum(c[1]) + 0.0722 * lum(c[2]);
+        const f = lum(fgRgb);
+        return (Math.max(l, f) + 0.05) / (Math.min(l, f) + 0.05);
+    };
+    const passes = (c: number[]) => [12, -14].every((amt) => contrast(c.map((v) => clamp(v + amt) * 0.84 + fgRgb * 0.16)) >= 4.5);
+    let base = [r, g, b];
+    for (let t = 0.02; !passes(base) && t <= 1; t += 0.02) base = [r, g, b].map((v) => v + (255 - fgRgb - v) * t);
+    const shift = (amt: number) => `rgb(${base.map((v) => clamp(v + amt)).join(', ')})`;
     return {
         // One gradient for the whole chrome. There used to be a second, horizontal
         // one for the topbar, which is why a tinted environment showed the same
@@ -137,7 +147,7 @@ export function environmentColorVars(colorObj: any, dark: any) {
         // saturated mid-luminance env color (bright red/green/blue) a 0.6 alpha
         // washes into the background, so the nav items + section labels were hard
         // to read. 0.75 / 0.64 keeps them legible while still reading as "dim".
-        fg: darkBg ? 'rgba(255, 255, 255, 0.92)' : 'rgba(0, 0, 0, 0.85)',
+        fg: darkBg ? '#ffffff' : '#000000',
         fgDim: darkBg ? 'rgba(255, 255, 255, 0.75)' : 'rgba(0, 0, 0, 0.64)'
     };
 }
