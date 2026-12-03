@@ -117,38 +117,57 @@ let lastEnvColor: any = null;   // remembered so a theme toggle can re-tint
 /* Compute the rail/topbar gradients + readable foreground for a color object in
    a given theme (dark dims it). Shared by the live tint and the settings preview
    so they always match. Returns null for an invalid color. */
-export function environmentColorVars(colorObj: any, dark: any) {
+export function environmentColorVars(colorObj: any, dark: boolean) {
     if (!colorObj || typeof colorObj !== 'object' || colorObj.red === undefined) return null;
-    const clamp = (v: any) => Math.max(0, Math.min(255, Math.round(v)));
+    const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
     const dimmed = dark ? 0.42 : 1;
-    const r = clamp((Number(colorObj.red) || 0) * dimmed);
-    const g = clamp((Number(colorObj.green) || 0) * dimmed);
-    const b = clamp((Number(colorObj.blue) || 0) * dimmed);
-    const darkBg = (0.299 * r + 0.587 * g + 0.114 * b) < 140;   // perceived luminance
-    const fgRgb = darkBg ? 255 : 0;
-    const lum = (v: number) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
-    const contrast = (c: number[]) => {
-        const l = 0.2126 * lum(c[0]) + 0.7152 * lum(c[1]) + 0.0722 * lum(c[2]);
-        const f = lum(fgRgb);
-        return (Math.max(l, f) + 0.05) / (Math.min(l, f) + 0.05);
+    const rgb = [colorObj.red, colorObj.green, colorObj.blue].map(value => clamp((Number(value) || 0) * dimmed));
+    const topShift = 12, bottomShift = -14;
+    const selectedAlpha = Math.round(0.16 * 255);
+    const passes = (base: number[], whiteText: boolean) => {
+        // The selected row overlays 16% foreground, more than a hovered or ordinary row.
+        // White text has its lowest contrast at the lightest stop, black at the darkest.
+        const [r, g, b] = base.map(value => {
+            const stop = clamp(value + (whiteText ? topShift : bottomShift));
+            // Browsers quantize the overlay and composite to an 8-bit channel. Round toward
+            // the text color so even the lower-contrast rendering meets the threshold.
+            const mixed = (stop * (255 - selectedAlpha) + (whiteText ? 255 : 0) * selectedAlpha) / 255;
+            const selected = (whiteText ? Math.ceil(mixed) : Math.floor(mixed)) / 255;
+            return selected <= 0.04045 ? selected / 12.92 : ((selected + 0.055) / 1.055) ** 2.4;
+        });
+        const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        return (whiteText ? 1.05 / (luminance + 0.05) : (luminance + 0.05) / 0.05) >= 4.5;
     };
-    const passes = (c: number[]) => [12, -14].every((amt) => contrast(c.map((v) => clamp(v + amt) * 0.84 + fgRgb * 0.16)) >= 4.5);
-    let base = [r, g, b];
-    for (let t = 0.02; !passes(base) && t <= 1; t += 0.02) base = [r, g, b].map((v) => v + (255 - fgRgb - v) * t);
-    const shift = (amt: number) => `rgb(${base.map((v) => clamp(v + amt)).join(', ')})`;
+    const nearestBase = (whiteText: boolean) => {
+        const target = whiteText ? 0 : 255;
+        const mix = (step: number) => rgb.map(value => clamp(value + (target - value) * step / 255));
+        // Contrast increases monotonically toward the target. Search at 8-bit color precision.
+        let low = 0, high = 255;
+        while (low < high) {
+            const mid = Math.floor((low + high) / 2);
+            if (passes(mix(mid), whiteText)) high = mid;
+            else low = mid + 1;
+        }
+        return mix(low);
+    };
+    let whiteText = passes(rgb, true);
+    let base = rgb;
+    if (!whiteText && !passes(rgb, false)) {
+        const darker = nearestBase(true), lighter = nearestBase(false);
+        const distance = (candidate: number[]) => candidate.reduce((sum, value, i) => sum + (value - rgb[i]) ** 2, 0);
+        whiteText = distance(darker) <= distance(lighter);
+        base = whiteText ? darker : lighter;
+    }
+    const shift = (amt: number) => `rgb(${base.map(value => clamp(value + amt)).join(', ')})`;
     return {
         // One gradient for the whole chrome. There used to be a second, horizontal
         // one for the topbar, which is why a tinted environment showed the same
         // seam as the default palette: two ramps can only agree at a single point.
         // The topbar paints --rail-bg too (viewport-attached), so it samples the
         // top of this one.
-        railBg: `linear-gradient(180deg, ${shift(12)} 0%, ${shift(-14)} 100%)`,
-        // Dim foreground sits higher than a typical secondary text alpha: on a
-        // saturated mid-luminance env color (bright red/green/blue) a 0.6 alpha
-        // washes into the background, so the nav items + section labels were hard
-        // to read. 0.75 / 0.64 keeps them legible while still reading as "dim".
-        fg: darkBg ? '#ffffff' : '#000000',
-        fgDim: darkBg ? 'rgba(255, 255, 255, 0.75)' : 'rgba(0, 0, 0, 0.64)'
+        railBg: `linear-gradient(180deg, ${shift(topShift)} 0%, ${shift(bottomShift)} 100%)`,
+        fg: whiteText ? '#ffffff' : '#000000',
+        fgDim: whiteText ? 'rgba(255, 255, 255, 0.75)' : 'rgba(0, 0, 0, 0.64)'
     };
 }
 
