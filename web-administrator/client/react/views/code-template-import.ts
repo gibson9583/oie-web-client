@@ -51,7 +51,10 @@ function validateImported(libraries: Model[]): void {
 export function parseLibraryImport(xml: string, version: string): Model[] {
     const doc = new DOMParser().parseFromString(xml.trim(), 'text/xml');
     if (doc.querySelector('parsererror')) throw new Error('Not a valid XML file');
-    const root = doc.documentElement;
+    return readLibraryImport(doc.documentElement, version);
+}
+
+export function readLibraryImport(root: Element, version: string): Model[] {
     if (root.tagName !== 'codeTemplateLibrary' && root.tagName !== 'list') {
         throw new Error('Expected a <codeTemplateLibrary> or a <list> of libraries');
     }
@@ -74,7 +77,7 @@ export function parseLibraryImport(xml: string, version: string): Model[] {
                 const type = [...child.children].find(field => field.tagName === 'type');
                 const code = [...child.children].find(field => field.tagName === 'code');
                 if (major === 3 && minor >= 3 && minor < 5 && type && code) {
-                    properties = doc.createElement('properties');
+                    properties = child.ownerDocument.createElement('properties');
                     properties.setAttribute('class', 'com.mirth.connect.model.codetemplates.BasicCodeTemplateProperties');
                     properties.append(type, code);
                     child.append(properties);

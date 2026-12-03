@@ -2,6 +2,9 @@ import type { Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
+import * as zipjs from '../web-administrator/client/vendor/zipjs.min.js';
+
+zipjs.configure({ useWebWorkers: false });
 
 type Model = Record<string, any>;
 const existingGroups = () => [{ id: 'g-1', name: 'Demo Group', revision: 7, channels: { channel: [{ id: 'c-started' }] } }];
@@ -141,6 +144,67 @@ test('channel import converts a bundled legacy library before saving its templat
     })]);
     expect(bulk.parts.libraries.list.codeTemplateLibrary[0].enabledChannelIds.string).toEqual(['test-channel']);
 });
+
+for (const scope of ['Channel', 'Group']) {
+    test(`${scope} backup restores XStream control characters through the import dialog`, async ({ page }) => {
+        const senderText = 'FIELD1\u001fFIELD2\rLiteral &#31;';
+        const code = '// Separator: \u001f';
+        const bundledTemplate = template('tpl');
+        bundledTemplate.properties.code = code;
+        const source = {
+            '@version': '4.6.0', id: 'c-started', name: 'Demo Started', revision: 1,
+            destinationConnectors: { connector: { transportName: 'JMS Sender', properties: {
+                '@class': 'com.mirth.connect.connectors.jms.JmsDispatcherProperties', template: senderText
+            } } },
+            exportData: { codeTemplateLibraries: { codeTemplateLibrary: {
+                ...library('lib', [bundledTemplate]), enabledChannelIds: { string: ['c-started'] }
+            } } }
+        };
+        let restoring = false;
+        const channels: ChannelWrite[] = [];
+        await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+        const writes = await setup(page, {
+            'GET /channels': () => ({ list: { channel: restoring ? [] : [source] } }),
+            'GET /channelgroups': (request: any) => request.headers().accept?.includes('application/xml')
+                ? '<list>' + groupXml('g-1', 'Demo Group', '<channel><id>c-started</id></channel>') + '</list>'
+                : { list: { channelGroup: restoring ? [] : existingGroups() } },
+            'PUT /channels/c-started': (request: any) => { channels.push(channelWrite(request)); return true; }
+        });
+        await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'yes' }));
+        const download = page.waitForEvent('download');
+        if (scope === 'Group') {
+            await page.getByRole('gridcell', { name: '[Demo Group]', exact: true }).click();
+            await page.getByRole('button', { name: 'Export Group', exact: true }).click();
+        } else {
+            await page.getByRole('gridcell', { name: 'Demo Started', exact: true }).click({ button: 'right' });
+            await page.getByRole('menuitem', { name: 'Export All Channels', exact: true }).click();
+        }
+        const bytes = readFileSync(await (await download).path());
+        let xml: string;
+        if (scope === 'Channel') {
+            const zip = new zipjs.ZipReader(new zipjs.Uint8ArrayReader(bytes));
+            const [entry] = await zip.getEntries();
+            xml = await entry.getData(new zipjs.TextWriter());
+            await zip.close();
+        } else xml = bytes.toString('utf8');
+
+        restoring = true;
+        const task = `Import ${scope}`;
+        await importFile(page, xml, task);
+        const bundlePrompt = page.getByRole('dialog', { name: task, exact: true });
+        await expect(bundlePrompt).toBeVisible();
+        await bundlePrompt.getByRole('button', { name: 'Yes', exact: true }).click();
+        await expect(page.getByText(scope === 'Channel' ? 'Imported parity.xml' : 'Imported 1 group(s) from parity.xml', { exact: true })).toBeVisible();
+        expect(channels).toHaveLength(1);
+        expect(channels[0].body).toContain('<template>FIELD1&#31;FIELD2&#13;Literal &amp;#31;</template>');
+        expect(writes[0].parts.updatedCodeTemplates.list.codeTemplate[0].properties.code).toBe(code);
+        if (scope === 'Group') {
+            expect(writes[1].parts.channelGroups.set.channelGroup).toMatchObject([
+                { id: 'g-1', channels: { channel: [{ id: 'c-started' }] } }
+            ]);
+        }
+    });
+}
 
 test('bundled library overwrite asks separately before replacing existing template code', async ({ page }) => {
     const writes = await setup(page, { 'GET /codeTemplateLibraries': { list: { codeTemplateLibrary: [library('lib', [template('tpl'), template('keep')]), library('untouched')] } } });
