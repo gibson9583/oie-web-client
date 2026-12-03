@@ -462,13 +462,13 @@ function DashboardView({ onToggleView }: any) {
     /* The single choke point for USER selection changes: set both halves and
        re-emit for outside listeners (plugins). Rendering (task pane, tabs)
        follows from the state change itself. */
-    function applySelection(nextSelected: any, nextConnector: any) {
+    function applySelection(nextSelected: any, nextConnector: any, rows = statuses) {
         setChose(true);
         setSelected(nextSelected);
         setSelectedConnector(nextConnector);
         store.emit('dashboard:selection', nextConnector
             ? [{ channelId: nextConnector.channelId, metaDataId: nextConnector.metaDataId }]
-            : statuses.filter(s => nextSelected.has(s.channelId)));
+            : rows.filter(s => nextSelected.has(s.channelId)));
     }
 
     /* ---- channel control tasks (the "Dashboard Tasks" sidebar pane) ---- */
@@ -802,7 +802,7 @@ function DashboardView({ onToggleView }: any) {
 
     function connectorNodes(st: any) {
         return childrenOf(st).map((child: any) => ({
-            kind: 'connector', channel: st, child, stats: statsOf(child, lifetime)
+            kind: 'connector', child, stats: statsOf(child, lifetime)
         }));
     }
 
@@ -814,7 +814,7 @@ function DashboardView({ onToggleView }: any) {
     // is a flat sorted list of channels; group view nests channels under group
     // aggregate rows (an extra parent level). Filtering + sort are applied here
     // (matching the legacy renderTable), so <TreeTable> needs no `matches` prop.
-    function buildTreeData() {
+    function buildTreeData(): any[] {
         if (viewMode === 'channel') {
             return sortChannels(visibleMembers(statuses)).map(channelNode);
         }
@@ -909,7 +909,7 @@ function DashboardView({ onToggleView }: any) {
 
     function onRowContextMenu(node: any, e: any) {
         if (node.kind === 'group') return groupMenu(node.group, node.members, e);
-        if (node.kind === 'connector') return connectorMenu(node.channel, node.child, e);
+        if (node.kind === 'connector') return connectorMenu(node.child, e);
         return channelMenu(node.st, e);
     }
 
@@ -921,16 +921,27 @@ function DashboardView({ onToggleView }: any) {
         // Select the group's visible members, then mirror the channel-row menu
         // acting on those ids. Send requires a single channel, like Swing.
         const ids = members.map((m: any) => m.channelId);
-        applySelection(new Set(ids), null);
+        const initialMemberIds = new Set(ids);
+        applySelection(initialMemberIds, null);
         const first = members[0];
         const anyState = (fn: any) => members.some(fn);
+        const clearStats = () => {
+            const current = displayedRows.current;
+            if (!current) return;
+            const currentGroup = current.treeData.find(row => row.kind === 'group' && row.group.id === group.id);
+            const currentMembers: typeof statuses = currentGroup?.members ?? [];
+            if (currentMembers.length !== initialMemberIds.size || currentMembers.some(s => !initialMemberIds.has(s.channelId))) {
+                applySelection(new Set(currentMembers.map(s => s.channelId)), null, currentMembers);
+            }
+            openClearStatisticsDialog(currentMembers, refresh);
+        };
         contextMenu(e.clientX, e.clientY, [
             { label: 'Refresh', icon: 'refresh', task: 'doRefreshStatuses', onClick: () => refresh() },
             '-',
             { label: 'Send Message', icon: 'send', task: 'doSendMessage', onClick: () => sendMessageTask(ids) },
             { label: 'View Messages', icon: 'messages', task: 'doShowMessages', onClick: () => router.navigate(`/messages/${first.channelId}`) },
             { label: 'Remove All Messages', icon: 'trash', danger: true, task: 'doRemoveAllMessages', onClick: () => removeAllTask(ids) },
-            { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: () => openClearStatisticsDialog(members, refresh) },
+            { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: clearStats },
             '-',
             { label: 'Start', icon: 'play', hidden: !anyState((x: any) => x.state === 'STOPPED' || x.state === 'PAUSED'), task: 'doStart', onClick: () => controlChannels('start', 'Start', ids) },
             { label: 'Pause', icon: 'pause', hidden: !anyState((x: any) => x.state === 'STARTED'), task: 'doPause', onClick: () => controlChannels('pause', 'Pause', ids) },
@@ -971,13 +982,14 @@ function DashboardView({ onToggleView }: any) {
         if (!chosenSelected.has(st.channelId)) applySelection(new Set([st.channelId]), null);
         const sel = statuses.filter(x => ids.includes(x.channelId));
         const anyState = (fn: any) => sel.some(fn);
+        const clearStats = () => openClearStatisticsDialog(displayedRows.current?.statuses.filter(s => ids.includes(s.channelId)) ?? [], refresh);
         contextMenu(e.clientX, e.clientY, [
             { label: 'Refresh', icon: 'refresh', task: 'doRefreshStatuses', onClick: () => refresh() },
             '-',
             { label: 'Send Message', icon: 'send', task: 'doSendMessage', onClick: () => sendMessageTask(ids) },
             { label: 'View Messages', icon: 'messages', task: 'doShowMessages', onClick: () => router.navigate(`/messages/${st.channelId}`) },
             { label: 'Remove All Messages', icon: 'trash', danger: true, task: 'doRemoveAllMessages', onClick: () => removeAllTask(ids) },
-            { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: () => openClearStatisticsDialog(sel, refresh) },
+            { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: clearStats },
             '-',
             { label: 'Start', icon: 'play', hidden: !anyState((x: any) => x.state === 'STOPPED' || x.state === 'PAUSED'), task: 'doStart', onClick: () => controlChannels('start', 'Start', ids) },
             { label: 'Pause', icon: 'pause', hidden: !anyState((x: any) => x.state === 'STARTED'), task: 'doPause', onClick: () => controlChannels('pause', 'Pause', ids) },
@@ -995,9 +1007,14 @@ function DashboardView({ onToggleView }: any) {
 
     // Right-click a source/destination connector row to start/stop just that
     // connector (Swing DASHBOARD_START_CONNECTOR / STOP_CONNECTOR).
-    function connectorMenu(channel: any, child: any, e: any) {
+    function connectorMenu(child: any, e: any) {
         e.preventDefault();
         if (selectedConnector?.channelId !== child.channelId || selectedConnector?.metaDataId !== child.metaDataId) selectConnector(child);
+        const clearStats = () => {
+            const channel = displayedRows.current?.statuses.find(s => s.channelId === child.channelId);
+            const connector = childrenOf(channel).find((c: any) => c.metaDataId === child.metaDataId);
+            if (channel && connector) openClearConnectorStatisticsDialog(channel, connector, refresh);
+        };
         const runConnector = (method: any) => async () => {
             try { await (api.status as any)[method](child.channelId, child.metaDataId); }
             catch (err: any) { toast(err.message, 'error'); }
@@ -1026,7 +1043,7 @@ function DashboardView({ onToggleView }: any) {
         contextMenu(e.clientX, e.clientY, [
             { label: 'Refresh', icon: 'refresh', task: 'doRefreshStatuses', onClick: () => refresh() },
             '-',
-            { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: () => openClearConnectorStatisticsDialog(channel, child, refresh) },
+            { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: clearStats },
             { label: 'Start Connector', icon: 'play', hidden: !(child.state === 'STOPPED' || child.state === 'PAUSED'), task: 'doStartConnector', onClick: runConnector('startConnector') },
             { label: 'Stop Connector', icon: 'stop', hidden: !(child.state === 'STARTED' || child.state === 'PAUSED'), task: 'doStopConnector', onClick: stopConnector }
         ], 'dashboard');
@@ -1069,16 +1086,6 @@ function DashboardView({ onToggleView }: any) {
         contextMenu(e.clientX, e.clientY, [{ label: 'Refresh', icon: 'refresh', task: 'doRefreshStatuses', onClick: () => refresh() }], 'dashboard');
     }
 
-    /* Leaving the dashboard ends the one-time "just deployed" cue, so it won't
-       reappear when you navigate back. The ref mirror exists only so the
-       unmount cleanup sees the LATEST statuses (a []-effect closure would see
-       the mount-time ones). */
-    const statusesAtCleanup = useRef<any[]>([]);
-    useEffect(() => { statusesAtCleanup.current = statuses; }, [statuses]);
-    useEffect(() => () => {
-        for (const st of statusesAtCleanup.current) if (isJustDeployed(st)) seenDeploys.add(deployKey(st));
-    }, []);
-
     /* ---- React task pane: selection-gated visibility (Swing Dashboard Tasks) ---- */
 
     const hasSel = sel.length > 0;
@@ -1112,6 +1119,15 @@ function DashboardView({ onToggleView }: any) {
 
     /* ---- status board (<TreeTable>) data + collapse/selection state ---- */
     const treeData = loaded ? buildTreeData() : [];
+    // A context menu can stay open across polls. Resolve its row identities
+    // against the displayed dashboard when Clear Statistics opens the picker.
+    const displayedRows = useRef<{ statuses: typeof statuses; treeData: typeof treeData } | null>(null);
+    useLayoutEffect(() => { displayedRows.current = { statuses, treeData }; });
+    useLayoutEffect(() => () => {
+        // Leaving the dashboard ends the one-time "just deployed" cue.
+        for (const st of displayedRows.current?.statuses ?? []) if (isJustDeployed(st)) seenDeploys.add(deployKey(st));
+        displayedRows.current = null;
+    }, []);
     const collapsedKeys = buildCollapsedKeys();
     const selectedKeys = buildSelectedKeys();
     const channelsText = `${statuses.length} Deployed Channel${statuses.length === 1 ? '' : 's'}`;

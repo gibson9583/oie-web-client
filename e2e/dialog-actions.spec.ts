@@ -134,6 +134,125 @@ for (const cards of [false, true]) {
     });
 }
 
+for (const surface of ['channel', 'group', 'card']) {
+    test(`clear statistics uses the current ${surface} menu targets when opening the picker`, async ({ page }) => {
+        await page.clock.install();
+        const primary = channelStatus('primary', 'Original name', 7);
+        const departed = channelStatus('departed', 'Departed', 3);
+        const incoming = channelStatus('incoming', 'Incoming', 5);
+        let statuses = [primary, departed, incoming];
+        let groupMembers = [primary, departed];
+        const writes: Request[] = [];
+        await mockEngine(page, {
+            'GET /channels/statuses': () => ({ list: { dashboardStatus: statuses } }),
+            'GET /channelgroups': () => ({ list: { channelGroup: {
+                id: 'group', name: 'Processing', channels: { channel: groupMembers.map(ch => ({ id: ch.channelId })) }
+            } } }),
+            'POST /channels/_clearStatistics': (request: Request) => { writes.push(request); return ''; }
+        });
+        await page.goto('/dashboard');
+        if (surface === 'card') await page.getByRole('button', { name: 'Card view', exact: true }).click();
+        const byName = (name: string) => page.getByText(name, { exact: true });
+        if (surface === 'group') {
+            await page.evaluate(async () => {
+                const store = await import(String('/core/store.js'));
+                store.on('dashboard:selection', (rows: { channelId: string; name: string }[]) => {
+                    (window as any).__lastSelection = rows.map(row => [row.channelId, row.name]).sort();
+                });
+            });
+            await page.locator('tr', { hasText: '[Processing]' }).click({ button: 'right' });
+        } else {
+            await byName(primary.name).click();
+            await byName(departed.name).click({ modifiers: ['ControlOrMeta'] });
+            await byName(primary.name).click({ button: 'right' });
+        }
+        const menu = page.getByRole('menuitem', { name: 'Clear Statistics', exact: true });
+        await expect(menu).toBeVisible();
+
+        const updated = channelStatus('primary', 'Current name', 17);
+        // A moved member still exists on the dashboard. A removed channel drops out of an explicit selection.
+        statuses = surface === 'group' ? [updated, departed, incoming] : [updated, incoming];
+        groupMembers = [updated, incoming];
+        await page.clock.fastForward(21_000);
+        await expect(byName(updated.name)).toBeVisible();
+        if (surface === 'group') {
+            const members = page.locator('tr:has-text("[Processing]") ~ tr');
+            await expect(members.filter({ has: byName(incoming.name) })).toBeVisible();
+        }
+        await menu.click();
+        const dialog = page.getByRole('dialog', { name: 'Clear Statistics', exact: true });
+        await expect(dialog).toContainText(updated.name);
+        await expect(dialog).not.toContainText(departed.name);
+        if (surface === 'group') {
+            await expect(dialog).toContainText(incoming.name);
+            await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+            const selected = page.getByRole('row', { selected: true });
+            await expect(selected).toHaveCount(2);
+            await expect(selected.filter({ has: byName(updated.name) })).toBeVisible();
+            await expect(selected.filter({ has: byName(incoming.name) })).toBeVisible();
+            expect(await page.evaluate(() => (window as any).__lastSelection)).toEqual([
+                [incoming.channelId, incoming.name], [updated.channelId, updated.name]
+            ]);
+            await page.getByRole('button', { name: 'Clear Statistics', exact: true }).click();
+            await expect(dialog).toContainText(incoming.name);
+            await expect(dialog).toContainText(updated.name);
+            await expect(dialog).not.toContainText(departed.name);
+            await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+            await page.locator('tr', { hasText: '[Processing]' }).click({ button: 'right' });
+            await menu.click();
+            await expect(dialog).toBeVisible();
+        } else {
+            await expect(dialog).not.toContainText(incoming.name);
+        }
+
+        // Subsequent polls may change the rows, but the picker has already named its targets.
+        statuses = [channelStatus('primary', 'Changed after opening', 27)];
+        groupMembers = statuses;
+        await page.clock.fastForward(21_000);
+        await expect(byName('Changed after opening')).toBeVisible();
+        await dialog.getByRole('checkbox', { name: 'Errored' }).check();
+        await dialog.getByRole('button', { name: 'Clear', exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        expect(writes).toHaveLength(1);
+        const entries = writes[0].postData()!.match(/<entry>.*?<\/entry>/g);
+        const primaryEntry = '<entry><string>primary</string><list><null/><int>0</int><int>17</int><int>12</int></list></entry>';
+        const incomingEntry = '<entry><string>incoming</string><list><null/><int>0</int><int>5</int><int>12</int></list></entry>';
+        expect(entries?.sort()).toEqual(surface === 'group' ? [incomingEntry, primaryEntry] : [primaryEntry]);
+    });
+}
+
+test('clear statistics resolves a connector menu by its current channel and metadata ID', async ({ page }) => {
+    await page.clock.install();
+    let channel = channelStatus('primary', 'Original', 7);
+    const writes: Request[] = [];
+    await mockEngine(page, {
+        'GET /channels/statuses': () => ({ list: { dashboardStatus: channel } }),
+        'POST /channels/_clearStatistics': (request: Request) => { writes.push(request); return ''; }
+    });
+    await page.goto('/dashboard');
+    await page.getByRole('row').filter({ has: page.getByText('Original', { exact: true }) }).locator('.twisty').click();
+    const menu = page.getByRole('menuitem', { name: 'Clear Statistics', exact: true });
+    const dialog = page.getByRole('dialog', { name: 'Clear Statistics', exact: true });
+    await page.getByText('Original destination', { exact: true }).click({ button: 'right' });
+    channel = channelStatus('primary', 'Renamed', 7);
+    await page.clock.fastForward(21_000);
+    const connector = page.getByText('Renamed destination', { exact: true });
+    await expect(connector).toBeVisible();
+    await menu.click();
+    await expect(dialog).toContainText('Renamed destination');
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+    await connector.click({ button: 'right' });
+    channel = channelStatus('primary', 'Replacement', 17);
+    channel.childStatuses.dashboardStatus[1].name = 'Renamed destination';
+    await page.clock.fastForward(21_000);
+    await expect(page.getByText('Replacement', { exact: true })).toBeVisible();
+    await menu.click();
+    await expect(menu).toHaveCount(0);
+    await expect(dialog).toHaveCount(0);
+    expect(writes).toHaveLength(0);
+});
+
 test('clear statistics scopes the connector task and context menu to a single connector', async ({ page }) => {
     const writes: Request[] = [];
     await mockEngine(page, {
@@ -198,15 +317,18 @@ test('clear statistics scopes the connector task and context menu to a single co
     await expect(item).toHaveCount(0);
 });
 
-test('clear statistics keeps the choices for retry after an engine failure', async ({ page }) => {
+test('clear statistics keeps the choices and original targets for retry after an engine failure', async ({ page }) => {
     const writes: Request[] = [];
+    const sourceOnly = {
+        channelId: 'source-only', name: 'Source only', state: 'STARTED',
+        childStatuses: { dashboardStatus: {
+            channelId: 'source-only', metaDataId: 0, name: 'Source', statusType: 'SOURCE_CONNECTOR', state: 'STARTED'
+        } }
+    };
     await mockEngine(page, {
-        'GET /channels/statuses': { list: { dashboardStatus: {
-            channelId: 'source-only', name: 'Source only', state: 'STARTED',
-            childStatuses: { dashboardStatus: {
-                channelId: 'source-only', metaDataId: 0, name: 'Source', statusType: 'SOURCE_CONNECTOR', state: 'STARTED'
-            } }
-        } } },
+        'GET /channels/statuses': () => ({ list: {
+            dashboardStatus: writes.length ? channelStatus('source-only', 'Redeployed with destination', 19) : sourceOnly
+        } }),
         'POST /channels/_clearStatistics': (request: Request) => {
             writes.push(request);
             return writes.length === 1 ? { __status: 500, body: 'Unable to clear statistics' } : '';
@@ -223,6 +345,7 @@ test('clear statistics keeps the choices for retry after an engine failure', asy
     const error = page.getByRole('dialog', { name: 'Error', exact: true });
     await expect(error).toContainText('Clear statistics failed');
     await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(page.getByText('Redeployed with destination', { exact: true })).toBeVisible();
     await expect(received).toBeChecked();
     await clear.click();
     await expect(dialog).toHaveCount(0);

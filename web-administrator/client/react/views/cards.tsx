@@ -9,7 +9,7 @@ import { describeTargets } from '../action-targets.js';
  * (api.status.list + statsOf), channel groups, and channel tags.
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import api, { statePip, stateLabel } from '@oie/web-api';
 import * as RadioGroup from '@radix-ui/react-radio-group';
 import { toast, confirmDialog, contextMenu } from '@oie/web-ui';
@@ -181,6 +181,11 @@ function CardsView({ onToggleView }: any) {
     const tagsFor = (id: any) => tagsByChannel.get(id) || [];
 
     const all = useMemo(() => statuses || [], [statuses]);
+    const displayedStatuses = useRef(all);
+    useLayoutEffect(() => {
+        displayedStatuses.current = all;
+        return () => { displayedStatuses.current = []; };
+    }, [all]);
     const filtered = useMemo(() => {
         const q = query.trim().toLowerCase();
         return all.filter((s: any) => {
@@ -230,14 +235,16 @@ function CardsView({ onToggleView }: any) {
     // If the card isn't part of the current selection, right-clicking selects just it.
     const openMenu = (status: any, e: any) => {
         e.preventDefault();
-        let targets: any;
-        if (selected.has(status.channelId)) targets = all.filter((s: any) => selected.has(s.channelId));
-        else { setSelected(new Set([status.channelId])); targets = [status]; }
+        const alreadySelected = selected.has(status.channelId);
+        const targets = alreadySelected ? all.filter(s => selected.has(s.channelId)) : [status];
+        const ids = new Set(targets.map(s => s.channelId));
+        if (!alreadySelected) setSelected(ids);
+        const clearStats = () => openClearStatisticsDialog(displayedStatuses.current.filter(s => ids.has(s.channelId)), refresh);
         const has = (pred: any) => targets.some((s: any) => pred(s.state));
         const items: any[] = [
             { header: true, label: targets.length > 1 ? `${targets.length} channels selected` : status.name },
             { label: 'View Messages', icon: 'messages', task: 'doShowMessages', onClick: () => openMessages(targets[0]) },
-            { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: () => openClearStatisticsDialog(targets, refresh) },
+            { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: clearStats },
             '-'
         ];
         if (has((st: any) => st === 'STOPPED' || st === 'PAUSED')) items.push({ label: 'Start', icon: 'play', task: 'doStart', onClick: () => bulkControl('start', targets.filter((s: any) => ['STOPPED', 'PAUSED'].includes(s.state))) });
