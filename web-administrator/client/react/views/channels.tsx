@@ -47,6 +47,7 @@ import { parseLibraryImport, prepareLibraryImport } from './code-template-import
 import { libraryImportCallbacks } from './code-template-import-dialogs.js';
 import { applyGroupImports, bundledLibrarySaveError, consolidateBundledLibraries, resolveGroupImport } from './channel-import.js';
 import { invalidate as invalidateCompletions } from '../../core/script-completions.js';
+import { channelXmlElements, readExportChannels, serializeChannelExport } from './channel-export.js';
 import { runLifecycle } from './channel-lifecycle.js';
 import { usePaletteContext } from '../palette-context.js';
 import { useListState } from '../list-state.js';
@@ -264,7 +265,7 @@ async function resolveImportName(name: any, id: any, existing: any, assertSessio
 
 function bundledLibrariesFromXml(elements: Element[]) {
     const version = store.getState('serverVersion') || '4.5.2';
-    return elements.flatMap(element => parseLibraryImport(new XMLSerializer().serializeToString(element), version));
+    return elements.flatMap(element => parseLibraryImport(serializeChannelExport(element), version));
 }
 
 // Bundled exports use the same conflict choices and merge rules as Import Libraries.
@@ -431,7 +432,7 @@ async function importChannelXml(xml: any, existing: any, { checkVersion = true, 
     }
     assertSession();
 
-    const body = new XMLSerializer().serializeToString(doc);
+    const body = serializeChannelExport(doc);
     // Omit startEdit so the engine supplies its own clock. PUT also accepts
     // new IDs; a reported conflict follows the editor's Swing-style choices.
     const saved = await updateChannelWithConflict(resolved.id,
@@ -479,27 +480,6 @@ function isEnabled(channel: any) {
 
 function isInvalid(channel: any) {
     return String(channel?.['@class'] || '').includes('InvalidChannel');
-}
-
-function isChannelXmlElement(element: Element) {
-    return element.tagName === 'channel' || element.tagName.endsWith('.InvalidChannel');
-}
-
-// Depending on the engine serializer path, an InvalidChannel inside a list may
-// retain its concrete class name instead of the normal "channel" alias. Treat it
-// as a channel and normalize the standalone export root so the backup remains
-// directly importable if the missing extension is later restored.
-function channelXmlElements(root: Element) {
-    const elements = isChannelXmlElement(root)
-        ? [root]
-        : [...root.children].filter(isChannelXmlElement);
-    return elements.map(element => {
-        if (element.tagName === 'channel') return element;
-        const channel = element.ownerDocument!.createElement('channel');
-        for (const attribute of [...element.attributes]) channel.setAttribute(attribute.name, attribute.value);
-        for (const child of [...element.childNodes]) channel.appendChild(child.cloneNode(true));
-        return channel;
-    });
 }
 
 function firstLine(text: any) {
@@ -1196,10 +1176,7 @@ export function ChannelsView() {
             if (includeLibs == null) return;
             await saveFile('channels.zip', 'application/zip', async () => {
                 const xml = await api.getXml('/channels', includeLibs ? { includeCodeTemplateLibraries: true } : undefined, { timeoutMs: null });
-                const doc = new DOMParser().parseFromString(xml, 'text/xml');
-                if (doc.querySelector('parsererror')) throw new Error('Engine returned invalid channel XML');
-                const root = doc.documentElement;
-                const elements = channelXmlElements(root);
+                const elements = readExportChannels(xml);
                 const returnedIds = new Set(elements.map(element =>
                     [...element.children].find(c => c.tagName === 'id')?.textContent).filter(Boolean));
                 const missing = channels.filter(channel => !returnedIds.has(String(channel.id)));
@@ -1208,7 +1185,7 @@ export function ChannelsView() {
                 const used = new Set<string>();
                 for (const element of elements) {
                     const direct = (tag: string) => [...element.children].find(c => c.tagName === tag)?.textContent;
-                    zip.add(exportFileName(direct('name'), direct('id') || 'channel', used), new XMLSerializer().serializeToString(element));
+                    zip.add(exportFileName(direct('name'), direct('id') || 'channel', used), serializeChannelExport(element));
                 }
                 return zip.blob();
             }, assertSession);
@@ -1439,7 +1416,7 @@ export function ChannelsView() {
                         // references. A Swing export has a direct <name> and the
                         // rest of the complete channel definition.
                         isDefinition: Boolean(child('name')),
-                        xml: new XMLSerializer().serializeToString(channelEl)
+                        xml: serializeChannelExport(channelEl)
                     };
                 })
                 .filter(channel => channel.id);
@@ -1620,7 +1597,7 @@ export function ChannelsView() {
        ChannelGroup contains complete Channel objects. Hydrate those references
        from GET /channels before serializing so this file can recreate both the
        group and its channels when imported on another server. */
-    async function channelGroupExportXml(groupId: any, includeCodeTemplateLibraries: boolean, assertSession: () => void) {
+    async function channelGroupExportElements(groupId: any, includeCodeTemplateLibraries: boolean, assertSession: () => void) {
         assertSession();
         const groupsXml = await api.getXml('/channelgroups', undefined, { timeoutMs: null });
         assertSession();
@@ -1673,10 +1650,7 @@ export function ChannelsView() {
                 };
             const channelsXml = await api.getXml('/channels', channelParams, { timeoutMs: null });
             assertSession();
-            const channelsDoc = new DOMParser().parseFromString(channelsXml, 'text/xml');
-            if (channelsDoc.querySelector('parsererror')) throw new Error('Engine returned invalid channel XML');
-            const channelsRoot = channelsDoc.documentElement;
-            const fullChannels = channelXmlElements(channelsRoot);
+            const fullChannels = readExportChannels(channelsXml);
             for (const channelEl of fullChannels) {
                 const id = [...channelEl.children].find(c => c.tagName === 'id')?.textContent;
                 if (id) channelById.set(id, channelEl);
@@ -1721,12 +1695,7 @@ export function ChannelsView() {
             defaultGroup.appendChild(container);
         }
 
-        if (groupId === DEFAULT_GROUP_ID) return new XMLSerializer().serializeToString(defaultGroup!);
-        if (groupId != null) return new XMLSerializer().serializeToString(exportGroups[0]);
-        const output = document.implementation.createDocument(null, 'list');
-        for (const groupEl of exportGroups) output.documentElement.appendChild(output.importNode(groupEl, true));
-        if (defaultGroup) output.documentElement.appendChild(output.importNode(defaultGroup, true));
-        return new XMLSerializer().serializeToString(output);
+        return defaultGroup ? [...exportGroups, defaultGroup] : exportGroups;
     }
 
     async function exportGroupTask(g: any) {
@@ -1741,7 +1710,10 @@ export function ChannelsView() {
             const includeLibs = await chooseExportLibraries(ids, assertSession);
             assertSession();
             if (includeLibs == null) return;
-            await saveFile(`${group.name || group.id}.xml`, 'application/xml', () => channelGroupExportXml(group.id, includeLibs, assertSession), assertSession);
+            await saveFile(`${group.name || group.id}.xml`, 'application/xml', async () => {
+                const [element] = await channelGroupExportElements(group.id, includeLibs, assertSession);
+                return serializeChannelExport(element);
+            }, assertSession);
             assertSession();
         } catch (e: any) {
             try { assertSession(); } catch { return; }
@@ -1758,16 +1730,12 @@ export function ChannelsView() {
             assertSession();
             if (includeLibs == null) return;
             await saveFile('channel-groups.zip', 'application/zip', async () => {
-                const xml = await channelGroupExportXml(undefined, includeLibs, assertSession);
-                const doc = new DOMParser().parseFromString(xml, 'text/xml');
-                if (doc.querySelector('parsererror')) throw new Error('Engine returned invalid channel group XML');
-                const root = doc.documentElement;
-                const elements = root.tagName === 'channelGroup' ? [root] : [...root.querySelectorAll(':scope > channelGroup')];
+                const elements = await channelGroupExportElements(undefined, includeLibs, assertSession);
                 const zip = createZip();
                 const used = new Set<string>();
                 for (const element of elements) {
                     const direct = (tag: string) => [...element.children].find(c => c.tagName === tag)?.textContent;
-                    zip.add(exportFileName(direct('name'), direct('id') || 'channel-group', used), new XMLSerializer().serializeToString(element));
+                    zip.add(exportFileName(direct('name'), direct('id') || 'channel-group', used), serializeChannelExport(element));
                 }
                 return zip.blob();
             }, assertSession);

@@ -369,8 +369,8 @@ export function put(path: string, body?: any, { params, contentType = 'applicati
    consume raw application/xml bodies. These helpers skip all client-side
    (de)serialization so import/export round-trips are byte-faithful. */
 
-export function getXml(path: string, params?: QueryParams, opts?: RequestOptions): Promise<string> {
-    return send(BASE + path + qs(params), {
+export async function getXml(path: string, params?: QueryParams, opts?: RequestOptions): Promise<string> {
+    const xml: string = await send(BASE + path + qs(params), {
         method: 'GET',
         headers: {
             'Accept': 'application/xml',
@@ -378,6 +378,16 @@ export function getXml(path: string, params?: QueryParams, opts?: RequestOptions
         },
         credentials: 'same-origin'
     }, { ...opts, raw: true });
+    // ObjectXMLSerializer retries cyclic graphs in reference mode after writing
+    // this delimiter. The same bytes inside CDATA, comments or PIs are data.
+    const restart = '|__>==INVALID==<__|';
+    if (xml.includes(restart)) {
+        for (const token of xml.matchAll(/<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE\b|\|__>==INVALID==<__\|/g)) {
+            if (token[0] === '<!DOCTYPE') break;
+            if (token[0] === restart) return xml.slice(token.index + restart.length);
+        }
+    }
+    return xml;
 }
 
 export function postXml(path: string, xml: string, params?: QueryParams): Promise<Json> {

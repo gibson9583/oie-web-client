@@ -285,6 +285,84 @@ test.describe('Channels React view', () => {
         expect(groupWrites).toBe(0);
     });
 
+    test('channel and group backups export shared tags and libraries from one engine snapshot', async ({ page }) => {
+        await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+        const tag = '<channelTag><id>tag-id</id><name>Shared</name></channelTag>';
+        const external = '<channelTag reference="../../../../channel/exportData/channelTags/channelTag"/>';
+        const library = '<codeTemplateLibrary><id>lib-id</id><name>Shared Library</name><revision>1</revision></codeTemplateLibrary>';
+        const libraryRef = '<codeTemplateLibrary reference="../../../../channel/exportData/codeTemplateLibraries/codeTemplateLibrary"/>';
+        const local = '<connectionProperties class="java.util.Collections$SynchronizedMap" serialization="custom">'
+            + '<java.util.Collections_-SynchronizedMap><default><m class="linked-hash-map"/>'
+            + '<mutex class="java.util.Collections$SynchronizedMap" reference="../../.."/>'
+            + '</default></java.util.Collections_-SynchronizedMap></connectionProperties>';
+        const channel = (id: string, name: string, settings: string, channelTag: string, libraryXml: string) =>
+            `<channel version="4.6.0"><id>${id}</id><name>${name}</name><revision>1</revision><description>one&#13;two&amp;#31;</description>`
+            + `<sourceConnector><properties>${settings}</properties></sourceConnector><exportData><channelTags>${channelTag}</channelTags><codeTemplateLibraries>${libraryXml}</codeTemplateLibraries></exportData></channel>`;
+        const owner = channel('c-started', 'Demo Started', local, tag, library);
+        const dependent = channel('c-stopped', 'Demo Stopped', '', external, libraryRef);
+        let list = '<list><channel>|__>==INVALID==<__|' + `<list>${owner}${dependent}</list>`;
+        const detailRequests: string[] = [];
+        await mockEngine(page, {
+            ...GROUPS_FIXTURE,
+            'GET /channelgroups': (request: { headers(): Record<string, string> }) => request.headers().accept?.includes('application/xml')
+                ? '<list><channelGroup version="4.6.0"><id>g-1</id><name>Demo Group</name><channels><channel><id>c-started</id></channel></channels></channelGroup></list>'
+                : GROUPS_FIXTURE['GET /channelgroups'],
+            'GET /channels': () => list,
+            // Metadata changes have no effect on the channel revision. Reading a
+            // second copy could mix two names for the same tag or library in a ZIP.
+            'GET /channels/c-stopped': () => {
+                detailRequests.push('c-stopped');
+                return channel('c-stopped', 'Demo Stopped', '', tag.replace('Shared', 'Renamed'), library.replace('Shared', 'Renamed'));
+            }
+        });
+        await gotoChannels(page);
+        await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'yes' }));
+        await page.getByRole('gridcell', { name: '[Default Group]', exact: true }).click();
+        const exportGroup = page.getByRole('button', { name: 'Export Group', exact: true });
+        const checkDependent = (xml: string) => {
+            expect(xml).toContain('<id>c-stopped</id>');
+            expect(xml).toContain(tag);
+            expect(xml).toContain(library);
+            expect(xml).not.toContain(external);
+            expect(xml).toContain('one&#13;two&amp;#31;');
+        };
+        const single = page.waitForEvent('download');
+        await exportGroup.click();
+        const groupFile = await (await single).path();
+        checkDependent(await readFile(groupFile, 'utf8'));
+
+        for (const scope of ['groups', 'channels']) {
+            const download = page.waitForEvent('download');
+            if (scope === 'groups') {
+                await page.getByRole('button', { name: 'Export All Groups', exact: true }).click();
+            } else {
+                await page.getByRole('gridcell', { name: 'Demo Stopped', exact: true }).click({ button: 'right' });
+                await page.getByRole('menuitem', { name: 'Export All Channels', exact: true }).click();
+            }
+            const file = await (await download).path();
+            const reader = new zipjs.ZipReader(new zipjs.BlobReader(new Blob([await readFile(file)])));
+            const entries: any[] = await reader.getEntries();
+            const data = await Promise.all(entries.map(entry => entry.getData(new zipjs.TextWriter()) as Promise<string>));
+            checkDependent(data.find(xml => xml.includes('<id>c-stopped</id>'))!);
+            expect(data.find(xml => xml.includes('<id>c-started</id>'))).toContain('reference="../../.."');
+            await reader.close();
+        }
+        expect(detailRequests).toEqual([]);
+
+        // A forward or unsupported reference cannot produce a restorable file.
+        const downloads: string[] = [];
+        page.on('download', file => downloads.push(file.suggestedFilename()));
+        for (const address of ['../missing', 'following::channel']) {
+            list = `<list>${owner}${dependent.replace('../../../../channel/exportData/channelTags/channelTag', address)}</list>`;
+            await page.getByRole('gridcell', { name: '[Default Group]', exact: true }).click();
+            await exportGroup.click();
+            const error = page.getByRole('dialog', { name: 'Error' });
+            await expect(error).toContainText('unresolved or unsupported XStream reference');
+            await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+        }
+        expect(downloads).toEqual([]);
+    });
+
     test('exports full associated channels for one group and all groups', async ({ page }) => {
         await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
         let invalidTag = 'channel';
