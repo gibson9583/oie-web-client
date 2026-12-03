@@ -34,7 +34,7 @@ function template(id: string, name: string, code = `function ${id.replace(/-/g, 
 function library(id: string, name: string, templates: Model[] = []): Model {
     return {
         '@version': '4.6.0', id, name, revision: 4, description: `${name} description`,
-        includeNewChannels: false, enabledChannelIds: '', disabledChannelIds: '',
+        includeNewChannels: false, enabledChannelIds: null, disabledChannelIds: null,
         codeTemplates: { codeTemplate: templates }
     };
 }

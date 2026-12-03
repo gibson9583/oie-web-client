@@ -480,8 +480,13 @@ for (const empty of [false, true]) {
             await expect(name(page, 'Demo Stopped')).toHaveCount(0);
             await expect(page.getByRole('button', { name: 'Clone Channel', exact: true })).toHaveCount(0);
             await expect(page.locator('.view-body [aria-selected="true"]')).toHaveCount(0);
-            if (empty) await expect(name(page, 'No channels')).toBeVisible();
-            else await expect(name(page, 'Demo Started')).toBeVisible();
+            if (empty) {
+                await expect(name(page, 'Demo Started')).toHaveCount(0);
+                await expect(page.locator('.filterbar .counts')).toContainText('0 Channels');
+                // The group read succeeded independently; its row remains usable.
+                await name(page, '[Cached group]').click();
+                await expect(page.getByRole('button', { name: 'Export Group', exact: true })).toBeVisible();
+            } else await expect(name(page, 'Demo Started')).toBeVisible();
         } finally { held.release(); }
     });
 }

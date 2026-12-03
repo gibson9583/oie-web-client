@@ -1,5 +1,5 @@
 import { parseMessageDocument, readXStreamElement } from './message-xml.js';
-import type { WireChannel } from './wire-types.js';
+import type { ChannelGroup, WireChannel } from './wire-types.js';
 
 // XStream leaves have no JSON type. Only fields declared as Java booleans or
 // numbers in the engine models are converted. In particular, ports, scripts,
@@ -10,6 +10,7 @@ function fieldsByModel(fields: Record<string, string>) {
 
 const primitiveFields = fieldsByModel({
     channel: 'revision nextMetaDataId',
+    channelGroup: 'revision',
     iteratorRuleProperties: 'intersectIterations breakEarly',
     connector: 'metaDataId enabled waitForPrevious',
     channelProperties: 'clearGlobalChannelMap encryptData encryptAttachments encryptCustomMetaData storeAttachments' +
@@ -104,6 +105,7 @@ const primitiveFields = fieldsByModel({
 // String stays '', and XStream attributes on a collection remain an object.
 const collectionFields = fieldsByModel({
     channel: 'destinationConnectors',
+    channelGroup: 'channels',
     iteratorRuleProperties: 'prefixSubstitutions children',
     iteratorStepProperties: 'prefixSubstitutions children',
     channelProperties: 'metaDataColumns resourceIds',
@@ -146,6 +148,7 @@ const collectionFields = fieldsByModel({
 const modelByPath = new Map(Object.entries({
     'com.mirth.connect.model.IteratorRule/properties': 'iteratorRuleProperties',
     'com.mirth.connect.model.IteratorStep/properties': 'iteratorStepProperties',
+    'channelGroup/lastModified': 'lastModified',
     'channel/sourceConnector': 'connector',
     'channel/exportData': 'exportData',
     'channelTags/channelTag': 'channelTag',
@@ -181,7 +184,7 @@ export interface ChannelXmlElement {
 
 function modelOf(node: ChannelXmlElement): string {
     const owner = node.parentElement?.tagName;
-    if (node.tagName === 'channel' && (!owner || owner === 'list')) return 'channel';
+    if ((!owner || owner === 'list') && ['channel', 'channelGroup', 'codeTemplate', 'codeTemplateLibrary'].includes(node.tagName)) return node.tagName;
     return node.getAttribute('class') ?? modelByPath.get(owner + '/' + node.tagName)
         ?? (node.tagName.includes('.') ? node.tagName : '');
 }
@@ -257,4 +260,23 @@ export function parseChannelListXml(xml: string): WireChannel[] {
         throw new Error('Engine returned invalid channel list XML.');
     }
     return Array.from(root.children, readChannel);
+}
+
+/** Group backups and live inventories use the same XStream document. Validate
+    every member before it can be used in a whole-inventory update. */
+export function readChannelGroupDocument(xml: string): { doc: XMLDocument; groups: Element[] } {
+    const doc = parseMessageDocument(xml);
+    const root = doc.documentElement;
+    const groups = root.tagName === 'channelGroup' ? [root] : Array.from(root.children);
+    if ((root.tagName !== 'channelGroup' && root.tagName !== 'list')
+        || (root.tagName === 'list' && Array.from(root.childNodes).some(node =>
+            (node.nodeType === 3 || node.nodeType === 4) && node.textContent?.trim()))
+        || groups.some(group => group.tagName !== 'channelGroup' || !group.querySelector(':scope > id')?.textContent)) {
+        throw new Error('Engine returned invalid channel group XML.');
+    }
+    return { doc, groups };
+}
+
+export function parseChannelGroupListXml(xml: string): ChannelGroup[] {
+    return readChannelGroupDocument(xml).groups.map(group => readXStreamElement(group, channelScalar) as ChannelGroup);
 }

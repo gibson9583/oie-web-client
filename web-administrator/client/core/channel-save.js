@@ -3,6 +3,10 @@ import api from './api.js';
 import { encodeChannelTemplates } from './oie.js';
 import { captureEngineSession } from './engine-fetch.js';
 import { normalizeChannelDataTypeArrays } from './datatype-arrays.js';
+/** Stock GET exposes a diagnostic clone when it cannot deserialize a saved
+ * definition. Editing that clone would replace the original XML. */
+export class InvalidImportedChannelError extends Error {
+}
 const sessions = new WeakMap();
 const clone = (value) => JSON.parse(JSON.stringify(value));
 /** Repair File settings left by older web clients without changing intentional
@@ -98,6 +102,12 @@ export function channelEditState(channel, isNew = false) {
     }
     return state;
 }
+/** The persisted model has been read back after an overwrite. A new import
+ * carries its source XML through the editor until the operator chooses Save. */
+export function beginImportedChannelEdit(channel, isNew, imported) {
+    const baseline = isNew ? null : fingerprint(channel);
+    sessions.set(channel, { isNew, baseline, workingBaseline: baseline, saving: false, imported });
+}
 /** Read draft provenance without letting a route/query initialize a session. */
 export function isNewChannelDraft(channel) {
     return sessions.get(channel)?.isNew === true;
@@ -189,13 +199,32 @@ export async function saveChannelModel(channel, options) {
     if (state.saving)
         return false;
     state.saving = true;
+    const readPersisted = state.imported?.read ?? (() => api.channels.get(channel.id));
     try {
         let current = null;
-        if (state.isNew && state.creationAttempts?.length) {
+        // An imported ID comes from another server. Another user may create it
+        // while this unsaved draft is open; stock POST also updates existing IDs.
+        if (state.isNew && state.imported && !state.creationAttempts?.length) {
             try {
-                current = await api.channels.get(channel.id);
+                current = await readPersisted();
             }
             catch (e) {
+                if (e instanceof InvalidImportedChannelError)
+                    throw new Error('A channel with this ID now exists. Import again to review the latest channel before saving.');
+                if (e.status !== 404)
+                    throw e;
+            }
+            assertSession();
+            if (current)
+                throw new Error('A channel with this ID now exists. Import again to review the latest channel before saving.');
+        }
+        if (state.isNew && state.creationAttempts?.length) {
+            try {
+                current = await readPersisted();
+            }
+            catch (e) {
+                if (e instanceof InvalidImportedChannelError)
+                    throw new Error('A channel with this ID exists, but the interrupted creation could not be verified. Open it from Channels before saving again.');
                 if (e.status !== 404)
                     throw e;
             }
@@ -225,7 +254,14 @@ export async function saveChannelModel(channel, options) {
         if (!state.isNew) {
             if (!state.baseline)
                 throw new Error('Cannot verify the original channel. Reopen it before saving.');
-            current = current || await api.channels.get(channel.id);
+            try {
+                current = current || await readPersisted();
+            }
+            catch (e) {
+                if (e instanceof InvalidImportedChannelError)
+                    throw new Error('The saved channel is now invalid. Export the original from Channels before saving your changes.');
+                throw e;
+            }
             assertSession();
             if (!current || current.id !== channel.id)
                 throw new Error('The channel was removed. Reopen the channel list before saving.');
@@ -261,16 +297,17 @@ export async function saveChannelModel(channel, options) {
             metadata.userId = Number(options.userId);
         submitted.revision = state.isNew ? (Number(channel.revision) || 0) : (Number(current.revision) || 0) + 1;
         let accepted;
+        const body = state.imported?.serialize ? state.imported.serialize(submitted) : submitted;
         if (state.isNew) {
             state.creationAttempts = [...(state.creationAttempts || []), submitted];
-            accepted = await api.channels.create(submitted);
+            accepted = await api.channels.create(body);
             assertSession();
             if (String(accepted) === 'false')
                 state.creationAttempts = state.creationAttempts.filter(attempt => attempt !== submitted);
         }
         else {
             const startEdit = new Date(Math.ceil((Number.isFinite(previousTime) ? previousTime : Date.now()) / 1000) * 1000);
-            accepted = await updateChannelWithConflict(channel.id, override => api.channels.update(channel.id, submitted, override, override ? undefined : startEdit), { ...options, assertSession });
+            accepted = await updateChannelWithConflict(channel.id, override => api.channels.update(channel.id, body, override, override ? undefined : startEdit), { ...options, assertSession });
             if (!accepted)
                 return false;
         }
@@ -289,7 +326,7 @@ export async function saveChannelModel(channel, options) {
         // normalize model fields. Rebase only a receipt carrying our save stamp;
         // a newer writer's model must never become this draft's clean baseline.
         try {
-            const persisted = await api.channels.get(channel.id);
+            const persisted = await readPersisted();
             assertSession();
             if (persisted && persisted.id === channel.id && modifiedTime(persisted) === stamp
                 && (persisted.revision === channel.revision || persisted.revision === current?.revision)) {
@@ -297,11 +334,13 @@ export async function saveChannelModel(channel, options) {
                 state.baseline = fingerprint(persisted);
             }
         }
-        catch {
+        catch (e) {
             // An ordinary readback failure does not undo the accepted write.
             // Session invalidation must still stop callers from starting later
             // library/dependency/deployment stages as a departed user.
             assertSession();
+            if (e instanceof InvalidImportedChannelError)
+                throw e;
         }
         // A credential edit made during the request must remain unsaved. Force
         // the next Save to send it instead of treating the live draft as sent.

@@ -1,6 +1,7 @@
 import { test, expect } from './base.js';
 import { readFile } from 'node:fs/promises';
-import { mockEngine } from './mock.js';
+import { fixtureXml, mockEngine } from './mock.js';
+import { defaultSourceConnector } from '../web-administrator/client/core/oie.js';
 import { SAMPLE_STATUSES } from './fixtures.js';
 import * as zipjs from '../web-administrator/client/vendor/zipjs.min.js';
 
@@ -142,7 +143,7 @@ test.describe('Channels React view', () => {
 
         const channelRequest = page.waitForRequest((request: any) => {
             const url = new URL(request.url());
-            return request.method() === 'PUT' && /^\/api\/channels\/[^/]+$/.test(url.pathname);
+            return request.method() === 'POST' && url.pathname === '/api/channels';
         });
         const groupRequest = page.waitForRequest((request: any) => {
             const url = new URL(request.url());
@@ -195,7 +196,7 @@ test.describe('Channels React view', () => {
                 order.push('libraries');
                 bulkBodies.push(request.postData() || '');
             }
-            if (request.method() === 'PUT' && /^\/api\/channels\/[^/]+$/.test(path)) order.push('channel');
+            if (request.method() === 'POST' && path === '/api/channels') order.push('channel');
         });
         await gotoChannels(page);
 
@@ -259,7 +260,7 @@ test.describe('Channels React view', () => {
         let groupWrites = 0;
         page.on('request', request => {
             const path = new URL(request.url()).pathname;
-            if (request.method() === 'PUT' && /^\/api\/channels\/[^/]+$/.test(path)) channelWrites++;
+            if (request.method() === 'POST' && path === '/api/channels') channelWrites++;
             if (request.method() === 'POST' && path === '/api/channelgroups/_bulkUpdate') groupWrites++;
         });
         await gotoChannels(page);
@@ -368,6 +369,10 @@ test.describe('Channels React view', () => {
         let invalidTag = 'channel';
         await mockEngine(page, {
             ...GROUPS_FIXTURE,
+            'GET /channels/idsAndNames': { map: { entry: [
+                { string: ['c-started', 'Demo Started'] }, { string: ['c-stopped', 'Demo Stopped'] },
+                { string: ['c-invalid', 'Broken Channel'] }
+            ] } },
             'GET /channelgroups': (request: any) => request.headers()['accept']?.includes('application/xml')
                 ? `<list><channelGroup version="4.6.0"><id>g-1</id><name>Demo Group</name><revision>1</revision><description>A demo channel group</description><channels><channel version="4.6.0"><id>c-started</id><revision>1</revision></channel></channels></channelGroup></list>`
                 : GROUPS_FIXTURE['GET /channelgroups'],
@@ -497,7 +502,7 @@ test.describe('Channels React view', () => {
             if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/channelgroups/_bulkUpdate') groupUpdate = true;
         });
         const channelRequest = page.waitForRequest(request =>
-            request.method() === 'PUT' && /^\/api\/channels\/[^/]+$/.test(new URL(request.url()).pathname));
+            request.method() === 'POST' && new URL(request.url()).pathname === '/api/channels');
         const chooser = page.waitForEvent('filechooser');
         await page.getByRole('button', { name: 'Import Group', exact: true }).click();
         await (await chooser).setFiles({
@@ -529,8 +534,6 @@ test.describe('Channels React view', () => {
 
         const dependencyRequest = page.waitForRequest(request =>
             request.method() === 'PUT' && new URL(request.url()).pathname === '/api/server/channelDependencies');
-        const channelRequest = page.waitForRequest(request =>
-            request.method() === 'PUT' && /^\/api\/channels\/[^/]+$/.test(new URL(request.url()).pathname));
         const chooser = page.waitForEvent('filechooser');
         await page.getByRole('button', { name: 'Import Channel', exact: true }).click();
         await (await chooser).setFiles({
@@ -552,14 +555,13 @@ test.describe('Channels React view', () => {
                 { dependentId: 'imported-channel', dependencyId: 'upstream' }
             ] }
         });
-        const channelBody = (await channelRequest).postData() || '';
-        expect(channelBody).toContain('<string>resource-new</string><string>Shared Resource</string>');
-        expect(channelBody).toContain('<string>resource-existing</string><string>Current Resource Name</string>');
-        expect(channelBody).not.toContain('resource-old');
-        expect(channelBody).not.toContain('destination-resource-old');
-        expect(channelBody).not.toContain('Stale Resource Name');
-        expect(channelBody).not.toContain('<dependentIds>');
-        expect(channelBody).not.toContain('<dependencyIds>');
+        await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeVisible();
+        const draft = await page.evaluate(async () => (await import(String('/core/store.js'))).getState('editingChannel'));
+        expect(draft.properties.resourceIds.entry.string).toEqual(['resource-new', 'Shared Resource']);
+        expect(draft.sourceConnector.properties.sourceConnectorProperties.resourceIds.entry.string).toEqual(['resource-existing', 'Current Resource Name']);
+        expect(draft.destinationConnectors.connector.properties.destinationConnectorProperties.resourceIds.entry.string).toEqual(['resource-new', 'Shared Resource']);
+        expect(draft.exportData.dependentIds).toBeUndefined();
+        expect(draft.exportData.dependencyIds).toBeUndefined();
     });
 
     test('channel import reports a dependency-save failure but still imports like Swing', async ({ page }) => {
@@ -569,8 +571,6 @@ test.describe('Channels React view', () => {
         });
         await gotoChannels(page);
 
-        const channelRequest = page.waitForRequest(request =>
-            request.method() === 'PUT' && /^\/api\/channels\/[^/]+$/.test(new URL(request.url()).pathname));
         const chooser = page.waitForEvent('filechooser');
         await page.getByRole('button', { name: 'Import Channel', exact: true }).click();
         await (await chooser).setFiles({
@@ -578,14 +578,18 @@ test.describe('Channels React view', () => {
             mimeType: 'application/xml',
             buffer: Buffer.from(`<channel version="4.6.0">
                 <id>dependency-failure</id><name>Dependency Failure</name><revision>1</revision>
+                ${fixtureXml('sourceConnector', defaultSourceConnector('4.6.0'))}
                 <exportData><dependencyIds><string>upstream</string></dependencyIds></exportData>
             </channel>`)
         });
 
-        const body = (await channelRequest).postData() || '';
-        expect(body).toContain('<id>dependency-failure</id>');
-        expect(body).not.toContain('<dependencyIds>');
-        await expect(page.getByRole('dialog', { name: 'Error' })).toContainText('dependency write failed');
+        const error = page.getByRole('dialog', { name: 'Error' });
+        await expect(error).toContainText('dependency write failed');
+        await error.locator('.modal-foot').getByRole('button', { name: 'Close' }).click();
+        await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeVisible();
+        const draft = await page.evaluate(async () => (await import(String('/core/store.js'))).getState('editingChannel'));
+        expect(draft.id).toBe('dependency-failure');
+        expect(draft.exportData.dependencyIds).toBeUndefined();
     });
 
     test('JSON channel bundles import libraries and templates in one bulk request', async ({ page }) => {
@@ -610,6 +614,7 @@ test.describe('Channels React view', () => {
             mimeType: 'application/json',
             buffer: Buffer.from(JSON.stringify({
                 id: 'json-channel', name: 'JSON Channel', revision: 3,
+                sourceConnector: defaultSourceConnector('4.6.0'),
                 exportData: { codeTemplateLibraries: { codeTemplateLibrary: [{
                     '@version': '4.6.0', id: 'json-library', name: 'JSON Library', revision: 7,
                     codeTemplates: { codeTemplate: [{
@@ -624,11 +629,9 @@ test.describe('Channels React view', () => {
         await expect(dialog.getByRole('button', { name: 'Yes', exact: true })).toBeVisible();
         const bulkRequest = page.waitForRequest(request =>
             request.method() === 'POST' && new URL(request.url()).pathname === '/api/codeTemplateLibraries/_bulkUpdate');
-        const channelRequest = page.waitForRequest(request =>
-            request.method() === 'PUT' && /^\/api\/channels\/[^/]+$/.test(new URL(request.url()).pathname));
         await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
         const body = (await bulkRequest).postData() || '';
-        await channelRequest;
+        await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeVisible();
         expect(body).toContain('name="libraries"');
         expect(body).toContain('name="updatedCodeTemplates"');
         expect(body).toContain('"id":"json-template"');
@@ -652,6 +655,7 @@ test.describe('Channels React view', () => {
             mimeType: 'application/xml',
             buffer: Buffer.from(`<channel version="4.6.0">
                 <id>xml-library-channel</id><name>XML Library Channel</name><revision>1</revision>
+                ${fixtureXml('sourceConnector', defaultSourceConnector('4.6.0'))}
                 <exportData><codeTemplateLibraries><codeTemplateLibrary version="4.6.0">
                     <id>lib-1</id><name>Demo Library</name><revision>1</revision>
                     <codeTemplates><codeTemplate version="4.6.0"><id>tpl-1</id></codeTemplate></codeTemplates>
@@ -663,14 +667,12 @@ test.describe('Channels React view', () => {
         const dialog = page.getByRole('dialog', { name: 'Import Channel' });
         const bulkRequest = page.waitForRequest(request =>
             request.method() === 'POST' && new URL(request.url()).pathname === '/api/codeTemplateLibraries/_bulkUpdate');
-        const channelRequest = page.waitForRequest(request =>
-            request.method() === 'PUT' && /^\/api\/channels\/[^/]+$/.test(new URL(request.url()).pathname));
         await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
         await page.getByRole('dialog', { name: 'Import Library Conflict' })
             .getByRole('button', { name: 'Overwrite', exact: true }).click();
 
         const body = (await bulkRequest).postData() || '';
-        await channelRequest;
+        await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeVisible();
         expect(body).toContain('"id":"lib-1"');
         expect(body).toContain('"enabledChannelIds":{"string":["xml-library-channel"]}');
         expect(body).toContain('name="updatedCodeTemplates"');
@@ -856,3 +858,49 @@ test.describe('Channels React view', () => {
         await expect(page.getByRole('button', { name: 'Edit Channel', exact: true })).toHaveCount(0);
     });
 });
+
+for (const result of ['original', 'changed', 'deleted', 'forbidden'] as const) {
+    test(`invalid channel export requires the original saved revision from the summary: ${result}`, async ({ page }) => {
+        await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+        const placeholder = '<channel version="4.6.0"><id>broken</id><name>Missing JMS</name><revision>4</revision>'
+            + '<description>This channel is invalid. Verify all required extensions are loaded correctly.</description>'
+            + '<nextMetaDataId>1</nextMetaDataId><sourceConnector><filter/><transformer/></sourceConnector>'
+            + '<destinationConnectors/><exportData><metadata><enabled>false</enabled></metadata></exportData></channel>';
+        const original = '<channel version="4.6.0"><id>broken</id><name>Missing JMS</name>'
+            + `<revision>${result === 'changed' ? 5 : 4}</revision><sourceConnector><transportName>JMS Listener</transportName>`
+            + '<properties class="com.mirth.connect.connectors.jms.JmsReceiverProperties"/></sourceConnector></channel>';
+        let summaryReads = 0;
+        await mockEngine(page, {
+            'GET /channels': `<list>${placeholder}</list>`,
+            'GET /channels/broken': placeholder,
+            'GET /codeTemplateLibraries': { list: null },
+            'POST /channels/_getSummary': (request: any) => {
+                summaryReads++;
+                expect(new URL(request.url()).searchParams.get('ignoreNewChannels')).toBe('true');
+                expect(request.headers().accept).toBe('application/xml');
+                expect(request.headers()['content-type']).toBe('application/xml');
+                expect(request.postData()).toContain('<entry><string>broken</string><channelHeader><revision>-1</revision>');
+                if (result === 'forbidden') return { __status: 403, body: { message: 'No channel summary access' } };
+                const state = result === 'deleted' ? '<deleted>true</deleted>' : `<channelStatus>${original}</channelStatus>`;
+                return `<list><channelSummary><channelId>broken</channelId>${state}</channelSummary></list>`;
+            }
+        });
+        await page.goto('/channels');
+        await page.getByText('Missing JMS', { exact: true }).click();
+        const downloads: string[] = [];
+        page.on('download', item => downloads.push(item.suggestedFilename()));
+        if (result === 'original') {
+            const downloaded = page.waitForEvent('download');
+            await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
+            const saved = await readFile((await (await downloaded).path())!, 'utf8');
+            expect(saved).toContain('com.mirth.connect.connectors.jms.JmsReceiverProperties');
+            expect(saved).not.toContain('This channel is invalid');
+        } else {
+            await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
+            await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText(
+                result === 'forbidden' ? 'No channel summary access' : 'original invalid channel definition');
+            expect(downloads).toEqual([]);
+        }
+        expect(summaryReads).toBe(1);
+    });
+}

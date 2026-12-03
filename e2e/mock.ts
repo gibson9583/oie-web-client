@@ -1,4 +1,4 @@
-import { DEFAULT_FIXTURES } from './fixtures.js';
+import { DEFAULT_FIXTURES, SAMPLE_CHANNELS } from './fixtures.js';
 
 // These engine reads negotiate XML to preserve Java String fields that the
 // engine's JSON bridge treats as primitives. Keep JSON fixtures available for
@@ -60,6 +60,18 @@ export async function mockEngine(page: any, overrides = {}) {
 
         if (typeof fx === 'function') fx = await fx(req);
         const wantsXml = req.method() === 'GET' && req.headers().accept?.includes('application/xml');
+        if (wantsXml && path === '/channels/idsAndNames' && fx && typeof fx === 'object' && !fx.__status) {
+            const map = Object.hasOwn(overrides, key) ? fx.map ?? fx
+                : { entry: SAMPLE_CHANNELS.map(channel => ({ string: [channel.id, channel.name] })) };
+            return route.fulfill({ status: 200, contentType: 'application/xml', body: fixtureXml('map', map) });
+        }
+        const collectionItem = ({ '/channels': 'channel', '/channelgroups': 'channelGroup',
+            '/codeTemplateLibraries': 'codeTemplateLibrary', '/codeTemplates': 'codeTemplate' } as Record<string, string>)[path];
+        if (wantsXml && collectionItem && (fx === undefined || typeof fx === 'object' && !fx?.__status)) {
+            const list = fx && Object.hasOwn(fx, 'list') ? fx.list : fx;
+            return route.fulfill({ status: 200, contentType: 'application/xml',
+                body: fixtureXml('list', Array.isArray(list) ? { [collectionItem]: list } : list) });
+        }
         if (wantsXml && /^\/channels\/[^/]+$/.test(path)
             && (fx == null || fx === '' || fx.channel === null || fx.__status === 204)) {
             return route.fulfill({ status: 204 });
@@ -80,12 +92,7 @@ export async function mockEngine(page: any, overrides = {}) {
         }
         if (wantsXml
             && (path === '/server/globalScripts' || path === '/server/channelTags'
-                || /^\/channels(?:\/[^/]+)?$/.test(path) || /^\/channels\/[^/]+\/status$/.test(path) || /^\/channels\/[^/]+\/messages(?:\/[^/]+)?$/.test(path))) {
-            if (path === '/channels') {
-                const list = fx && Object.hasOwn(fx, 'list') ? fx.list : fx;
-                return route.fulfill({ status: 200, contentType: 'application/xml',
-                    body: fixtureXml('list', Array.isArray(list) ? { channel: list } : list) });
-            }
+                || /^\/(?:channels|codeTemplateLibraries|codeTemplates)\/[^/]+$/.test(path) || /^\/channels\/[^/]+\/status$/.test(path) || /^\/channels\/[^/]+\/messages(?:\/[^/]+)?$/.test(path))) {
             if (/^\/channels\/[^/]+\/messages\/maxMessageId$/.test(path)) {
                 return route.fulfill({ status: 200, contentType: 'application/xml', body: fixtureXml('long', fx.long ?? fx) });
             }

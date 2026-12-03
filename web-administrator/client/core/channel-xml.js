@@ -8,6 +8,7 @@ function fieldsByModel(fields) {
 }
 const primitiveFields = fieldsByModel({
     channel: 'revision nextMetaDataId',
+    channelGroup: 'revision',
     iteratorRuleProperties: 'intersectIterations breakEarly',
     connector: 'metaDataId enabled waitForPrevious',
     channelProperties: 'clearGlobalChannelMap encryptData encryptAttachments encryptCustomMetaData storeAttachments' +
@@ -68,6 +69,7 @@ const primitiveFields = fieldsByModel({
 // String stays '', and XStream attributes on a collection remain an object.
 const collectionFields = fieldsByModel({
     channel: 'destinationConnectors',
+    channelGroup: 'channels',
     iteratorRuleProperties: 'prefixSubstitutions children',
     iteratorStepProperties: 'prefixSubstitutions children',
     channelProperties: 'metaDataColumns resourceIds',
@@ -109,6 +111,7 @@ const collectionFields = fieldsByModel({
 const modelByPath = new Map(Object.entries({
     'com.mirth.connect.model.IteratorRule/properties': 'iteratorRuleProperties',
     'com.mirth.connect.model.IteratorStep/properties': 'iteratorStepProperties',
+    'channelGroup/lastModified': 'lastModified',
     'channel/sourceConnector': 'connector',
     'channel/exportData': 'exportData',
     'channelTags/channelTag': 'channelTag',
@@ -135,8 +138,8 @@ const modelByPath = new Map(Object.entries({
 }));
 function modelOf(node) {
     const owner = node.parentElement?.tagName;
-    if (node.tagName === 'channel' && (!owner || owner === 'list'))
-        return 'channel';
+    if ((!owner || owner === 'list') && ['channel', 'channelGroup', 'codeTemplate', 'codeTemplateLibrary'].includes(node.tagName))
+        return node.tagName;
     return node.getAttribute('class') ?? modelByPath.get(owner + '/' + node.tagName)
         ?? (node.tagName.includes('.') ? node.tagName : '');
 }
@@ -216,4 +219,20 @@ export function parseChannelListXml(xml) {
         throw new Error('Engine returned invalid channel list XML.');
     }
     return Array.from(root.children, readChannel);
+}
+/** Group backups and live inventories use the same XStream document. Validate
+    every member before it can be used in a whole-inventory update. */
+export function readChannelGroupDocument(xml) {
+    const doc = parseMessageDocument(xml);
+    const root = doc.documentElement;
+    const groups = root.tagName === 'channelGroup' ? [root] : Array.from(root.children);
+    if ((root.tagName !== 'channelGroup' && root.tagName !== 'list')
+        || (root.tagName === 'list' && Array.from(root.childNodes).some(node => (node.nodeType === 3 || node.nodeType === 4) && node.textContent?.trim()))
+        || groups.some(group => group.tagName !== 'channelGroup' || !group.querySelector(':scope > id')?.textContent)) {
+        throw new Error('Engine returned invalid channel group XML.');
+    }
+    return { doc, groups };
+}
+export function parseChannelGroupListXml(xml) {
+    return readChannelGroupDocument(xml).groups.map(group => readXStreamElement(group, channelScalar));
 }

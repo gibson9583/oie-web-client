@@ -1,7 +1,8 @@
 import { describeTargets } from './action-targets.js';
-import { confirmDialog } from '@oie/web-ui';
+import { confirmDialog, modal } from '@oie/web-ui';
 import * as store from '../core/store.js';
-import { saveChannelModel } from '../core/channel-save.js';
+import { InvalidImportedChannelError, saveChannelModel } from '../core/channel-save.js';
+import { navigate } from '../core/router.js';
 import { captureEngineSession } from '../core/engine-fetch.js';
 import { channelDependencyState, persistLibraryAssociations, persistChannelDependencies } from '../core/channel-dependencies.js';
 
@@ -34,6 +35,24 @@ export async function persistChannelModel(channel: any): Promise<boolean> {
             `The previous create request for ${describeTargets('channel', [channel])} did not return a result and the channel is not visible yet. The engine may still be processing it. Retry creation with the same channel ID?`,
             { danger: true, okLabel: 'Retry Creation' }),
         confirmConflict: () => confirmChannelOverwrite(channel)
+    }).catch((error: unknown) => {
+        assertSession();
+        if (!(error instanceof InvalidImportedChannelError) || store.getState('editingChannel') !== channel) throw error;
+        modal({
+            title: 'Invalid Channel',
+            body: error.message,
+            buttons: [{ label: 'OK', primary: true }],
+            onClose() {
+                try { assertSession(); } catch { return; }
+                if (store.getState('editingChannel') !== channel) return;
+                store.setState('editingChannel', null);
+                store.setState('editingChannelDirty', false);
+                store.setState('editingChannelNew', false);
+                store.setState('navGuard', null);
+                navigate('/channels');
+            }
+        });
+        return false;
     });
     assertSession();
     if (saved) store.setState('editingChannelNew', false);

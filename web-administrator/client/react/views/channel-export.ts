@@ -1,85 +1,55 @@
 import { parseMessageDocument } from '../../core/message-xml.js';
+import { copyObjectField, copyXStreamValue, referenceTargets, relativeReference, xstreamValueReader } from '../../core/xstream-xml.js';
+export { serializeXStreamNode as serializeChannelExport } from '../../core/xstream-xml.js';
 
 const isChannel = (element: Element) => element.tagName === 'channel' || element.tagName.endsWith('.InvalidChannel');
 
+function channelsIn(root: Element): Element[] {
+    return isChannel(root) ? [root] : [...root.children].filter(isChannel);
+}
+
 // InvalidChannel may be named for its concrete class when it appears in a list.
+function normalizeChannel(element: Element): Element {
+    if (element.tagName === 'channel') return element;
+    const channel = element.ownerDocument.createElement('channel');
+    for (const attribute of element.attributes) channel.setAttribute(attribute.name, attribute.value);
+    for (const child of element.childNodes) channel.appendChild(child.cloneNode(true));
+    return channel;
+}
+
 export function channelXmlElements(root: Element): Element[] {
-    return (isChannel(root) ? [root] : [...root.children].filter(isChannel)).map(element => {
-        if (element.tagName === 'channel') return element;
-        const channel = element.ownerDocument.createElement('channel');
-        for (const attribute of element.attributes) channel.setAttribute(attribute.name, attribute.value);
-        for (const child of element.childNodes) channel.appendChild(child.cloneNode(true));
-        return channel;
-    });
+    return channelsIn(root).map(normalizeChannel);
 }
 
-export function serializeChannelExport(node: Node): string {
-    // XMLSerializer emits literal carriage returns. A later parse would turn
-    // them into line feeds. Restore the engine's numeric references for its
-    // additional characters accepted by parseMessageDocument as well.
-    return new XMLSerializer().serializeToString(node).replace(/[\x00-\x08\x0b-\x1f\ufffe\uffff]/g,
-        character => `&#${character.charCodeAt(0)};`);
-}
+const extractedFields = new Set(['codeTemplateLibraries', 'dependentIds', 'dependencyIds']);
 
-const invalidReference = () => new Error('The channel export contains an unresolved or unsupported XStream reference.');
-
-// Stock XStream uses child names, sibling ordinals, and parent steps. An
-// unnumbered name means its first occurrence, including intermediate steps.
-function referenceTargets(root: Element): Map<Element, Element> {
-    const targets = new Map<Element, Element>();
-    for (const holder of root.querySelectorAll('[reference]')) {
-        const address = holder.getAttribute('reference')!;
-        const steps = address.split('/');
-        let node: Element | null = holder;
-        if (address.startsWith('/')) {
-            steps.shift();
-            if (steps.shift() !== root.tagName) throw invalidReference();
-            node = root;
-        }
-        for (const step of steps) {
-            if (step === '..') node = node.parentElement;
-            else if (step !== '.') {
-                const child = /^([\w.-]+)(?:\[([1-9]\d*)\])?$/.exec(step);
-                if (!child) throw invalidReference();
-                let remaining = Number(child[2] ?? 1);
-                const siblings: HTMLCollection = node.children;
-                node = null;
-                for (const sibling of siblings) {
-                    if (sibling.tagName === child[1] && --remaining === 0) {
-                        node = sibling;
-                        break;
-                    }
-                }
-            }
-            if (!node) throw invalidReference();
-        }
-        // The engine records an object before visiting its children. A
-        // reference can point to an ancestor, or to a previously written node.
-        if ((node === root && root.tagName === 'list') || !(holder.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING)) throw invalidReference();
-        targets.set(holder, targets.get(node) ?? node);
-    }
-    return targets;
+export function hasLegacyExportFields(channel: Element): boolean {
+    return /^3\.[0-4](?:\.|$)/.test(channel.getAttribute('version') ?? '');
 }
 
 // Re-emit each channel independently, retaining the identity of any repeated
-// object in that channel. The first use of shared data gets its settings from
-// the original list, even when the owning channel belongs to another group.
-function copyChannel(source: Element, targets: Map<Element, Element>, owners: Set<Element>): Element {
+// object in the XML sent to XStream. The first use of shared data gets its
+// settings from the original list or Swing group.
+function copyChannel(source: Element, targets: Map<Element, Element>, owners: Set<Element>, importing: boolean): Element {
     const written = new Map<Element, string[]>();
+    const legacy = importing && hasLegacyExportFields(targets.get(source) ?? source);
     function copy(field: Element, path: string[]): Element {
+        const exported = path.length === 3 && path[1] === 'exportData' && extractedFields.has(field.tagName);
+        const migrated = legacy && ((path.length === 2 && (extractedFields.has(field.tagName) || field.tagName === 'lastModified'))
+            || (path.length === 3 && path[1] === 'properties' && field.tagName === 'tags'));
+        if (importing && (exported || migrated)) {
+            return copyXStreamValue(field, targets, new Set());
+        }
         const owner = targets.get(field) ?? field;
-        const output = field.ownerDocument.createElementNS(field.namespaceURI, field.tagName);
         const previous = written.get(owner);
         if (previous) {
+            const output = field.ownerDocument.createElementNS(field.namespaceURI, field.tagName);
             if (field.hasAttribute('class')) output.setAttribute('class', field.getAttribute('class')!);
-            let common = 0;
-            while (common < previous.length && previous[common] === path[common]) common++;
-            output.setAttribute('reference', [...path.slice(common).map(() => '..'), ...previous.slice(common)].join('/') || '.');
+            output.setAttribute('reference', relativeReference(path, previous));
             return output;
         }
         if (owners.has(owner)) written.set(owner, path);
-        for (const attribute of owner.attributes) output.setAttributeNS(attribute.namespaceURI, attribute.name, attribute.value);
-        if (field.hasAttribute('class')) output.setAttribute('class', field.getAttribute('class')!);
+        const output = copyObjectField(field, owner);
         const counts = new Map<string, number>();
         for (const node of owner.childNodes) {
             if (node.nodeType === Node.ELEMENT_NODE) {
@@ -94,17 +64,28 @@ function copyChannel(source: Element, targets: Map<Element, Element>, owners: Se
     return copy(source, ['channel']);
 }
 
+export function standaloneChannelReader(root: Element, mode: 'export' | 'import'): (container: Element) => Element[] {
+    const targets = referenceTargets(root);
+    if (!targets.size) return channelXmlElements;
+    const owners = new Set(targets.values());
+    return container => channelsIn(container).map(channel => {
+        const hasReferences = channel.hasAttribute('reference') || channel.querySelector('[reference]');
+        return normalizeChannel(hasReferences ? copyChannel(channel, targets, owners, mode === 'import') : channel);
+    });
+}
+
+export function readLibraryExportElements(root: Element): Element[] {
+    const libraryTag = 'codeTemplateLibrary';
+    if (root.tagName !== 'list' && root.tagName !== libraryTag) throw new Error('Engine returned invalid library XML');
+    const elements = root.tagName === libraryTag ? [root] : [...root.children];
+    if (elements.some(element => element.tagName !== libraryTag)) throw new Error('Engine returned invalid library XML');
+    return elements.map(xstreamValueReader(root));
+}
+
 export function readExportChannels(xml: string): Element[] {
     const root = parseMessageDocument(xml).documentElement;
     if (root.tagName !== 'list' && !isChannel(root)) throw new Error('Engine returned invalid channel XML');
-    const targets = referenceTargets(root);
-    if (!targets.size) return channelXmlElements(root);
-    const owners = new Set(targets.values());
-    // Resolve against the original tree before normalizing InvalidChannel roots.
-    const channels = isChannel(root) ? [root] : [...root.children].filter(isChannel);
-    return channels.map(channel => {
-        const hasReferences = channel.hasAttribute('reference') || channel.querySelector('[reference]');
-        const standalone = hasReferences ? copyChannel(channel, targets, owners) : channel;
-        return channelXmlElements(standalone)[0];
-    });
+    return standaloneChannelReader(root, 'export')(root);
 }
+
+export { importedChannelDraft } from './channel-draft-xml.js';

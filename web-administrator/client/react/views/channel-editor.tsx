@@ -2610,6 +2610,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     const activeTabRef = useRef(activeTab);
     const mountedRef = useRef(true);
     const sourceImportingRef = useRef(false);
+    const exportingRef = useRef(false);
     useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
     const [sourceImportRevision, bumpSourceImportRevision] = useReducer((revision: number) => revision + 1, 0);
     const setActiveTab = (label: string) => {
@@ -2869,13 +2870,31 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     }
 
     async function exportChannel() {
+        if (exportingRef.current) return;
         let assertSession: () => void;
         try { assertSession = captureEngineSession(); } catch { return; }
+        const assertEditor = () => {
+            assertSession();
+            if (!mountedRef.current) throw new Error('Channel editor closed');
+        };
+        exportingRef.current = true;
         try {
-            await saveFile(`${channel.name || channel.id}.json`, 'application/json', () => JSON.stringify({ channel }, null, 2), assertSession);
+            if (isDirty()) {
+                const agreed = await confirmDialog('Export Channel',
+                    'This channel has been modified. Save the changes before exporting?',
+                    { okLabel: 'Save and Export' });
+                assertEditor();
+                if (!agreed || !await save()) return;
+            }
+            assertEditor();
+            const { exportSavedChannel } = await import('./channels.js');
+            assertEditor();
+            await exportSavedChannel(channel, assertEditor);
         } catch (e: any) {
-            try { assertSession(); } catch { return; }
+            try { assertEditor(); } catch { return; }
             toast(`Export failed: ${e.message}`, 'error');
+        } finally {
+            exportingRef.current = false;
         }
     }
 

@@ -1,4 +1,73 @@
+import { uuid } from '../../core/oie.js';
+import { hasLegacyExportFields } from './channel-export.js';
+
 type Model = Record<string, any>;
+
+const legacyTagColors = [
+    [255, 0, 0], [128, 0, 0], [255, 255, 0], [128, 128, 0],
+    [0, 255, 0], [0, 128, 0], [0, 255, 255], [0, 128, 128],
+    [0, 0, 255], [0, 0, 128], [255, 0, 255], [128, 0, 128]
+];
+let nextLegacyTagColor = 0;
+
+/** Channel.migrate3_1_0, migrate3_3_0 and migrate3_5_0 move the fields
+ * Swing needs before it reviews libraries, dependencies and the editable
+ * draft. Nested migratable objects keep their own versions for the engine. */
+export function migrateChannelExportFields(channel: Element): void {
+    if (!hasLegacyExportFields(channel)) return;
+    const minor = Number(channel.getAttribute('version')!.split('.')[1]);
+    const child = (parent: Element, tag: string) => [...parent.children].find(el => el.tagName === tag);
+    const append = (parent: Element, tag: string, text?: string | null) => {
+        const element = channel.ownerDocument.createElement(tag);
+        if (text != null) element.textContent = text;
+        parent.appendChild(element);
+        return element;
+    };
+    const take = (parent: Element, tag: string) => {
+        const element = child(parent, tag);
+        element?.remove();
+        return element;
+    };
+    if (minor < 1) {
+        const script = take(channel, 'shutdownScript');
+        if (script) append(channel, 'undeployScript', script.textContent);
+    }
+    if (minor < 3) append(channel, 'codeTemplateLibraries');
+    const enabled = take(channel, 'enabled');
+    const lastModified = take(channel, 'lastModified');
+    const bundles = ['codeTemplateLibraries', 'dependentIds', 'dependencyIds'].map(tag => take(channel, tag));
+    // Channel stubs in old groups have no properties or export metadata.
+    const properties = child(channel, 'properties');
+    if (properties) {
+        const data = append(channel, 'exportData');
+        const metadata = append(data, 'metadata');
+        if (enabled) metadata.appendChild(enabled);
+        if (lastModified) metadata.appendChild(lastModified);
+        const pruning = append(metadata, 'pruningSettings');
+        for (const key of ['pruneMetaDataDays', 'pruneContentDays', 'archiveEnabled']) {
+            const field = take(properties, key);
+            if (field) pruning.appendChild(field);
+        }
+        const tags = take(properties, 'tags');
+        if (tags) {
+            const migrated = append(data, 'channelTags');
+            migrated.setAttribute('class', 'list');
+            const names = new Set([...tags.children].map(el => el.textContent || ''));
+            for (const original of names) {
+                const tag = append(migrated, 'channelTag');
+                append(tag, 'id', uuid());
+                const name = original.replace(/[^a-zA-Z_0-9\- \t\r\n\f\v]/g, '').slice(0, 24);
+                append(tag, 'name', name.trim() ? name : '_');
+                const [red, green, blue] = legacyTagColors[nextLegacyTagColor++ % legacyTagColors.length];
+                const color = append(tag, 'backgroundColor');
+                for (const [key, value] of Object.entries({ red, blue, green, alpha: 255 })) append(color, key, String(value));
+                append(append(tag, 'channelIds'), 'string', child(channel, 'id')?.textContent);
+            }
+        }
+        for (const field of bundles) if (field) data.appendChild(field);
+    }
+    channel.setAttribute('version', '3.5.0');
+}
 
 function list(value: any, key: string): any[] {
     const items = Array.isArray(value) ? value : value?.[key];

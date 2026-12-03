@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import api from './api.js';
 import { on } from './store.js';
 import { librarySelection, dependencySelection, hasLibraryChanges, hasDependencyChanges,
     persistLibraryAssociations, persistChannelDependencies, channelDependencyState,
@@ -14,6 +15,11 @@ let readFails = false;
 const writes = [];
 let graph = [], graphReadFails = false, graphWriteFails = false, graphIgnoresWrite = false;
 let graphVerifyFails = false, graphLosesResponse = false, graphMalformed = false;
+api.codeTemplates.libraries = async includeCodeTemplates => {
+    assert.equal(includeCodeTemplates, true);
+    if (readFails) throw new Error('offline');
+    return structuredClone(latest);
+};
 globalThis.fetch = async (url, init) => {
     if (String(url).endsWith('/server/channelDependencies')) {
         if (init.method === 'GET') {
@@ -28,10 +34,6 @@ globalThis.fetch = async (url, init) => {
         if (graphVerifyFails) graphReadFails = true;
         if (graphLosesResponse) throw new Error('lost graph response');
         return new Response(null, { status: 204 });
-    }
-    if (init.method === 'GET') {
-        assert.match(String(url), /\/codeTemplateLibraries\?/);
-        return readFails ? new Response('offline', { status: 503 }) : Response.json({ list: { codeTemplateLibrary: latest } });
     }
     if (String(url).includes('/codeTemplateLibraries/_bulkUpdate')) {
         const payload = JSON.parse(await init.body.get('libraries').text()).list.codeTemplateLibrary;

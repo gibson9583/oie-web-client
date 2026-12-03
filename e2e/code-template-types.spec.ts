@@ -17,8 +17,9 @@ const array = <T>(value: T | T[] | undefined): T[] => value === undefined ? [] :
 function sampleProperties() {
     return { '@class': CUSTOM_CLASS, '@version': '4.6.0', type: 'FUNCTION', functionName: 'sample_function',
         customSource: SOURCE, profileId: '232030e4-aa0d-39fc-a889-fed1318ef412',
-        profileName: 'Sample execution profile', timeoutMillis: 30000,
-        contextInputs: { string: ['message.encodedData'] }, contractVersion: 1 };
+        profileName: 'Sample execution profile', timeoutMillis: 30000, enabled: false,
+        profileCode: '001', externalId: '9223372036854775808', literalZero: '0', literalTrue: 'true', fixedValue: '1.50',
+        contextInputs: { string: 'message.encodedData' }, contractVersion: 1 };
 }
 function template(id: string, name: string, properties: Model): Model {
     return { '@version': '4.6.0', id, name, revision: 3,
@@ -26,7 +27,7 @@ function template(id: string, name: string, properties: Model): Model {
 }
 function fixtures(): Model[] {
     return [{ '@version': '4.6.0', id: 'library', name: 'Shared Functions', revision: 4, description: 'Original description',
-        includeNewChannels: false, enabledChannelIds: '', disabledChannelIds: '',
+        includeNewChannels: false, enabledChannelIds: null, disabledChannelIds: null,
         codeTemplates: { codeTemplate: [
             template('sample-1', 'Sample Helper', sampleProperties()),
             template('js-1', 'JavaScript Helper', { '@class': BASIC_CLASS, '@version': '4.6.0', type: 'FUNCTION', code: 'function js_helper() { return "original"; }' })
@@ -121,8 +122,8 @@ async function open(page: Page, id = 'sample-1') {
 }
 async function save(page: Page) {
     await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
-    await expect(page.getByText('Code templates saved', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toHaveCount(0);
+    await expect(page.getByText('Code templates saved', { exact: true }).last()).toBeVisible();
 }
 
 test('custom properties select the provider and Save preserves opaque source and serialized properties', async ({ page }) => {
@@ -142,6 +143,28 @@ test('custom properties select the provider and Save preserves opaque source and
     ]);
     await expect(page.getByLabel('Sample source', { exact: true })).toHaveValue(EDITED);
     expect(state.jsValidations).toBe(0);
+});
+
+test('library XML expands shared properties and preserves the provider’s declared script and number types', async ({ page }) => {
+    const [first] = fixtures();
+    const props = first.codeTemplates.codeTemplate[0].properties;
+    props.customSource = '0';
+    const second = clone(first);
+    second.id = 'alias-library';
+    second.name = 'Alias library';
+    second.codeTemplates.codeTemplate = [{ ...clone(first.codeTemplates.codeTemplate[0]), id: 'alias', name: 'Alias',
+        properties: { '@class': CUSTOM_CLASS, '@reference': '/list/codeTemplateLibrary/codeTemplates/codeTemplate/properties' } }];
+    await install(page, true, [first, second]);
+    await open(page, 'alias');
+    await expect(page.getByLabel('Sample source', { exact: true })).toHaveValue('0');
+    const copies = await page.evaluate(async () => {
+        const { codeTemplates } = await import(String('/core/api.js'));
+        return (await codeTemplates.libraries(true)).map((library: Model) => {
+            const items = library.codeTemplates.codeTemplate;
+            return (Array.isArray(items) ? items[0] : items).properties;
+        });
+    });
+    expect(copies).toEqual([props, props]);
 });
 
 test('switching between JavaScript and custom types restores separate unsaved source drafts', async ({ page }) => {

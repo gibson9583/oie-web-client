@@ -10,6 +10,7 @@ import { icon } from './icons.js';
 import { formatInZone } from './timezone.js';
 import { checkTask } from './authorization.js';
 import { captureEngineSession } from './engine-fetch.js';
+import { pickLocalFiles } from './file-picker.js';
 // columns.js imports h/contextMenu from here; the cycle is safe because both
 // sides only use the imported bindings at call time, never at module load.
 import { createColumnManager, decorateColumns, attachColumnMenu } from './columns.js';
@@ -990,37 +991,22 @@ export async function saveFile(suggestedName, type, getContent, assertCurrent = 
     assertActive();
     downloadFile(suggestedName, blob, type);
 }
-export function pickFile(accept, { binary = false } = {}) {
+export async function pickFile(accept, { binary = false } = {}) {
+    const [file] = await pickLocalFiles(accept, false);
+    if (!file)
+        return null;
     return new Promise((resolve, reject) => {
-        const input = h('input', { type: 'file', accept, class: 'hidden' });
-        // Dismissing the OS dialog fires 'cancel' (no 'change'); without this the
-        // returned promise never settles and the hidden input leaks.
-        input.addEventListener('cancel', () => { input.remove(); resolve(null); });
-        input.addEventListener('change', () => {
-            const file = input.files && input.files[0];
-            input.remove();
-            if (!file)
-                return resolve(null);
-            const reader = new FileReader();
-            // binary: resolve base64 (data URL payload) for non-text files (e.g. DICOM).
-            reader.onload = () => resolve({
-                name: file.name,
-                content: binary ? (String(reader.result).split(',')[1] || '') : reader.result
-            });
-            reader.onerror = () => reject(reader.error || new Error('The selected file could not be read.'));
-            reader.onabort = () => resolve(null);
-            try {
-                if (binary)
-                    reader.readAsDataURL(file);
-                else
-                    reader.readAsText(file);
-            }
-            catch (error) {
-                reject(error);
-            }
+        const reader = new FileReader();
+        reader.onload = () => resolve({
+            name: file.name,
+            content: binary ? (String(reader.result).split(',')[1] || '') : reader.result
         });
-        document.body.appendChild(input);
-        input.click();
+        reader.onerror = () => reject(reader.error || new Error('The selected file could not be read.'));
+        reader.onabort = () => resolve(null);
+        if (binary)
+            reader.readAsDataURL(file);
+        else
+            reader.readAsText(file);
     });
 }
 export function loading(text = 'Loading…') {

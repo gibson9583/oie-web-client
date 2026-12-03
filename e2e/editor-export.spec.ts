@@ -15,7 +15,7 @@ const surfaces = [
     { name: 'all channels', path: '/channels', select: 'Demo Started', task: 'Export All Channels', menu: true },
     { name: 'group', path: '/channels', select: '[Demo Group]', task: 'Export Group' },
     { name: 'all groups', path: '/channels', select: '[Demo Group]', task: 'Export All Groups' },
-    { name: 'classic channel JSON', path: '/channels/c-started/edit', task: 'Export Channel', json: 'channel' },
+    { name: 'classic channel XML', path: '/channels/c-started/edit', task: 'Export Channel', xml: 'channel' },
     { name: 'connector JSON', path: '/channels/c-started/edit', task: 'Export Connector', json: 'connector', destination: true },
     { name: 'transformer JSON', path: '/channels/c-started/transformer/0', task: 'Export Transformer', json: 'elements' },
 ];
@@ -58,7 +58,7 @@ for (const surface of surfaces) for (const outcome of ['success', 'failure', 'ex
             'GET /channels/c-started': (request: any) => xml(request, fixtureXml('channel', channel), { channel }),
             'GET /channels': (request: any) => xml(request, '<list><channel><id>c-started</id><name>Demo Started</name></channel><channel><id>c-stopped</id><name>Demo Stopped</name></channel></list>', DEFAULT_FIXTURES['GET /channels']),
             'GET /channelgroups': (request: any) => xml(request, '<list><channelGroup><id>g-1</id><name>Demo Group</name><channels><channel><id>c-started</id></channel></channels></channelGroup></list>', { list: { channelGroup: [group] } }),
-            'GET /codeTemplateLibraries': (request: any) => xml(request, '<list><codeTemplateLibrary><id>lib-1</id></codeTemplateLibrary></list>', DEFAULT_FIXTURES['GET /codeTemplateLibraries']),
+            'GET /codeTemplateLibraries': (request: any) => xml(request, fixtureXml('list', DEFAULT_FIXTURES['GET /codeTemplateLibraries'].list), DEFAULT_FIXTURES['GET /codeTemplateLibraries']),
             'GET /codeTemplateLibraries/lib-1': (request: any) => xml(request, '<codeTemplateLibrary><id>lib-1</id></codeTemplateLibrary>', {}),
             'GET /codeTemplates/tpl-1': (request: any) => xml(request, '<codeTemplate><id>tpl-1</id></codeTemplate>', {}),
         });
@@ -86,6 +86,7 @@ for (const surface of surfaces) for (const outcome of ['success', 'failure', 'ex
             expect(saved.writes).toBe(1);
             expect(saved.bytes).toBeGreaterThan(0);
             if (surface.json) expect(JSON.parse(saved.text)).toHaveProperty(surface.json);
+            if (surface.xml) expect(saved.text).toContain('<channel');
         } else if (outcome === 'failure') {
             await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText('synthetic file failure');
         } else {
@@ -148,3 +149,54 @@ for (const expired of [false, true]) {
         } finally { release(); }
     });
 }
+
+test('classic editor exports the saved XML only after a successful save', async ({ page }) => {
+    const writes: string[] = [];
+    const saved = makeChannel('edited');
+    let fail = true;
+    await page.addInitScript(() => {
+        const files: { name: string; text: string }[] = (window as any).exportedFiles = [];
+        (window as any).showSaveFilePicker = async ({ suggestedName }: { suggestedName: string }) => ({
+            createWritable: async () => ({
+                write: async (blob: Blob) => files.push({ name: suggestedName, text: await blob.text() }),
+                close: async () => {}
+            })
+        });
+    });
+    await mockEngine(page, {
+        'GET /channels/edited': () => fixtureXml('channel', saved),
+        'PUT /channels/edited': (request: any) => {
+            writes.push(request.postData());
+            if (fail) return { __status: 503, body: 'temporary save failure' };
+            saved.name = 'New Name';
+            saved.description = 'Persisted channel XML';
+            return true;
+        }
+    });
+    await page.goto('/channels/edited/edit');
+    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
+    const name = page.locator('.view-body input[type=text]').first();
+    await name.fill('New Name');
+    const exportChannel = page.getByRole('button', { name: 'Export Channel', exact: true });
+    const confirmation = page.getByRole('dialog', { name: 'Export Channel', exact: true });
+    const files = () => page.evaluate(() => (window as any).exportedFiles);
+    await exportChannel.click();
+    await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
+    expect(writes).toHaveLength(0);
+    expect(await files()).toHaveLength(0);
+    await exportChannel.click();
+    await confirmation.getByRole('button', { name: 'Save and Export', exact: true }).click();
+    const error = page.getByRole('dialog', { name: 'Error', exact: true });
+    await expect(error).toContainText('temporary save failure');
+    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    expect(await files()).toHaveLength(0);
+    fail = false;
+    await exportChannel.click();
+    await confirmation.getByRole('button', { name: 'Save and Export', exact: true }).click();
+    await expect.poll(files).toHaveLength(1);
+    const [result] = await files();
+    expect(result.name).toBe('New Name.xml');
+    expect(result.text).toContain('<name>New Name</name>');
+    expect(result.text).toContain('<description>Persisted channel XML</description>');
+    expect(writes).toHaveLength(2);
+});
