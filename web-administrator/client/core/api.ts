@@ -40,6 +40,8 @@ export type QueryParams = Record<
 export interface RequestOptions {
     /** Return the raw response text instead of parsing it. */
     raw?: boolean;
+    /** Requested response media type. Defaults to preferring JSON. */
+    accept?: string;
     /** Treat 401 as a credentials error (don't fire the global session-expired handler). */
     noAuthHandler?: boolean;
     /** Client-side wait ceiling in ms (default 120 000). Pass `null` for engine
@@ -194,12 +196,12 @@ function send(url: string, init: RequestInit, opts?: RequestOptions): Promise<Js
     );
 }
 
-function headers(contentType?: string): Record<string, string> {
+function headers(contentType?: string, accept?: string): Record<string, string> {
     const h: Record<string, string> = {
         // Prefer JSON, but accept anything — several endpoints (/server/version,
         // /server/id, /server/jvm, ...) produce only text/plain and answer 406
         // to a bare application/json Accept header.
-        'Accept': 'application/json, text/plain;q=0.9, */*;q=0.8',
+        'Accept': accept ?? 'application/json, text/plain;q=0.9, */*;q=0.8',
         'X-Requested-With': 'OpenIntegrationEngine-WebAdmin'
     };
     if (contentType) h['Content-Type'] = contentType;
@@ -344,30 +346,30 @@ const enc = encodeURIComponent;
 
 export function get(path: string, params?: QueryParams | null, opts?: RequestOptions): Promise<Json> {
     return send(BASE + path + qs(params), {
-        method: 'GET', headers: headers(), credentials: 'same-origin'
+        method: 'GET', headers: headers(undefined, opts?.accept), credentials: 'same-origin'
     }, opts);
 }
 
-export function post(path: string, body?: any, { params, contentType = 'application/json', wrapKey, raw, noAuthHandler, timeoutMs }: WriteOptions = {}): Promise<Json> {
+export function post(path: string, body?: any, { params, contentType = 'application/json', wrapKey, accept, raw, noAuthHandler, timeoutMs }: WriteOptions = {}): Promise<Json> {
     let payload = body;
     if (body !== undefined && body !== null && typeof body !== 'string' && !(body instanceof FormData)) {
         payload = stringifyEngineJson(wrapKey ? { [wrapKey]: body } : body);
     }
     return send(BASE + path + qs(params), {
         method: 'POST',
-        headers: body instanceof FormData ? headers() : headers(contentType),
+        headers: headers(body instanceof FormData ? undefined : contentType, accept),
         credentials: 'same-origin',
         body: payload ?? null
     }, { raw, noAuthHandler, timeoutMs });
 }
 
-export function put(path: string, body?: any, { params, contentType = 'application/json', wrapKey, raw, timeoutMs }: WriteOptions = {}): Promise<Json> {
+export function put(path: string, body?: any, { params, contentType = 'application/json', wrapKey, accept, raw, timeoutMs }: WriteOptions = {}): Promise<Json> {
     let payload = body;
     if (body !== undefined && body !== null && typeof body !== 'string') {
         payload = stringifyEngineJson(wrapKey ? { [wrapKey]: body } : body);
     }
     return send(BASE + path + qs(params), {
-        method: 'PUT', headers: headers(contentType), credentials: 'same-origin', body: payload ?? null
+        method: 'PUT', headers: headers(contentType, accept), credentials: 'same-origin', body: payload ?? null
     }, { raw, timeoutMs });
 }
 
@@ -440,7 +442,7 @@ function parseChannelTagsXml(xml: string, channelId?: string): ChannelTag[] {
 
 export function del(path: string, params?: QueryParams, opts?: RequestOptions): Promise<Json> {
     return send(BASE + path + qs(params), {
-        method: 'DELETE', headers: headers(), credentials: 'same-origin'
+        method: 'DELETE', headers: headers(undefined, opts?.accept), credentials: 'same-origin'
     }, opts);
 }
 
@@ -550,7 +552,7 @@ export interface StatusApi {
 export interface StatisticsApi {
     list(channelIds?: string | string[], includeUndeployed?: boolean): Promise<ChannelStatistics[]>;
     one(channelId: string): Promise<ChannelStatistics>;
-    /** Map of channelId → metaDataIds to clear (empty/null array clears the whole channel). */
+    /** Map of channelId → metadata IDs. Null selects the channel counter row, 0 the source, and positive IDs the destinations. A null or empty list selects only the channel row. */
     clear(
         channelIdsToConnectors: Record<string, Array<number | null> | null>,
         received?: boolean,
@@ -953,9 +955,8 @@ export const statistics: StatisticsApi = {
         // Serialize Map<String, List<Integer>> as XStream's native XML — JSON
         // can't unambiguously express a list element of null. A plain
         // {id: null} object 500s, and a NULL list NPEs the donkey layer (it
-        // iterates the list). A list of [null] targets metaDataId=null, which
-        // the DAO maps to resetChannelStatistics (clears the whole channel) —
-        // exactly what the Swing client sends.
+        // iterates the list). A <null/> list item selects only the channel
+        // counter row. To include connector rows, send their IDs as well.
         const esc = (s: string | number | null) => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] as string));
         const entries = Object.entries(channelIdsToConnectors).map(([channelId, metaDataIds]) => {
             const ids = Array.isArray(metaDataIds) && metaDataIds.length ? metaDataIds : [null];

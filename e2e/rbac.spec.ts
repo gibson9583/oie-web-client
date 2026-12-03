@@ -346,6 +346,7 @@ test('a forbidden settings deep link falls back to a permitted tab', async ({ pa
     // Administrator opens first, and nothing errored.
     await expect(page.getByRole('tab', { name: 'Administrator' })).toBeVisible();
     await expect(page.getByText('Dashboard refresh interval')).toBeVisible();
+    await expect(page.locator('select', { hasText: 'Server Default' })).toBeEnabled();
     await expect(page.getByText(/Missing permission/)).toHaveCount(0);
     for (const hidden of ['Server', 'Configuration Map', 'Database Tasks', 'Resources']) {
         await expect(page.getByRole('tab', { name: hidden })).toHaveCount(0);
@@ -358,10 +359,9 @@ test('a forbidden settings deep link falls back to a permitted tab', async ({ pa
     for (const action of ['Save', 'Add Tag']) {
         await expect(tasks.getByRole('button', { name: action, exact: true })).toHaveCount(0);
     }
-    // Administrator reads the optional server-default background color once.
-    // Its 403 is tolerated; the forbidden Server tab must never mount (which
-    // would issue an additional settings read and display an error dialog).
-    expect(forbiddenReads).toEqual(['/api/server/settings']);
+    // Public settings supplied the Administrator defaults. Opening either
+    // permitted tab must leave the protected Server settings unread.
+    expect(forbiddenReads).toEqual([]);
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.locator('.view-error')).toHaveCount(0);
 });

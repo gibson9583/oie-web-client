@@ -27,6 +27,7 @@ export interface ModalOptions {
     /** Extra size class, e.g. `'wide'`. */
     size?: string;
     onClose?: () => void;
+    signal?: AbortSignal;
     /** Accessible name when `title` is a Node (aria-label). */
     label?: string;
 }
@@ -116,12 +117,16 @@ export declare function cornerToast(message: string, type?: ToastType, timeout?:
 export declare function toast(message: any, type?: ToastType, timeout?: number): UiHandle;
 /** Register the app's dialog renderer. Pass null to fall back to the DOM one. */
 export declare function setDialogRenderer(fn: ((options: ModalOptions) => ModalHandle) | null): void;
-export declare function modal(opts: ModalOptions): ModalHandle;
-export declare function confirmDialog(title: string, message: unknown, { danger, okLabel }?: {
+export declare function modal({ signal, ...opts }: ModalOptions): ModalHandle;
+export declare function confirmDialog(title: string, message: unknown, { danger, okLabel, signal }?: {
     danger?: boolean;
     okLabel?: string;
+    signal?: AbortSignal;
 }): Promise<boolean>;
-export declare function promptDialog(title: string, label: string, initial?: string): Promise<string | null>;
+export declare function promptDialog(title: string, label: string, initial?: string, { signal, preserveInitialValue }?: {
+    signal?: AbortSignal;
+    preserveInitialValue?: boolean;
+}): Promise<string | null>;
 /**
  * A read-only detail dialog for an error or long message, styled like the
  * Server Log Entry modal: an optional severity badge + a dim meta line, one or
