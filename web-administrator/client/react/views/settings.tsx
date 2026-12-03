@@ -21,7 +21,7 @@
 
 import { withEditorSave } from '../save-lock.js';
 import { loadConfigurationMapImport, serializeConfigurationMap } from './configuration-map-import.js';
-import { useState, useEffect, useRef, useReducer, useMemo } from 'react';
+import { useState, useEffect, useRef, useReducer, useMemo, type CSSProperties } from 'react';
 import { h, icon, toast, taskButton, confirmDialog, promptDialog, modal, field, textInput, checkbox, saveFile, pickFile, contextMenu, createCodeEditor } from '@oie/web-ui';
 import { registerUnsavedCheck } from '../../core/unsaved.js';
 import { detectType } from '../../core/content-highlight.js';
@@ -494,21 +494,21 @@ function ServerTab({ ctx }: any) {
     /* Live preview of the rail + topbar tint in both light and dark mode
        (Swing's color-chooser Preview panel), updating as the color changes. */
     const previewColor = hexToColor(form.bgColor, 255);
-    const miniPreview = (dark: any) => {
-        const v = environmentColorVars(previewColor, dark);
+    const miniPreview = (dark: boolean) => {
+        const palette = environmentColorVars(previewColor, dark)!;
         const surf = dark ? darkSurfaceTint(previewColor) : null;
         const paneBg = surf ? surf['--bg1'] : (dark ? '#111922' : '#f4f7fa');
         return (
             <div className="w-[190px]">
                 <div className="text-[10px] text-text-faint mb-[3px] uppercase tracking-[0.1em]">{dark ? 'Dark mode' : 'Light mode'}</div>
-                <div className="border border-line rounded overflow-hidden">
-                    <div className="py-[5px] px-[9px] text-[11px] font-[650]" style={{ background: (v as any).topbarBg, color: (v as any).fg }}>Dashboard</div>
+                <div className="border border-line rounded overflow-hidden" style={{ background: palette.railBg, color: palette.fg }}>
+                    <div className="py-[5px] px-[9px] text-[11px] font-[650]">Settings</div>
                     <div className="flex min-h-16">
-                        <div className="py-[7px] px-2 w-16 text-[10px]" style={{ background: v!.railBg! }}>
-                            <div className="font-bold tracking-[0.1em] mb-[3px]" style={{ color: v!.fgDim! }}>TASKS</div>
-                            <div style={{ color: v!.fg! }}>Channels</div>
-                            <div style={{ color: v!.fgDim! }}>Messages</div>
-                            <div style={{ color: v!.fgDim! }}>Settings</div>
+                        <div className="py-[7px] px-2 w-16 text-[10px]">
+                            <div className="font-bold tracking-[0.14em] mb-[3px]">TASKS</div>
+                            <div className="px-1">Channels</div>
+                            <div className="px-1">Messages</div>
+                            <div className="px-1 rounded-sm font-[640]" style={{ background: 'color-mix(in srgb, currentColor 16%, transparent)', boxShadow: 'inset 2px 0 0 currentColor' }}>Settings</div>
                         </div>
                         <div className="flex-1 p-2 text-[11px]" style={{ color: dark ? '#c8d4e0' : '#33414f', background: paneBg }}>Sample Text</div>
                     </div>
@@ -667,7 +667,7 @@ function AdministratorTab({ ctx }: any) {
     const current = useSettingsSession();
     const [form, setForm] = useState<any>(null);
     const patch = (p: any) => setForm((f: any) => ({ ...f, ...p }));
-    const serverDefaultColorRef = useRef<any>(null);   // loaded async, for the live re-tint on save
+    const loadSequence = useRef(0);
     const userId = getState('user')?.id;
 
     const yesNoAskValue = (val: any) => (['yes', 'no', 'ask'].includes(val) ? val : 'ask');
@@ -675,8 +675,9 @@ function AdministratorTab({ ctx }: any) {
     const fontUiValue = (val: any) => (FONT_UI_OPTIONS.includes(val) ? val : 'inter');
     const fontMonoValue = (val: any) => (FONT_MONO_OPTIONS.includes(val) ? val : 'jetbrains');
 
-    function load() {
+    async function load() {
         if (!current()) return;
+        const sequence = ++loadSequence.current;
         setForm({
             dashRefresh: String(getPref('dashboardRefreshSeconds') ?? ''),
             msgPageSize: String(Number(getPref('messagePageSize')) || PREF_DEFAULTS.messagePageSize),
@@ -692,26 +693,21 @@ function AdministratorTab({ ctx }: any) {
             tableDensity: getPref('tableDensity') || 'normal',
             fontUi: fontUiValue(getPref('fontUi')),
             fontMono: fontMonoValue(getPref('fontMono')),
-            bgMode: 'default',
+            bgMode: 'loading',
             bgColor: '#2a75b2'
         });
-        // Per-user background-color override (Swing SettingsPanelAdministrator):
-        // "Server Default" uses the server's color; "Custom" overrides it for
-        // this user. Stored as the server user preference "backgroundColor".
-        (async () => {
-            try {
-                const [srv, bgPref] = await Promise.all([
-                    api.server.settings().catch(() => null),
-                    // Single-key RAW read (see bridges.jsx / welcome.js): the bulk
-                    // getPreferences collapses/mangles the <awt-color> value.
-                    userId != null ? api.users.getPreference(userId, 'backgroundColor', { raw: true }).catch(() => null) : Promise.resolve(null)
-                ]);
-                if (!current()) return;
-                serverDefaultColorRef.current = srv && srv.defaultAdministratorBackgroundColor;
-                const override = parseColorPref(bgPref);
-                if (override) patch({ bgMode: 'custom', bgColor: colorToHex(override, '#2a75b2') });
-            } catch { /* ignore */ }
-        })();
+        const [server, preference] = await Promise.all([
+            api.server.publicSettings().catch(() => api.server.settings()).catch(() => null),
+            userId != null ? api.users.getPreference(userId, 'backgroundColor', { raw: true }).catch(() => null) : null
+        ]);
+        if (!current() || sequence !== loadSequence.current) return;
+        const override = parseColorPref(preference);
+        // Local preferences can be edited while the engine supplies the color.
+        patch({
+            bgMode: override ? 'custom' : 'default',
+            bgColor: colorToHex(override, '#2a75b2'),
+            serverDefaultColor: server?.defaultAdministratorBackgroundColor
+        });
     }
 
     function save() { return withEditorSave(saveUnlocked); }
@@ -719,7 +715,7 @@ function AdministratorTab({ ctx }: any) {
     async function saveUnlocked() {
         if (!current()) return false;
         const f = formRef.current;
-        if (!f) return;
+        if (!f) return false;
         for (const [key, label] of [['msgPageSize', 'Message browser page size'], ['evtPageSize', 'Event browser page size']]) {
             if (!/^\d{1,3}$/.test(f[key]) || Number(f[key]) < 1) {
                 toast(`${label} must be a whole number from 1 to 999.`, 'error');
@@ -751,7 +747,7 @@ function AdministratorTab({ ctx }: any) {
         // The whole-map PUT deserializes to a Java Properties server-side and
         // 500s on the <awt-color> value (issue #10), so mirror Swing exactly
         // and set just the one key (stored verbatim, no server-side parsing).
-        if (userId != null) {
+        if (userId != null && f.bgMode !== 'loading') {
             try {
                 let effective, value;
                 if (f.bgMode === 'custom') {
@@ -766,7 +762,7 @@ function AdministratorTab({ ctx }: any) {
                     // where '' -> NULL breaks the insert/update existence check
                     // and can duplicate the preference row.
                     value = '<null/>';
-                    effective = serverDefaultColorRef.current;
+                    effective = f.serverDefaultColor;
                 }
                 await api.users.setPreference(userId, 'backgroundColor', value);
                 if (!current()) return false;
@@ -814,6 +810,15 @@ function AdministratorTab({ ctx }: any) {
     }, []);
 
     if (!form) return <div className="loading-block"><div className="spinner" />Loading…</div>;
+
+    const previewColor = form.bgMode === 'custom' ? hexToColor(form.bgColor) : form.serverDefaultColor;
+    const previewDark = form.theme === 'dark';
+    const previewPalette = environmentColorVars(previewColor, previewDark);
+    const previewStyle = previewPalette ? {
+        '--rail-bg': previewPalette.railBg,
+        '--rail-fg': previewPalette.fg,
+        ...(previewDark ? darkSurfaceTint(previewColor) : null)
+    } as CSSProperties : undefined;
 
     return (
         <>
@@ -878,7 +883,7 @@ function AdministratorTab({ ctx }: any) {
                     <div className="pref-preview" data-theme={form.theme}
                         data-table-density={form.tableDensity}
                         data-font-ui={form.fontUi} data-font-mono={form.fontMono}
-                        style={form.bgMode === 'custom' ? { '--rail-bg': form.bgColor } as any : undefined}>
+                        style={previewStyle}>
                         <div className="pref-preview-label">Preview</div>
                         <div className="pref-preview-frame">
                             <div className="pref-preview-rail">
@@ -940,7 +945,9 @@ function AdministratorTab({ ctx }: any) {
                     </PrefRow>
                     <PrefRow label="Background color">
                         <div className="flex items-center">
-                            <select value={form.bgMode} onChange={(e: any) => patch({ bgMode: e.target.value })}>
+                            <select value={form.bgMode} disabled={form.bgMode === 'loading'}
+                                onChange={(e: any) => patch({ bgMode: e.target.value })}>
+                                {form.bgMode === 'loading' && <option value="loading">Loading color…</option>}
                                 <option value="default">Server Default</option>
                                 <option value="custom">Custom</option>
                             </select>
