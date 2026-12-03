@@ -38,7 +38,7 @@ import {
 } from './channel-display.jsx';
 import { CardsView } from './cards.jsx';
 import { runLifecycle } from './channel-lifecycle.js';
-import { openClearStatisticsDialog } from '../clear-statistics.js';
+import { openClearConnectorStatisticsDialog, openClearStatisticsDialog } from '../clear-statistics.js';
 import { openRemoveAllMessagesDialog } from '../remove-all-messages.js';
 import { usePaletteContext } from '../palette-context.js';
 import { useListState } from '../list-state.js';
@@ -446,11 +446,13 @@ function DashboardView({ onToggleView }: any) {
 
     /* Selection handed to the dashboard tabs (Connection Log, …): the selected
        connector's scope, otherwise the selected channels. */
+    const sel = statuses.filter(s => selected.has(s.channelId));
+    const connectorChannel = selectedConnector && statuses.find(s => s.channelId === selectedConnector.channelId);
+    const selectedChild = connectorChannel && childrenOf(connectorChannel).find((child: any) => child.metaDataId === selectedConnector.metaDataId);
     const selectionForTabs = selectedConnector
         ? [{ channelId: selectedConnector.channelId, metaDataId: selectedConnector.metaDataId }]
-        : statuses.filter(s => selected.has(s.channelId));
-    const paletteChannels = statuses.filter(status => selectedConnector
-        ? status.channelId === selectedConnector.channelId : selected.has(status.channelId));
+        : sel;
+    const paletteChannels = connectorChannel ? [connectorChannel] : sel;
     usePaletteContext({
         kind: 'channel', surface: 'dashboard',
         channelIds: paletteChannels.map(channel => channel.channelId),
@@ -800,7 +802,7 @@ function DashboardView({ onToggleView }: any) {
 
     function connectorNodes(st: any) {
         return childrenOf(st).map((child: any) => ({
-            kind: 'connector', child, stats: statsOf(child, lifetime)
+            kind: 'connector', channel: st, child, stats: statsOf(child, lifetime)
         }));
     }
 
@@ -867,14 +869,17 @@ function DashboardView({ onToggleView }: any) {
         return set;
     }
 
+    function selectConnector(child: any) {
+        lastClickedRef.current = null;
+        applySelection(new Set(), { channelId: child.channelId, metaDataId: child.metaDataId });
+    }
+
     // Row click: channels keep the multi-select (ctrl/shift) semantics; a group
     // row toggles its collapse; a connector row single-selects that connector.
     function onSelect(node: any, e: any) {
         if (node.kind === 'group') { onToggleCollapse(`group:${node.group.id}`); return; }
         if (node.kind === 'connector') {
-            const child = node.child;
-            lastClickedRef.current = null;
-            applySelection(new Set(), { channelId: child.channelId, metaDataId: child.metaDataId });
+            selectConnector(node.child);
             return;
         }
         const st = node.st;
@@ -904,7 +909,7 @@ function DashboardView({ onToggleView }: any) {
 
     function onRowContextMenu(node: any, e: any) {
         if (node.kind === 'group') return groupMenu(node.group, node.members, e);
-        if (node.kind === 'connector') return connectorMenu(node.child, e);
+        if (node.kind === 'connector') return connectorMenu(node.channel, node.child, e);
         return channelMenu(node.st, e);
     }
 
@@ -990,8 +995,9 @@ function DashboardView({ onToggleView }: any) {
 
     // Right-click a source/destination connector row to start/stop just that
     // connector (Swing DASHBOARD_START_CONNECTOR / STOP_CONNECTOR).
-    function connectorMenu(child: any, e: any) {
+    function connectorMenu(channel: any, child: any, e: any) {
         e.preventDefault();
+        if (selectedConnector?.channelId !== child.channelId || selectedConnector?.metaDataId !== child.metaDataId) selectConnector(child);
         const runConnector = (method: any) => async () => {
             try { await (api.status as any)[method](child.channelId, child.metaDataId); }
             catch (err: any) { toast(err.message, 'error'); }
@@ -1020,6 +1026,7 @@ function DashboardView({ onToggleView }: any) {
         contextMenu(e.clientX, e.clientY, [
             { label: 'Refresh', icon: 'refresh', task: 'doRefreshStatuses', onClick: () => refresh() },
             '-',
+            { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: () => openClearConnectorStatisticsDialog(channel, child, refresh) },
             { label: 'Start Connector', icon: 'play', hidden: !(child.state === 'STOPPED' || child.state === 'PAUSED'), task: 'doStartConnector', onClick: runConnector('startConnector') },
             { label: 'Stop Connector', icon: 'stop', hidden: !(child.state === 'STARTED' || child.state === 'PAUSED'), task: 'doStopConnector', onClick: stopConnector }
         ], 'dashboard');
@@ -1074,7 +1081,6 @@ function DashboardView({ onToggleView }: any) {
 
     /* ---- React task pane: selection-gated visibility (Swing Dashboard Tasks) ---- */
 
-    const sel = statuses.filter(s => selected.has(s.channelId));
     const hasSel = sel.length > 0;
     const anyState = (fn: any) => sel.some(fn);
     // Started channel offers Pause/Stop, not Start/Halt (classic behavior).
@@ -1085,7 +1091,11 @@ function DashboardView({ onToggleView }: any) {
     // transitioning (except Syncing); Clear Statistics hides in Lifetime mode.
     const showHalt = sel.length === 1 && isHaltable(sel[0].state);
     const showUndeploy = hasSel && !anyState((s: any) => isHaltableNonSyncing(s.state));
-    const showClearStats = hasSel && !lifetime;
+    const showClearStats = !lifetime && (hasSel || selectedChild);
+    function clearSelectedStats() {
+        if (selectedChild) openClearConnectorStatisticsDialog(connectorChannel, selectedChild, refresh);
+        else openClearStatisticsDialog(sel, refresh);
+    }
 
     /* ---- plugin dashboard tabs (Server Log, Connection Log, Global Maps, …) ---- */
 
@@ -1128,7 +1138,7 @@ function DashboardView({ onToggleView }: any) {
                         {hasSel && <TaskButton label="Send Message" icon="send" task="doSendMessage" onClick={() => sendMessageTask([...selected])} />}
                         {hasSel && <TaskButton label="View Messages" icon="messages" task="doShowMessages" onClick={() => viewMessagesTask([...selected])} />}
                         {hasSel && <TaskButton label="Remove All Messages" icon="trash" danger task="doRemoveAllMessages" onClick={() => removeAllTask([...selected])} />}
-                        {showClearStats && <TaskButton label="Clear Statistics" icon="clear" task="doClearStats" onClick={() => openClearStatisticsDialog(sel, refresh)} />}
+                        {showClearStats && <TaskButton label="Clear Statistics" icon="clear" task="doClearStats" onClick={clearSelectedStats} />}
                         {showStart && <TaskButton label="Start" icon="play" task="doStart" onClick={() => startTask([...selected])} />}
                         {showPause && <TaskButton label="Pause" icon="pause" task="doPause" onClick={() => pauseTask([...selected])} />}
                         {showStop && <TaskButton label="Stop" icon="stop" task="doStop" onClick={() => stopTask([...selected])} />}

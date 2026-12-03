@@ -48,24 +48,29 @@ test('channel context-menu deletion lists its captured selection', async ({ page
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
 });
 
+function channelStatus(channelId: string, name: string, destinationId: number, errors = 1) {
+    return {
+        channelId, name, statusType: 'CHANNEL', state: 'STARTED',
+        childStatuses: { dashboardStatus: [
+            { channelId, metaDataId: 0, name: 'Source', statusType: 'SOURCE_CONNECTOR', state: 'STARTED' },
+            { channelId, metaDataId: destinationId, name: `${name} destination`, statusType: 'DESTINATION_CONNECTOR', state: 'STARTED',
+                statistics: { entry: [
+                    { 'com.mirth.connect.donkey.model.message.Status': 'ERROR', long: errors },
+                    { 'com.mirth.connect.donkey.model.message.Status': 'SENT', long: 17 }
+                ] } },
+            { channelId, metaDataId: 12, name: 'Archive', statusType: 'DESTINATION_CONNECTOR', state: 'STARTED' }
+        ] }
+    };
+}
+
 for (const cards of [false, true]) {
     test(`clear statistics resets only the chosen counters across selected channels and connectors in ${cards ? 'card' : 'table'} view`, async ({ page }) => {
         const writes: Request[] = [];
-        const channel = (channelId: string, name: string, destinationId: number) => ({
-            channelId, name, statusType: 'CHANNEL', state: 'STARTED',
-            childStatuses: { dashboardStatus: [
-                { channelId, metaDataId: 0, name: 'Source', statusType: 'SOURCE_CONNECTOR', state: 'STARTED' },
-                { channelId, metaDataId: destinationId, name: `${name} destination`, statusType: 'DESTINATION_CONNECTOR', state: 'STARTED',
-                    statistics: { entry: [
-                        { 'com.mirth.connect.donkey.model.message.Status': 'ERROR', long: writes.length && channelId !== 'third' ? 0 : 1 },
-                        { 'com.mirth.connect.donkey.model.message.Status': 'SENT', long: 17 }
-                    ] } },
-                { channelId, metaDataId: 12, name: 'Archive', statusType: 'DESTINATION_CONNECTOR', state: 'STARTED' }
-            ] }
-        });
         await mockEngine(page, {
             'GET /channels/statuses': () => ({ list: { dashboardStatus: [
-                channel('first', 'First channel', 7), channel('second', 'Second channel', 3), channel('third', 'Third channel', 5)
+                channelStatus('first', 'First channel', 7, writes.length ? 0 : 1),
+                channelStatus('second', 'Second channel', 3, writes.length ? 0 : 1),
+                channelStatus('third', 'Third channel', 5)
             ] } }),
             'POST /channels/_clearStatistics': (request: Request) => { writes.push(request); return ''; }
         });
@@ -128,6 +133,70 @@ for (const cards of [false, true]) {
         }
     });
 }
+
+test('clear statistics scopes the connector task and context menu to a single connector', async ({ page }) => {
+    const writes: Request[] = [];
+    await mockEngine(page, {
+        'GET /channels/statuses': { list: { dashboardStatus: [
+            channelStatus('first', 'First channel', 7), channelStatus('second', 'Second channel', 3)
+        ] } },
+        'POST /channels/_clearStatistics': (request: Request) => { writes.push(request); return ''; }
+    });
+    await page.setViewportSize({ width: 1800, height: 900 }); // Keep the statistics range toggle inline.
+    await page.goto('/dashboard');
+    await page.getByRole('row').filter({ has: page.getByText('First channel', { exact: true }) }).locator('.twisty').click();
+    const source = page.getByText('Source', { exact: true });
+    const archive = page.getByText('Archive', { exact: true });
+    const task = page.getByRole('button', { name: 'Clear Statistics', exact: true });
+    const item = page.getByRole('menuitem', { name: 'Clear Statistics', exact: true });
+    const clearErrors = async (connector: string) => {
+        const dialog = page.getByRole('dialog', { name: 'Clear Statistics', exact: true });
+        await expect(dialog).toContainText(connector);
+        await expect(dialog).toContainText('First channel');
+        await expect(dialog).not.toContainText('Second channel');
+        await dialog.getByRole('checkbox', { name: 'Errored', exact: true }).check();
+        await dialog.getByRole('button', { name: 'Clear', exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+    };
+    await source.click();
+    await task.click();
+    await clearErrors('Source');
+
+    await page.getByText('Second channel', { exact: true }).click();
+    await archive.click({ button: 'right' });
+    await item.click();
+    await clearErrors('Archive');
+    await expect(page.getByRole('row', { selected: true })).toContainText('Archive');
+    expect(writes.map(r => r.postData())).toEqual([
+        '<map><entry><string>first</string><list><int>0</int></list></entry></map>',
+        '<map><entry><string>first</string><list><int>12</int></list></entry></map>'
+    ]);
+    for (const write of writes) {
+        expect(Object.fromEntries(new URL(write.url()).searchParams)).toEqual({
+            received: 'false', filtered: 'false', sent: 'false', error: 'true'
+        });
+    }
+
+    await source.click();
+    await page.getByRole('radio', { name: 'Lifetime' }).click();
+    await expect(task).toHaveCount(0);
+    await archive.click({ button: 'right' });
+    await expect(page.getByRole('menuitem', { name: 'Refresh', exact: true })).toBeVisible();
+    await expect(item).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await page.getByRole('radio', { name: 'Current' }).click();
+    await expect(task).toBeVisible();
+    await page.evaluate(async () => {
+        const { platform } = await import(String('@oie/web-shell'));
+        platform.setAuthorizationController({ checkTask: (group: string, action: string) =>
+            group !== 'dashboard' || action !== 'doClearStats' });
+    });
+    await source.click();
+    await expect(task).toHaveCount(0);
+    await archive.click({ button: 'right' });
+    await expect(page.getByRole('menuitem', { name: 'Refresh', exact: true })).toBeVisible();
+    await expect(item).toHaveCount(0);
+});
 
 test('clear statistics keeps the choices for retry after an engine failure', async ({ page }) => {
     const writes: Request[] = [];
