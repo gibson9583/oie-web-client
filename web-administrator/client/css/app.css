@@ -98,9 +98,7 @@
 
     /* Chrome surfaces (sidebar backdrop + title strip). */
     --rail-bg: linear-gradient(180deg, #101a26 0%, #0c141d 100%);
-    /* Fine horizontal scanline, shared by the whole chrome so the topbar and rail
-       carry identical texture as well as identical colour. */
-    --chrome-texture: repeating-linear-gradient(0deg, transparent 0 2px, rgba(0, 0, 0, 0.06) 2px 3px);
+    --chrome-texture: none;
     --rail-fg: #c8d4e0;
     --rail-fg-dim: #74859a;
     --pane-bg: #16212c;
@@ -189,7 +187,7 @@
     --err: #cc3b3b;
     --idle: #8295a3;
     --busy: #2476d2;
-    --rail-bg: linear-gradient(180deg, #3a7cc0 0%, #2d639b 60%, #285887 100%);
+    --rail-bg: #285887;
     --rail-fg: #f2f7fb;
     --rail-fg-dim: #c4d8ea;
     --pane-bg: #fbfcfe;
@@ -312,6 +310,7 @@ code, pre, .mono { font-family: var(--font-mono); }
 
 .rail {
     grid-area: rail;
+    --rail-fg-dim: var(--rail-fg);
     background: var(--chrome-texture), var(--rail-bg);
     background-attachment: fixed;
     display: flex;
@@ -325,9 +324,6 @@ code, pre, .mono { font-family: var(--font-mono); }
     align-items: center;
     gap: 9px;
     padding: 0 11px;
-    /* Rail-aware hairline (matches the pane separators) — a fixed gray --line
-       reads as an odd seam across a tinted environment-color rail. */
-    border-bottom: 1px solid color-mix(in srgb, var(--rail-fg) 14%, transparent);
     height: var(--topbar-h);
     flex: none;
     box-sizing: border-box;
@@ -408,12 +404,7 @@ code, pre, .mono { font-family: var(--font-mono); }
     align-items: center;
     gap: 13px;
     padding: 0 var(--topbar-pad-x);
-    /* The topbar and the rail are ONE surface. They used to run different
-       gradients — the rail vertical, the topbar horizontal — so they agreed at a
-       single point and showed a seam everywhere else, in both themes. Painting
-       both with the same gradient and attaching it to the VIEWPORT means each
-       samples its own slice of one continuous ramp: no seam at any corner, and
-       the rail keeps the depth it gets from darkening downward. */
+    /* Align the dark-theme and environment gradients across the rail and topbar. */
     background: var(--chrome-texture), var(--rail-bg);
     background-attachment: fixed;
     color: var(--topbar-fg);
@@ -2424,6 +2415,10 @@ input.grid-name::placeholder { color: var(--text-faint); }
     cursor: pointer;
     user-select: none;
 }
+.rail .rail-pane-header {
+    font-size: 10px;
+    letter-spacing: 0.14em;
+}
 .rail-pane-header:hover { color: var(--rail-fg); }
 /* The header is keyboard-operable, so it needs a focus cue that reads against the
    rail's own gradient rather than the browser's. */
@@ -2581,6 +2576,7 @@ input.grid-name::placeholder { color: var(--text-faint); }
     margin: 1px 0;
     color: var(--rail-fg-dim);
 }
+.shell:not(.rail-collapsed) .rail .rail-item { font-size: 12px; }
 .rail-pane .rail-item svg,
 .rail-customize .rail-chrome svg { width: 14px; height: 14px; }
 .rail-pane .rail-item:hover,
@@ -2594,6 +2590,9 @@ input.grid-name::placeholder { color: var(--text-faint); }
     border-left: 0;
     font-weight: 640;
     box-shadow: inset 2px 0 0 var(--rail-fg);
+}
+@media (forced-colors: active) {
+    .rail .rail-pane .rail-item.active { border-inline-start: 2px solid Highlight; }
 }
 .rail-pane-body .taskbar .btn { border-radius: 5px; margin: 1px 0; padding: 4px 9px; }
 
