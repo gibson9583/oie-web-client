@@ -104,17 +104,24 @@ test('a named group with more than 100 members uses the stock POST read and Swin
 });
 
 test('dropping multiple group backups processes each file without opening the single-file version dialog', async ({ page }) => {
-    const names: string[] = [];
+    let writes = 0;
+    await page.addInitScript(() => {
+        const names: string[] = (window as any).__importedGroupNames = [];
+        const fetch = window.fetch;
+        window.fetch = async (...args: Parameters<typeof fetch>) => {
+            const body = args[1]?.body;
+            const part = body instanceof FormData && body.get('channelGroups');
+            if (part instanceof Blob) {
+                const groups = JSON.parse(await part.text()).set.channelGroup;
+                names.push(groups[groups.length - 1].name);
+            }
+            return fetch(...args);
+        };
+    });
     await mockEngine(page, {
         'GET /channelgroups': '<list/>',
         'GET /channels': '<list/>',
-        'POST /channelgroups/_bulkUpdate': async (req: any) => {
-            const form = await new Response(req.postDataBuffer(), { headers: { 'Content-Type': req.headers()['content-type'] } }).formData();
-            const part = form.get('channelGroups') as Blob;
-            const group = JSON.parse(await part.text()).set.channelGroup;
-            names.push(group[group.length - 1].name);
-            return true;
-        }
+        'POST /channelgroups/_bulkUpdate': () => { writes++; return true; }
     });
     await page.goto('/channels');
     await expect(page.getByRole('button', { name: 'Import Group', exact: true })).toBeVisible();
@@ -126,7 +133,8 @@ test('dropping multiple group backups processes each file without opening the si
         }
         element.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
     });
-    await expect.poll(() => names).toEqual(['Older', 'Newer']);
+    await expect.poll(() => writes).toBe(2);
+    expect(await page.evaluate(() => (window as any).__importedGroupNames)).toEqual(['Older', 'Newer']);
     await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
