@@ -1,12 +1,10 @@
 import api from './api.js';
 import { encodeChannelTemplates } from './oie.js';
 import { captureEngineSession } from './engine-fetch.js';
-import { bindXStreamReferences, rebaseXStreamReferences } from './xstream-xml.js';
-import { detachSharedJmsMaps } from './jms-properties.js';
 import { normalizeChannelDataTypeArrays } from './datatype-arrays.js';
 import type { ChannelTag } from './wire-types.js';
 
-type EditState = { isNew: boolean; baseline: string | null; workingBaseline: string | null; saving: boolean; references?: ReturnType<typeof bindXStreamReferences>; creationAttempts?: any[] };
+type EditState = { isNew: boolean; baseline: string | null; workingBaseline: string | null; saving: boolean; creationAttempts?: any[] };
 const sessions = new WeakMap<object, EditState>();
 const clone = (value: any): any => JSON.parse(JSON.stringify(value));
 
@@ -86,9 +84,7 @@ export async function loadChannelForEdit(id: string): Promise<any> {
     const channel = await api.channels.get(id);
     if (!channel || channel.id !== id) throw new Error(`Channel ${id} was not found.`);
     const baseline = fingerprint(channel);
-    const workingBaseline = detachSharedJmsMaps(channel) ? fingerprint(channel) : baseline;
-    sessions.set(channel, { isNew: false, baseline, workingBaseline, saving: false,
-        references: bindXStreamReferences('channel', channel) });
+    sessions.set(channel, { isNew: false, baseline, workingBaseline: baseline, saving: false });
     return channel;
 }
 
@@ -97,23 +93,10 @@ export async function loadChannelForEdit(id: string): Promise<any> {
 export function channelEditState(channel: any, isNew = false): EditState {
     let state = sessions.get(channel);
     if (!state) {
-        detachSharedJmsMaps(channel);
-        state = { isNew, baseline: null, workingBaseline: null, saving: false,
-            references: bindXStreamReferences('channel', channel) };
+        state = { isNew, baseline: null, workingBaseline: null, saving: false };
         sessions.set(channel, state);
     }
     return state;
-}
-
-/** Capture new reference holders as soon as an imported or cloned connector joins the draft. */
-export function retainImportedReferences(channel: any): void {
-    const state = sessions.get(channel);
-    if (state) state.references = bindXStreamReferences('channel', channel, state.references);
-}
-
-/** Keep native addresses valid before copying or submitting the working model. */
-export function rebaseChannelReferences(channel: any, connector?: object): void {
-    rebaseXStreamReferences(connector ? 'connector' : 'channel', connector ?? channel, sessions.get(channel)?.references);
 }
 
 /** Read draft provenance without letting a route/query initialize a session. */
@@ -248,7 +231,6 @@ export async function saveChannelModel(channel: any, options: {
             conflict = fingerprint(current) !== state.baseline;
             if (conflict && !savedByUser(current, options.userId) && !await confirm(options.confirmConflict())) return false;
         }
-        rebaseChannelReferences(channel);
         const submitted = clone(channel);
         const workingAtSubmit = fingerprint(channel);
         const credentialRepair = repairFileCredentials(submitted);
@@ -314,13 +296,10 @@ export async function saveChannelModel(channel: any, options: {
             // library/dependency/deployment stages as a departed user.
             assertSession();
         }
-        // An edit made during the request or readback still needs a write.
-        // Only the submitted working copy, with its receipt metadata, is clean.
-        const receipt = JSON.parse(workingAtSubmit);
-        receipt.revision = channel.revision;
-        (receipt.exportData ??= {}).metadata = metadata;
-        if (credentialRepair) repairFileCredentials(receipt);
-        state.workingBaseline = fingerprint(receipt);
+        // A credential edit made during the request must remain unsaved. Force
+        // the next Save to send it instead of treating the live draft as sent.
+        state.workingBaseline = credentialRepair && !unchangedDuringWrite
+            ? workingAtSubmit : fingerprint(channel);
         return true;
     } finally {
         state.saving = false;

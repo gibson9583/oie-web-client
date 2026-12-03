@@ -178,19 +178,14 @@ const cyclic = { child: null, '@version': '4.5.2' };
 cyclic.child = cyclic;
 assert.throws(() => api.post('/wire-test', cyclic), { name: 'TypeError', message: /circular/i });
 
-const sharedMap = { entry: { string: ['brokerURL', 'first'] } };
-const restored = { sourceConnector: { properties: { connectionProperties: {
-    '@class': 'java.util.Collections$UnmodifiableMap', m: sharedMap
-} } }, destinationConnectors: { connector: { properties: { connectionProperties: {
-    '@reference': '../../../../sourceConnector/properties/connectionProperties/m'
-} } } } };
-await api.channels.update('shared', restored);
-const acceptedRequest = request;
-// An unrelated change that removed the referenced wrapper must never reach
-// the engine's write endpoint, on either create or update.
-restored.sourceConnector.properties.connectionProperties = sharedMap;
-assert.throws(() => api.channels.update('shared', restored), /reference to settings/);
-assert.throws(() => api.channels.create(restored), /reference to settings/);
-assert.equal(request, acceptedRequest);
+const restart = '|__>==INVALID==<__|';
+const literal = `<text><![CDATA[${restart}]]><!--${restart}--><?note ${restart}?></text>`;
+for (const [wire, expected] of [
+    [literal, literal],
+    [`<list>${literal}<map${restart}<list><map reference=".."/></list>`, '<list><map reference=".."/></list>']
+]) {
+    globalThis.fetch = async () => new Response(wire);
+    assert.equal(await api.getXml('/wire-test'), expected);
+}
 
 console.log('api-xstream.test: passed (bulk saves/retries, JSON writes, groups, nested arrays, raw bodies)');

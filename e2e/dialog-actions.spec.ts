@@ -1,50 +1,5 @@
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
-import { makeChannel } from './connector-fixtures.js';
-
-test('Enter confirming an IME candidate keeps a name prompt open for the completed text', async ({ page }) => {
-    let writes = 0;
-    await mockEngine(page, {
-        'POST /channelgroups/_bulkUpdate': () => { writes++; return true; }
-    });
-    await page.goto('/channels');
-    await page.getByRole('button', { name: 'New Group', exact: true }).click();
-    const box = page.getByRole('dialog', { name: 'New Group' }).getByRole('textbox');
-    await box.fill('にほん');
-    // WebKit can already have dispatched compositionend on the confirming keydown.
-    for (const ime of [{ isComposing: true, keyCode: 13 }, { isComposing: false, keyCode: 229 }]) {
-        await box.dispatchEvent('keydown', { key: 'Enter', ...ime });
-        await expect(box).toBeFocused();
-        expect(writes).toBe(0);
-    }
-    await box.fill('日本');
-    await box.press('Enter');
-    await expect(page.getByText('Created group 日本', { exact: true })).toBeVisible();
-    expect(writes).toBe(1);
-});
-
-for (const debug of [false, true]) {
-    test(`classic ${debug ? 'Debug Channel' : 'Deploy Channel'} closes when the editor is abandoned`, async ({ page }) => {
-        const id = 'channel-deploy-navigation';
-        let deployments = 0;
-        await mockEngine(page, {
-            [`GET /channels/${id}`]: { channel: makeChannel(id) },
-            [`POST /channels/${id}/_deploy`]: () => { deployments++; return true; }
-        });
-        await page.goto('/dashboard');
-        await page.evaluate(async path => {
-            const routerModule = '/core/router.js';
-            (await import(routerModule)).navigate(path);
-        }, `/channels/${id}/edit`);
-        await page.getByRole('button', { name: debug ? 'Debug Channel' : 'Deploy Channel', exact: true }).click();
-        const dialog = page.getByRole('dialog', { name: debug ? 'Debug Channel Deploy Options' : 'Deploy Channel', exact: true });
-        await expect(dialog).toBeVisible();
-        await page.goBack();
-        await expect(page).toHaveURL(/\/dashboard$/);
-        await expect(dialog).toHaveCount(0);
-        expect(deployments).toBe(0);
-    });
-}
 
 for (const kind of ['channel', 'alert'] as const) {
     for (const multiple of [false, true]) {

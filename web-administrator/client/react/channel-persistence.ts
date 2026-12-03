@@ -1,73 +1,18 @@
 import { describeTargets } from './action-targets.js';
-import { useLayoutEffect, useRef } from 'react';
-import { confirmDialog, modal, h } from '@oie/web-ui';
-import { platform } from '@oie/web-shell';
+import { confirmDialog } from '@oie/web-ui';
 import * as store from '../core/store.js';
-import { currentPath } from '../core/router.js';
 import { saveChannelModel } from '../core/channel-save.js';
 import { captureEngineSession } from '../core/engine-fetch.js';
 import { channelDependencyState, persistLibraryAssociations, persistChannelDependencies } from '../core/channel-dependencies.js';
 
 /** UI continuations must stop quietly when their initiating session has ended. */
-export function channelSessionActive(channel?: object, signal?: AbortSignal): () => boolean {
+export function channelSessionActive(): () => boolean {
     let assertSession: () => void;
     try { assertSession = captureEngineSession(); }
     catch { return () => false; }
     return () => {
-        try {
-            assertSession();
-            return !signal?.aborted && (!channel || store.getState('editingChannel') === channel);
-        }
+        try { assertSession(); return true; }
         catch { return false; }
-    };
-}
-
-/* Leaving the editor with unsaved changes asks Save / Don't Save / Cancel
-   (classic behavior). Every dismissal path (Esc/backdrop/X) resolves 'cancel'
-   and blocks navigation. Users whose role can't save (channelEdit/doSaveChannel
-   denied) must not be offered a Save that the server would reject — they get an
-   OK-only notice instead. */
-export function confirmLeaveChannel(channel: { name?: string }, signal?: AbortSignal): Promise<'save' | 'discard' | 'cancel'> {
-    return new Promise(resolve => {
-        if (!platform.checkTask('channelEdit', 'doSaveChannel')) {
-            modal({
-                signal,
-                title: 'Unsaved Changes',
-                body: h('div', `You don't have permission to save changes to "${channel.name || 'this channel'}". Your changes will be discarded.`),
-                onClose: () => resolve('cancel'),
-                buttons: [{ label: 'OK', primary: true, onClick: () => { resolve('discard'); } }]
-            });
-            return;
-        }
-        modal({
-            signal,
-            title: 'Unsaved Changes',
-            body: h('div', `Would you like to save the changes made to "${channel.name || 'this channel'}"?`),
-            onClose: () => resolve('cancel'),
-            buttons: [
-                { label: 'Cancel', onClick: () => { resolve('cancel'); } },
-                { label: "Don't Save", danger: true, onClick: () => { resolve('discard'); } },
-                { label: 'Save Changes', primary: true, onClick: () => { resolve('save'); } }
-            ]
-        });
-    });
-}
-
-/** Tie deployment dialogs and their continuations to the initiating editor. */
-export function useChannelEditorOperation(channel: object) {
-    const lifetime = useRef<AbortController | null>(null);
-    useLayoutEffect(() => {
-        const controller = new AbortController();
-        lifetime.current = controller;
-        return () => controller.abort();
-    }, []);
-    return () => {
-        const signal = lifetime.current?.signal;
-        const path = currentPath();
-        const sessionActive = channelSessionActive();
-        const isCurrent = () => !!signal && !signal.aborted && store.getState('editingChannel') === channel
-            && currentPath() === path && sessionActive();
-        return { signal, isCurrent };
     };
 }
 

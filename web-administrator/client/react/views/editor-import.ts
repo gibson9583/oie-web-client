@@ -1,5 +1,4 @@
 import * as oie from '@oie/web-api';
-import { xstreamReferenceTargets } from '../../core/xstream-xml.js';
 
 type Model = Record<string, any>;
 
@@ -97,16 +96,6 @@ export function parseFilterTransformerImport(text: string, isFilter: boolean, ve
     return result;
 }
 
-/** A standalone connector must keep the same settings when inserted into a different channel. */
-export function checkStandaloneConnector(connector: Model): void {
-    for (const [holder, target] of xstreamReferenceTargets('connector', connector)) {
-        const path = (holder as Record<string, unknown>)['@reference'];
-        if (target === undefined || (typeof path === 'string' && path.startsWith('/'))) {
-            throw new Error('This connector contains a reference that needs its original channel. Transfer the whole channel to keep the referenced settings.');
-        }
-    }
-}
-
 export function parseConnectorImport(text: string, mode: 'SOURCE' | 'DESTINATION', version: string): Model {
     const parsed = parse(text, 'connector');
     if (!parsed || typeof parsed !== 'object' || typeof parsed.transportName !== 'string' || !parsed.transportName || !parsed.properties || typeof parsed.properties !== 'object') {
@@ -114,7 +103,6 @@ export function parseConnectorImport(text: string, mode: 'SOURCE' | 'DESTINATION
     }
     if (text.trimStart().startsWith('<') && !['SOURCE', 'DESTINATION'].includes(parsed.mode)) throw new Error('Invalid connector mode');
     if (parsed.mode && parsed.mode !== mode) throw new Error(`You must be on the ${parsed.mode === 'SOURCE' ? 'Source' : 'Destinations'} tab to import this connector`);
-    checkStandaloneConnector(parsed);
     const connector = { '@version': version, enabled: true, waitForPrevious: true, ...parsed, mode };
     if (text.trimStart().startsWith('<') && [connector.filter, connector.transformer, connector.responseTransformer]
         .some(container => container && (Object.hasOwn(container, 'steps') || Object.hasOwn(container, 'rules')))) {

@@ -1,9 +1,9 @@
 import { describeTargets } from '../action-targets.js';
 import { loadErrorMessage } from '../load-error.js';
-import { retainImportedReferences, rebaseChannelReferences, channelEditState, loadChannelForEdit } from '../../core/channel-save.js';
+import { channelEditState, loadChannelForEdit } from '../../core/channel-save.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
-import { channelEditorOrigin, retainsChannelDraft } from '../channel-editor-return.js';
-import { persistChannelEdits, confirmLibraryOverwrite, channelSessionActive, confirmLeaveChannel, useChannelEditorOperation } from '../channel-persistence.js';
+import { channelEditorOrigin } from '../channel-editor-return.js';
+import { persistChannelEdits, confirmLibraryOverwrite, channelSessionActive } from '../channel-persistence.js';
 import { channelDependencyState, copyLibrarySelection, copyDependencySelection, dependencySelection, librarySelection, refreshLibraryChoices, refreshDependencyChoices, hasDependencyChanges, hasLibraryChanges, persistChannelDependencies, persistLibraryAssociations } from '../../core/channel-dependencies.js';
 /*
  * Channel editor — parity with the Swing Administrator's channel setup pane,
@@ -37,7 +37,7 @@ import { channelDependencyState, copyLibrarySelection, copyDependencySelection, 
  */
 
 import { withEditorSave } from '../save-lock.js';
-import { parseConnectorImport, checkStandaloneConnector, normalizeImportTypes, appendImportedDestination, alignDestinationTypes, updateImportedAttachmentHandler, remapImportedResources, hasImportedResources, normalizeImportedElementTypes } from './editor-import.js';
+import { parseConnectorImport, normalizeImportTypes, appendImportedDestination, alignDestinationTypes, updateImportedAttachmentHandler, remapImportedResources, hasImportedResources, normalizeImportedElementTypes } from './editor-import.js';
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { h, clear, field, textInput, numberInput, select, checkbox, taskButton, toast, confirmDialog, promptDialog, modal, errorModal, DataTable, saveFile, pickFile, fmtDate, contextMenu } from '@oie/web-ui';
 import api from '@oie/web-api';
@@ -103,7 +103,6 @@ const DEFAULT_ATTACHMENT_SCRIPT = '// Modify the message variable below to creat
 export { DESTINATION_MAPPINGS } from '../../core/mappings.js';
 import { destinationMappingsFor, SCRIPT_REFERENCE } from '../../core/mappings.js';
 import { ConnectorMappingProvider } from '../../connectors/react-forms.js';
-import { discardJmsPropertyDraft } from '../../connectors/property-drafts.js';
 
 /* Summary text shown next to the Advanced Queue Settings button, replicating
    the Swing DestinationSettingsPanel.updateAdvancedSettingsLabel(). */
@@ -159,6 +158,35 @@ function stepCount(connector: any, key: any) {
     return el ? oie.elementsToArray(el.elements).length : 0;
 }
 const withCount = (label: any, n: any) => n > 0 ? `${label} (${n})` : label;
+
+/* Leaving the editor with unsaved changes asks Save / Don't Save / Cancel
+   (classic behavior). Every dismissal path (Esc/backdrop/X) resolves 'cancel'
+   and blocks navigation. Users whose role can't save (channelEdit/doSaveChannel
+   denied) must not be offered a Save that the server would reject — they get an
+   OK-only notice instead. */
+function promptSaveChanges(channel: any) {
+    return new Promise((resolve: any) => {
+        if (!platform.checkTask('channelEdit', 'doSaveChannel')) {
+            modal({
+                title: 'Unsaved Changes',
+                body: h('div', `You don't have permission to save changes to "${channel.name || 'this channel'}". Your changes will be discarded.`),
+                onClose: () => resolve('cancel'),
+                buttons: [{ label: 'OK', primary: true, onClick: () => { resolve('discard'); } }]
+            });
+            return;
+        }
+        modal({
+            title: 'Unsaved Changes',
+            body: h('div', `Would you like to save the changes made to "${channel.name || 'this channel'}"?`),
+            onClose: () => resolve('cancel'),
+            buttons: [
+                { label: 'Cancel', onClick: () => { resolve('cancel'); } },
+                { label: "Don't Save", danger: true, onClick: () => { resolve('discard'); } },
+                { label: 'Save Changes', primary: true, onClick: () => { resolve('save'); } }
+            ]
+        });
+    });
+}
 
 /* ---- attachment handler properties modal (imperative, per handler type) ------- */
 
@@ -1082,7 +1110,8 @@ function openAdvancedQueueSettings(dcp: any, markDirty: any, onDone: any) {
    source filter/transformer, destination filter/transformer, destination
    connector, destination response transformer
    (DebuggerUtil.parseDebugOptions). */
-function openDebugDeployModal(channel: any, save: () => Promise<boolean>, { signal, isCurrent }: { signal?: AbortSignal; isCurrent: () => boolean }) {
+function openDebugDeployModal(channel: any, save: any) {
+    const isCurrent = channelSessionActive();
     if (!isCurrent()) return;
     const options = [
         { label: 'Deploy/Undeploy/Preprocessor/Postprocessor scripts' },
@@ -1095,7 +1124,6 @@ function openDebugDeployModal(channel: any, save: () => Promise<boolean>, { sign
     ];
     const state = options.map(() => false);
     modal({
-        signal,
         title: 'Debug Channel Deploy Options',
         body: h('div',
             h('div.hint', { class: 'mb-2.5' },
@@ -1777,7 +1805,7 @@ function ConnectorPanelHost({ connector, mode, channel, markDirty, panelRev }: a
                 <div className="panel">
                     <div className="panel-header">{`${connector.transportName} Settings`}</div>
                     <div className="panel-body">
-                        <RawConnectorProps channel={channel} connector={connector} markDirty={markDirty} />
+                        <RawConnectorProps connector={connector} markDirty={markDirty} />
                     </div>
                 </div>
             )}
@@ -1787,7 +1815,7 @@ function ConnectorPanelHost({ connector, mode, channel, markDirty, panelRev }: a
 
 /* Unregistered type: raw JSON editor preserving '@class' (never let the
    connector be saved without it). */
-function RawConnectorProps({ channel, connector, markDirty }: any) {
+function RawConnectorProps({ connector, markDirty }: any) {
     const [text, setText] = useState(() => JSON.stringify(connector.properties, null, 2));
     // Resync when the properties OBJECT is replaced too (Import Connector) —
     // stale text would write the pre-import values back on blur.
@@ -1811,7 +1839,6 @@ function RawConnectorProps({ channel, connector, markDirty }: any) {
                         return;
                     }
                     connector.properties = parsed;
-                    retainImportedReferences(channel);
                     markDirty();
                 }} />
             <div className="hint">{`No settings panel registered for "${connector.transportName}" — edit the raw properties`}</div>
@@ -2122,22 +2149,20 @@ function MappingsRail({ onInsert, dragRef, mappings }: any) {
     );
 }
 
-function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef, destTasksRef, onTasksChange, gotoElements, selectedIdRef }: any) {
+function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef, destTasksRef, onTasksChange, gotoElements, initialDestinationId }: any) {
     const mountedRef = useRef(true);
     const importingRef = useRef(false);
     useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
-    // The editor owns the selection across tabs. Local state repaints this panel.
-    const [, setSelectedIdState] = useState(selectedIdRef.current);
+    // Selection lives in the ref (execution-time reads); the state twin only
+    // drives re-renders.
+    const [, setSelectedIdState] = useState<any>(initialDestinationId ?? null);
+    const selectedIdRef = useRef<any>(initialDestinationId ?? null);
+    const setSelectedId = (id: any) => { selectedIdRef.current = id; setSelectedIdState(id); };
     const tableHostRef = useRef<any>(null);
     const tableRef = useRef<any>(null);
 
     const dests = () => oie.destinationsOf(channel);
     const selectedDest = () => dests().find(d => String(d.metaDataId) === String(selectedIdRef.current));
-    const setSelectedId = (id: any) => {
-        if (String(id) !== String(selectedIdRef.current)) discardJmsPropertyDraft(selectedDest()?.properties);
-        selectedIdRef.current = id;
-        setSelectedIdState(id);
-    };
 
     // Last focused insertable control (may be {monaco} or {el}); tracked so a
     // mapping click can insert after focus moved to the mapping list.
@@ -2223,7 +2248,6 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
             const imported = await prepareConnectorImport(file.content, 'DESTINATION', version);
             if (!active()) return;
             const metaDataId = appendImportedDestination(channel, imported, type => importDataTypeDefaults(type, version));
-            retainImportedReferences(channel);
             setSelectedId(metaDataId);
             markDirty();
             refresh();
@@ -2240,9 +2264,7 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
         const dest = needSelection();
         if (!dest) return;
         try {
-            checkStandaloneConnector(dest);
-            rebaseChannelReferences(channel, dest);
-            await saveFile(`${dest.name || 'destination'}.json`, 'application/json', JSON.stringify({ connector: dest }, null, 2), assertSession);
+            await saveFile(`${dest.name || 'destination'}.json`, 'application/json', () => JSON.stringify({ connector: dest }, null, 2), assertSession);
         } catch (e: any) {
             try { assertSession(); } catch { return; }
             toast(`Export failed: ${e.message}`, 'error');
@@ -2252,8 +2274,6 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
     function cloneDestination() {
         const dest = needSelection();
         if (!dest) return;
-        try { rebaseChannelReferences(channel); }
-        catch (error: any) { toast(error.message, 'error'); return; }
         const copy = JSON.parse(JSON.stringify(dest));
         const metaDataId = Number(channel.nextMetaDataId) || (dests().length + 1);
         copy.metaDataId = metaDataId;
@@ -2262,7 +2282,6 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
         const list = dests().slice();
         list.push(copy);
         oie.setDestinations(channel, list);
-        retainImportedReferences(channel);
         setSelectedId(metaDataId);
         markDirty();
         refresh();
@@ -2367,11 +2386,10 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
         });
         tableRef.current = table;
         host.appendChild(table.el);
-        const restoringSelection = selectedIdRef.current != null;
         refresh();
-        const frame = restoringSelection ? requestAnimationFrame(() => {
+        const frame = initialDestinationId == null ? null : requestAnimationFrame(() => {
             table.el.querySelector('tr.selected')?.scrollIntoView({ block: 'nearest' });
-        }) : null;
+        });
         return () => {
             if (frame != null) cancelAnimationFrame(frame);
             tableRef.current = null;
@@ -2579,8 +2597,6 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     }
     const setup = setupRef.current;
     const { channel, version, tagState } = setup;
-    const editorOperation = useChannelEditorOperation(channel);
-    const deployingRef = useRef(false);
     const isNewRef = { get current() { return setup.isNew; } };
     usePaletteContext({
         kind: 'channel', surface: 'editor',
@@ -2592,12 +2608,12 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     const [, bumpRev] = useReducer((x: any) => x + 1, 0);
     const [activeTab, setActiveTabState] = useState<string>(setup.origin?.tab ?? 'Summary');
     const activeTabRef = useRef(activeTab);
-    const selectedDestinationIdRef = useRef<number | string | null>(setup.origin?.destinationId ?? null);
     const mountedRef = useRef(true);
     const sourceImportingRef = useRef(false);
     useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
     const [sourceImportRevision, bumpSourceImportRevision] = useReducer((revision: number) => revision + 1, 0);
     const setActiveTab = (label: string) => {
+        setup.origin = undefined;
         activeTabRef.current = label;
         setActiveTabState(label);
         onTasksChange();
@@ -2667,7 +2683,6 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
             imported.metaDataId = 0;
             alignDestinationTypes(channel, imported.transformer.outboundDataType, type => importDataTypeDefaults(type, version));
             channel.sourceConnector = imported;
-            retainImportedReferences(channel);
             updateImportedAttachmentHandler(channel, imported.transformer.inboundDataType);
             bumpSourceImportRevision();
             markDirty();
@@ -2792,29 +2807,24 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     }
 
     async function deploy() {
-        const { signal, isCurrent } = editorOperation();
-        if (!isCurrent() || deployingRef.current || store.getState('editorSave')) return;
-        deployingRef.current = true;
+        const isCurrent = channelSessionActive();
+        if (!isCurrent()) return;
+        // Match the Swing channel-view deploy (Frame.doDeployFromChannelView):
+        // unsaved changes prompt to save-and-deploy; otherwise a plain confirm.
+        if (isDirty()) {
+            const confirmed = await confirmDialog('Deploy Channel',
+                `Save and deploy ${describeTargets('channel', [channel])}? Unsaved changes will be saved before deployment.`,
+                { okLabel: 'Save and Deploy' });
+            if (!isCurrent() || !confirmed) return;
+            const saved = await save();
+            if (!isCurrent() || !saved) return;
+        } else {
+            const confirmed = await confirmDialog('Deploy Channel', `Deploy ${describeTargets('channel', [channel])}?`, { okLabel: 'Deploy' });
+            if (!isCurrent() || !confirmed) return;
+        }
         try {
-            // Swing confirms both paths and saves committed changes before deploying.
-            let saveFirst = isDirty();
-            const target = describeTargets('channel', [channel]);
-            // Ask again if an edit finished while the confirmation was open.
-            for (;;) {
-                const confirmed = await confirmDialog('Deploy Channel', saveFirst
-                    ? `Save and deploy ${target}? Unsaved changes will be saved before deployment.`
-                    : `Deploy ${target}?`, { okLabel: saveFirst ? 'Save and Deploy' : 'Deploy', signal });
-                if (!confirmed || !isCurrent()) return;
-                if (saveFirst || !isDirty()) break;
-                saveFirst = true;
-            }
-            if (saveFirst && (!(await save()) || !isCurrent())) return;
-            const deployed = await withEditorSave(async () => {
-                if (!isCurrent()) return false;
-                await api.engine.deploy(channel.id);
-                return true;
-            }, 'Deploying channel…');
-            if (!deployed || !isCurrent()) return;
+            await api.engine.deploy(channel.id);
+            if (!isCurrent()) return;
             // Switch to the Dashboard to watch deployment (matches Swing).
             toast(`Deploying ${channel.name}`);
             router.navigate('/dashboard');
@@ -2822,8 +2832,6 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
             // A deploy failure returns the engine's full exception — far too
             // long for a corner toast; show the detail modal and stay here.
             if (isCurrent()) errorModal('Channel Deployment Failed', e, channel.name);
-        } finally {
-            deployingRef.current = false;
         }
     }
 
@@ -2864,10 +2872,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         let assertSession: () => void;
         try { assertSession = captureEngineSession(); } catch { return; }
         try {
-            await saveFile(`${channel.name || channel.id}.json`, 'application/json', () => {
-                rebaseChannelReferences(channel);
-                return JSON.stringify({ channel }, null, 2);
-            }, assertSession);
+            await saveFile(`${channel.name || channel.id}.json`, 'application/json', () => JSON.stringify({ channel }, null, 2), assertSession);
         } catch (e: any) {
             try { assertSession(); } catch { return; }
             toast(`Export failed: ${e.message}`, 'error');
@@ -2882,26 +2887,20 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         router.navigate(`/channels/${channel.id}/${kind}/${metaDataId}`);
     }
 
-    function rememberDestination(tab?: string) {
-        channelEditorOrigin.set(channel, { tab, destinationId: selectedDestinationIdRef.current ?? undefined });
-    }
-
     /* Leaving the editor with unsaved changes prompts; a FAILED save blocks
        navigation and must not drop the working copy — state clears only on
        allow (Don't Save, or a successful Save). */
-    guardImplRef.current = async (ctx: router.RouteContext) => {
-        const isCurrent = channelSessionActive(channel, ctx.signal);
+    guardImplRef.current = async ({ path, params: next }: any) => {
+        const isCurrent = channelSessionActive();
         if (!isCurrent()) return false;
-        if (retainsChannelDraft(ctx, channel)) {
-            if (ctx.params.metaDataId != null) {
-                rememberDestination(activeTabRef.current);
-            } else {
-                rememberDestination();
+        if (path.startsWith(`/channels/${params.channelId}/`)) {
+            if (next.metaDataId != null) {
+                channelEditorOrigin.set(channel, { tab: activeTabRef.current, destinationId: destTasksRef.current?.selected()?.metaDataId });
             }
             return;
         }
         if (isDirty()) {
-            const choice = await confirmLeaveChannel(channel, ctx.signal);
+            const choice = await promptSaveChanges(channel);
             if (!isCurrent() || choice === 'cancel') return false;
             if (choice === 'save') {
                 const saved = await save();
@@ -2940,8 +2939,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
 
     /* ---- task surface ---- */
 
-    const debugDeploy = () => openDebugDeployModal(channel, save, editorOperation());
-    actionsRef.current = { save, validateConnector, validateChannelScripts, deploy, openDebugDeployModal: debugDeploy, exportChannel };
+    actionsRef.current = { save, validateConnector, validateChannelScripts, deploy, openDebugDeployModal: () => openDebugDeployModal(channel, save), exportChannel };
     apiRef.current = {
         taskState: () => ({
             dirty: isDirty(),
@@ -2950,11 +2948,8 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         }),
         handlers: {
             save, validateConnector, deploy,
-            openDebugDeployModal: debugDeploy,
+            openDebugDeployModal: () => openDebugDeployModal(channel, save),
             exportChannel, backToChannels,
-            switchToWizard() {
-                router.navigate(setup.isNew ? '/channels/new/guided' : `/channels/${channel.id}/guided`);
-            },
             gotoElements, withCount,
             sourceImport: importSourceConnector,
             sourceStepCount: (key: any) => stepCount(channel.sourceConnector, key),
@@ -2984,7 +2979,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     } else if (activeTab === 'Destinations') {
         body = <DestinationsTab key="Destinations" channel={channel} version={version} engineTypes={engineTypes}
             markDirty={markDirty} actionsRef={actionsRef} destTasksRef={destTasksRef}
-            onTasksChange={onTasksChange} gotoElements={gotoElements} selectedIdRef={selectedDestinationIdRef} />;
+            onTasksChange={onTasksChange} gotoElements={gotoElements} initialDestinationId={setup.origin?.destinationId} />;
     } else if (activeTab === 'Scripts') {
         body = <ScriptsTab key="Scripts" channel={channel} markDirty={markDirty} />;
     } else {
@@ -3099,7 +3094,16 @@ export function ChannelEditorView({ params, query }: any) {
                         {t && ts.tab === 'Destinations' && <TaskButton label="Import Connector" icon="import" task="doImportConnector" onClick={t.destImport} />}
                         {t && ts.tab === 'Destinations' && <TaskButton label="Export Connector" icon="export" task="doExportConnector" onClick={t.destExport} />}
 
-                        {t && getPref('showViewSwitch') !== false && <TaskButton label="Open in Wizard" icon="wand" onClick={t.switchToWizard} />}
+                        {/* Open in Wizard — always pinned to the bottom of the task list.
+                            Switches to the wizard carrying the (possibly unsaved) channel
+                            (read from the store); clear the nav guard first so it neither
+                            prompts nor drops the working copy on the way out. */}
+                        {t && getPref('showViewSwitch') !== false && <TaskButton label="Open in Wizard" icon="wand" onClick={() => {
+                            const ch = store.getState('editingChannel');
+                            const wasNew = store.getState('editingChannelNew') === true;
+                            store.setState('navGuard', null);
+                            router.navigate(wasNew || !ch ? '/channels/new/guided' : `/channels/${ch.id}/guided`);
+                        }} />}
                     </div>
                 </RailPane>
             </ViewTasks>

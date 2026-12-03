@@ -17,8 +17,6 @@ export interface RouteContext {
     params: Record<string, string | undefined>;
     query: Record<string, string>;
     meta: Record<string, any>;
-    /** Aborted when another navigation supersedes this leave guard or the shell closes. */
-    signal?: AbortSignal;
 }
 
 /** A handler returns a DOM node, `{ el, teardown }`, or null after rendering itself. */
@@ -40,9 +38,8 @@ const routes: Route[] = [];
 let outlet: Element | null = null;
 let notFound: ((ctx: { path: string }) => Node) | null = null;
 let beforeEach: RouteGuard | null = null;
-let pendingGuard: AbortController | null = null;
 let currentTeardown: (() => void) | null = null;
-let acceptedEntry: { path: string; state: unknown } | null = null;  // rollback after a canceled leave
+let acceptedPath: string | null = null;     // last path the guard allowed (target for rollback)
 let started = false;         // popstate listener attached once, across re-mounts
 // Bumped once per navigation. handleChange awaits (the guard, and the handler
 // itself once view modules are imported on demand), so two navigations can be in
@@ -73,9 +70,7 @@ export function setOutlet(el: Element | null): void {
         // Ending the shell also ends pending guards/lazy routes. Their later
         // completions must not restore the departed user's URL or view.
         generation++;
-        pendingGuard?.abort();
-        pendingGuard = null;
-        acceptedEntry = null;
+        acceptedPath = null;
         const teardown = currentTeardown;
         currentTeardown = null;
         if (teardown) { try { teardown(); } catch { /* view cleanup */ } }
@@ -91,14 +86,6 @@ export function navigate(path: string): void {
     handleChange().catch(() => {});
 }
 
-// A view may annotate its history entry after the route has been accepted.
-// Keep that entry's state and URL together when another navigation is canceled.
-export function replaceCurrentEntry(state: unknown, url?: URL): void {
-    const previousPath = currentPath();
-    history.replaceState(state, '', url);
-    if (acceptedEntry?.path === previousPath) acceptedEntry = { path: currentPath(), state: history.state };
-}
-
 export function currentPath(): string {
     return currentRoutePath();
 }
@@ -112,7 +99,6 @@ function parseQuery(qsStr: string): Record<string, string> {
 async function handleChange(): Promise<void> {
     if (!outlet) return;
     const gen = ++generation;
-    pendingGuard?.abort();
     let path = currentPath();
     let query: Record<string, string> = {};
     const qIndex = path.indexOf('?');
@@ -131,28 +117,21 @@ async function handleChange(): Promise<void> {
         });
 
         if (beforeEach) {
-            const controller = new AbortController();
-            pendingGuard = controller;
-            let verdict;
-            try {
-                verdict = await beforeEach({ path, params, query, meta: route.meta, signal: controller.signal });
-            } finally {
-                if (pendingGuard === controller) pendingGuard = null;
-            }
+            const verdict = await beforeEach({ path, params, query, meta: route.meta });
             if (gen !== generation) return;   // superseded while the guard was deciding
             if (verdict === false) {
                 // The URL may already have moved (a programmatic nav pushed it, or
                 // the user pressed Back/Forward) — restore it to the view that
                 // stayed on screen. pushState does not re-fire popstate, so this
                 // does not re-enter handleChange.
-                if (acceptedEntry && (currentPath() !== acceptedEntry.path || history.state !== acceptedEntry.state)) {
-                    history.pushState(acceptedEntry.state, '', routeUrl(acceptedEntry.path));
+                if (acceptedPath !== null && currentPath() !== acceptedPath) {
+                    history.pushState(null, '', routeUrl(acceptedPath));
                 }
                 return;
             }
             if (typeof verdict === 'string') { navigate(verdict); return; }
         }
-        acceptedEntry = { path: currentPath(), state: history.state };
+        acceptedPath = currentPath();
 
         // Tear the old view down BEFORE building the new one. Tempting to defer this
         // until the handler resolves (it would avoid a blank outlet while a view

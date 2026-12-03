@@ -1,6 +1,5 @@
 import { channelEditState, isNewChannelDraft, loadChannelForEdit } from '../../core/channel-save.js';
-import { channelEditorOrigin, freshChannelWizard, rememberNewChannelWizard, retainsChannelDraft } from '../channel-editor-return.js';
-import { persistChannelModel, confirmLibraryOverwrite, channelSessionActive, useChannelEditorOperation } from '../channel-persistence.js';
+import { persistChannelModel, confirmLibraryOverwrite, channelSessionActive } from '../channel-persistence.js';
 import { withEditorSave } from '../save-lock.js';
 import { loadErrorMessage } from '../load-error.js';
 import { channelDependencyState, persistLibraryAssociations, persistChannelDependencies } from '../../core/channel-dependencies.js';
@@ -19,7 +18,7 @@ import { channelDependencyState, persistLibraryAssociations, persistChannelDepen
  * the completion screen offers Open in Editor / Deploy / Done.
  */
 
-import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
+import { useEffect, useReducer, useRef, useState } from 'react';
 import api from '@oie/web-api';
 import * as oie from '@oie/web-api';
 import { toast, confirmDialog, errorModal } from '@oie/web-ui';
@@ -44,7 +43,6 @@ import {
 // import is what would otherwise chain the two into one bundle chunk.
 import { destinationMappingsFor } from '../../core/mappings.js';
 import { ConnectorMappingProvider } from '../../connectors/react-forms.js';
-import { discardJmsPropertyDraft } from '../../connectors/property-drafts.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
 import { usePaletteContext } from '../palette-context.js';
 
@@ -632,7 +630,7 @@ function ChannelWizardView({ params, query = {} }: any) {
     const version = store.getState('serverVersion') || '4.5.2';
     const { model, isNew, ready } = useWizardModel({
         routeId: params && params.channelId,
-        fresh: freshChannelWizard(query, store.getState('editingChannel')),
+        fresh: query.fresh === '1',
         storeKey: 'editingChannel',
         isValid: (c: any) => !!c.id && !!c.sourceConnector,
         isNewModel: isNewChannelDraft,
@@ -649,16 +647,13 @@ function ChannelWizardView({ params, query = {} }: any) {
         backPath: '/channels'
     });
     if (!ready || !model) return <div className="view"><div className="view-body"><div className="dt-empty">Loading channel…</div></div></div>;
-    return <ChannelWizardInner key={model.id} channel={model} isNew={isNew} version={version} newWizardRoute={!params?.channelId || params.channelId === 'new'} />;
+    return <ChannelWizardInner key={model.id} channel={model} isNew={isNew} version={version} />;
 }
 
-function ChannelWizardInner({ channel, isNew, version, newWizardRoute }: any) {
+function ChannelWizardInner({ channel, isNew, version }: any) {
     const editState = channelEditState(channel);
     isNew = editState.isNew;
     const [, forceRender] = useReducer((x: any) => x + 1, 0);
-    useLayoutEffect(() => {
-        if (newWizardRoute) rememberNewChannelWizard(channel);
-    }, [newWizardRoute, channel]);
     const switchingRef = useRef(false);   // true when switching to the classic editor (keep editingChannel)
     const typesRef = useRef<any>(null);
     if (!typesRef.current) typesRef.current = dataTypeList();
@@ -674,17 +669,12 @@ function ChannelWizardInner({ channel, isNew, version, newWizardRoute }: any) {
     const [outbound, setOutbound] = useState(() => channel.sourceConnector.transformer.outboundDataType || defaultDataType(types));
 
     const { step, setStep, maxStep, goStep } = useWizardSteps(isNew, STEPS.length);
-    const [selectedDest, setSelectedDest] = useState(() => {
-        const id = channelEditorOrigin.get(channel)?.destinationId;
-        if (id == null) return 0;
-        return Math.max(0, oie.destinationsOf(channel).findIndex(dest => String(dest.metaDataId) === String(id)));
-    });
+    const [selectedDest, setSelectedDest] = useState(0);
     const [nameTouched, setNameTouched] = useState(!isNew);   // don't flag a blank name until touched (existing channels already have one)
     const [existingNames, setExistingNames] = useState<any>(null);
     const [saving, setSaving] = useState(false);
     const [deploying, setDeploying] = useState(false);
     const actionRef = useRef(false);
-    const editorOperation = useChannelEditorOperation(channel);
     const [stageFailure, setStageFailure] = useState<{ stage: string; message: string } | null>(null);
     const pendingDependencies = channelDependencyState(channel);
     const libStateRef = pendingDependencies.libraries;
@@ -702,16 +692,6 @@ function ChannelWizardInner({ channel, isNew, version, newWizardRoute }: any) {
         model: channel, isNew: () => editState.isNew, storeKey: 'editingChannel', storeNewKey: 'editingChannelNew',
         dirtyKey: 'editingChannelDirty', entityLabel: 'channel',
         dirtyRef, savedRef, switchingRef, save: () => saveChannel(false),
-        onHandoff: (ctx: router.RouteContext) => {
-            if (!retainsChannelDraft(ctx, channel)) return false;
-            if (ctx.params.metaDataId == null) {
-                channelEditorOrigin.set(channel, { destinationId: oie.destinationsOf(channel)[selectedDest]?.metaDataId });
-            } else {
-                // Back to Channel in a standalone filter or transformer restores its own connector.
-                channelEditorOrigin.delete(channel);
-            }
-            return true;
-        },
         canSave: () => platform.checkTask('channelEdit', 'doSaveChannel')
     });
     const canSave = platform.checkTask('channelEdit', 'doSaveChannel');
@@ -807,11 +787,6 @@ function ChannelWizardInner({ channel, isNew, version, newWizardRoute }: any) {
         bump();
     };
 
-    const selectDestination = (index: number) => {
-        if (index === selectedDest) return;
-        discardJmsPropertyDraft(oie.destinationsOf(channel)[selectedDest]?.properties);
-        setSelectedDest(index);
-    };
     const addDestination = () => {
         const dests = oie.destinationsOf(channel);
         const id = channel.nextMetaDataId || (dests.length + 1);
@@ -819,7 +794,7 @@ function ChannelWizardInner({ channel, isNew, version, newWizardRoute }: any) {
         const dest = oie.defaultDestinationConnector(version, id, `Destination ${dests.length + 1}`);
         setTransformerTypes(dest.transformer, outbound, outbound, version);
         oie.setDestinations(channel, [...dests, dest]);
-        selectDestination(dests.length);
+        setSelectedDest(dests.length);
         bump();
     };
     const removeDestination = (i: any) => {
@@ -833,12 +808,10 @@ function ChannelWizardInner({ channel, isNew, version, newWizardRoute }: any) {
 
     /* ---- navigation + create / finish ---- */
     function switchToClassic() {
-        if (newWizardRoute) {
-            // Back resumes this history entry after its original New command has been consumed.
-            const url = new URL(location.href);
-            url.searchParams.delete('fresh');
-            router.replaceCurrentEntry(history.state, url);
-        }
+        switchingRef.current = true;
+        store.setState('editingChannel', channel);
+        store.setState('editingChannelNew', isNew);
+        store.setState('navGuard', null);
         router.navigate(`/channels/${channel.id}/edit${isNew ? '?new=1' : ''}`);
     }
 
@@ -898,30 +871,14 @@ function ChannelWizardInner({ channel, isNew, version, newWizardRoute }: any) {
 
     const busy = saving || deploying;
     const deployLabel = stageFailure?.stage === 'deployment' ? 'Retry Deploy' : 'Deploy';
-    async function finish(deploy: boolean) {
-        const { signal, isCurrent } = editorOperation();
-        if (!isCurrent() || actionRef.current || store.getState('editorSave')) return;
+    async function finish(deploy: any) {
+        const isCurrent = channelSessionActive();
+        if (!isCurrent()) return;
+        if (actionRef.current || store.getState('editorSave')) return;
         actionRef.current = true;
         const wasNew = editState.isNew;
-        let saveFirst = wasNew || dirtyRef.current;
+        if (deploy) setDeploying(true); else setSaving(true);
         try {
-            if (deploy) {
-                // Ask again if an edit finished while the confirmation was open.
-                while (!wasNew) {
-                    const confirmed = await confirmDialog('Deploy Channel', saveFirst
-                        ? `Save and deploy “${channel.name}”? Channel changes will be saved before deployment.`
-                        : `Deploy “${channel.name}” with its saved settings?`,
-                    { okLabel: saveFirst ? 'Save and Deploy' : 'Deploy', signal });
-                    if (!confirmed || !isCurrent()) return;
-                    if (saveFirst || !dirtyRef.current) break;
-                    saveFirst = true;
-                }
-                setDeploying(true);
-                if (!saveFirst) {
-                    await deployOnly(isCurrent);
-                    return;
-                }
-            } else setSaving(true);
             const saved = await saveChannel(deploy);
             if (!isCurrent() || !saved) return;
             store.setState('navGuard', null);
@@ -930,13 +887,17 @@ function ChannelWizardInner({ channel, isNew, version, newWizardRoute }: any) {
             router.navigate(deploy ? '/dashboard' : '/channels');
         } finally {
             actionRef.current = false;
-            // A canceled navigation guard leaves this editor open.
-            if (!signal?.aborted) { setSaving(false); setDeploying(false); }
+            if (isCurrent()) { setSaving(false); setDeploying(false); }
         }
     }
 
     // Retrying a failed deployment must not repeat accepted persistence stages.
-    async function deployOnly(isCurrent: () => boolean) {
+    async function deployOnly() {
+        const isCurrent = channelSessionActive();
+        if (!isCurrent()) return;
+        if (actionRef.current || store.getState('editorSave')) return;
+        actionRef.current = true;
+        setDeploying(true);
         try {
             const ok = await withEditorSave(async () => {
                 await api.engine.deploy(channel.id);
@@ -951,6 +912,9 @@ function ChannelWizardInner({ channel, isNew, version, newWizardRoute }: any) {
             if (!isCurrent()) return;
             setStageFailure({ stage: 'deployment', message: `Deployment failed: ${e?.message || e}` });
             errorModal('Channel Deployment Failed', e, channel.name);
+        } finally {
+            actionRef.current = false;
+            if (isCurrent()) setDeploying(false);
         }
     }
 
@@ -971,7 +935,7 @@ function ChannelWizardInner({ channel, isNew, version, newWizardRoute }: any) {
                     <div className="taskbar" data-pane-title="Channel Tasks">
                         {getPref('showViewSwitch') !== false && <TaskButton label="Classic editor" icon="edit" onClick={switchToClassic} />}
                         {!isNew && dirtyRef.current && <TaskButton label="Save Changes" icon="save" primary task="doSaveChannel" onClick={() => finish(false)} />}
-                        {!isNew && <TaskButton label={dirtyRef.current ? 'Save & Deploy' : deployLabel} icon="deploy" task="doDeployFromChannelView" onClick={() => finish(true)} />}
+                        {!isNew && <TaskButton label={dirtyRef.current ? 'Save & Deploy' : deployLabel} icon="deploy" task="doDeployFromChannelView" onClick={() => (dirtyRef.current ? finish(true) : deployOnly())} />}
                         <TaskButton label="Back to Channels" icon="channels" onClick={() => router.navigate('/channels')} />
                     </div>
                 </RailPane>
@@ -996,7 +960,7 @@ function ChannelWizardInner({ channel, isNew, version, newWizardRoute }: any) {
                     )}
                     {stepName === 'Destinations' && (
                         <DestinationsStep channel={channel} version={version} selected={selectedDest}
-                            onSelect={selectDestination} onAdd={addDestination} onRemove={removeDestination}
+                            onSelect={setSelectedDest} onAdd={addDestination} onRemove={removeDestination}
                             onRename={renameDestination} onChange={bump} />
                     )}
                     {stepName === 'Scripts' && <ChannelScripts channel={channel} onChange={bump} />}
@@ -1028,7 +992,7 @@ function ChannelWizardInner({ channel, isNew, version, newWizardRoute }: any) {
                                     <Icon name="deploy" size={14} />{deploying ? 'Deploying…' : (isNew ? 'Create & Deploy' : 'Save & Deploy')}
                                 </button>
                             ) : (
-                                canDeploy && <button className="btn btn-primary" disabled={busy} onClick={() => finish(true)}>
+                                canDeploy && <button className="btn btn-primary" disabled={busy} onClick={deployOnly}>
                                     <Icon name="deploy" size={14} />{deploying ? 'Deploying…' : deployLabel}
                                 </button>
                             )}

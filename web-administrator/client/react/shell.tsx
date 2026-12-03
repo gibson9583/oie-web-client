@@ -50,8 +50,6 @@ import { NEW_CHANNEL_TASKS, EDIT_CHANNEL_TASKS, NEW_ALERT_TASKS, EDIT_ALERT_TASK
 import type { RouteTasks } from '../core/route-tasks.js';
 
 import { register as registerConnectors } from '../connectors/index.js';
-import { channelEditorRoutes, freshChannelWizard, retainsChannelDraft } from './channel-editor-return.js';
-import { hasJmsPropertyDraft } from '../connectors/property-drafts.js';
 
 const HOMEPAGE_URL = 'https://github.com/OpenIntegrationEngine/engine';
 const ISSUES_URL = 'https://github.com/OpenIntegrationEngine/engine/issues';
@@ -84,12 +82,6 @@ interface ViewRoute {
     pick: (module: any) => any;
 }
 
-function channelWizardTasks({ params, query }: router.RouteContext) {
-    const channel = store.getState('editingChannel');
-    return isNewChannelRoute(params.channelId, channel, true, freshChannelWizard(query, channel))
-        ? NEW_CHANNEL_TASKS : EDIT_CHANNEL_TASKS;
-}
-
 const VIEW_ROUTES: ViewRoute[] = [
     { path: '/dashboard', meta: { title: 'Dashboard' },
         nav: { id: 'dashboard', label: 'Dashboard', icon: 'dashboard', path: '/dashboard', section: 'Monitor', order: 0, task: 'doShowDashboard' },
@@ -115,11 +107,11 @@ const VIEW_ROUTES: ViewRoute[] = [
         load: () => import('./views/filter-transformer.jsx'), pick: (m: any) => m.ResponseTransformerView },
     { path: '/channels/new/guided', meta: { title: 'New Channel — Wizard' },
         editor: 'channel', wizard: true,
-        tasks: channelWizardTasks,
+        tasks: ({ params, query }) => isNewChannelRoute(params.channelId, store.getState('editingChannel'), true, query.fresh === '1') ? NEW_CHANNEL_TASKS : EDIT_CHANNEL_TASKS,
         load: () => import('./views/channel-wizard.jsx'), pick: (m: any) => m.ChannelWizardView },
     { path: '/channels/:channelId/guided', meta: { title: 'Channel — Wizard' },
         editor: 'channel', wizard: true,
-        tasks: channelWizardTasks,
+        tasks: ({ params, query }) => isNewChannelRoute(params.channelId, store.getState('editingChannel'), true, query.fresh === '1') ? NEW_CHANNEL_TASKS : EDIT_CHANNEL_TASKS,
         load: () => import('./views/channel-wizard.jsx'), pick: (m: any) => m.ChannelWizardView },
     /* Channel-less entry to the message browser: the same view, with its channel
        picker as the way in. Registered BEFORE the parameterised route so
@@ -218,15 +210,6 @@ function editorDrafts() {
 type EditorDraft = ReturnType<typeof editorDrafts>[number];
 let draftPrompt: { models: any[]; displaced: EditorDraft[]; promise: Promise<boolean>; close: () => void } | null = null;
 
-function routeRetainsDraft(route: ViewRoute | undefined, ctx: router.RouteContext, draft: EditorDraft) {
-    if (draft.kind === 'channel') return retainsChannelDraft(ctx, draft.model);
-    if (route?.editor !== draft.kind || !draft.model?.id) return false;
-    if (!draft.model.trigger) return false;
-    const id = ctx.params[draft.kind + 'Id'];
-    if (route.wizard && (!id || id === 'new')) return ctx.query.fresh !== '1';
-    return String(draft.model.id) === id;
-}
-
 function confirmDiscardDrafts(drafts: EditorDraft[], displaced: EditorDraft[]) {
     if (draftPrompt && drafts.every((draft, i) => draft.model === draftPrompt!.models[i])
         && displaced.length === draftPrompt.displaced.length
@@ -254,7 +237,16 @@ function confirmDiscardDrafts(drafts: EditorDraft[], displaced: EditorDraft[]) {
 async function guardRetainedDrafts(ctx: any): Promise<boolean | string | void> {
     const route = VIEW_ROUTES.find(candidate => candidate.meta === ctx.meta);
     const drafts = editorDrafts();
-    const displaced = drafts.filter(draft => draft.unsaved && !routeRetainsDraft(route, ctx, draft));
+    const displaced = drafts.filter(draft => {
+        if (!draft.unsaved) return false;
+        if (route?.editor !== draft.kind || !draft.model?.id) return true;
+        const id = ctx.params[draft.kind + 'Id'];
+        const valid = draft.kind === 'channel' ? draft.model.sourceConnector : draft.model.trigger;
+        if (!valid) return true;
+        // Denial still retains this model; lazyView remains the permission gate.
+        if (route.wizard && (!id || id === 'new')) return ctx.query.fresh === '1';
+        return String(draft.model.id) !== id;
+    });
     if (!displaced.length) { draftPrompt?.close(); return; }
     const token = router.navigationToken();
     const pending = pendingEditorRoute;
@@ -346,7 +338,6 @@ function registerCommands(plat: any) {
 
 function registerViewRoutes(plat: any) {
     for (const route of VIEW_ROUTES) {
-        if (route.editor === 'channel') channelEditorRoutes.set(route.meta, route);
         if (route.nav) plat.registerNavItem(route.nav);
         plat.registerView(route.path, lazyView(route), route.meta);
     }
@@ -1177,33 +1168,21 @@ export function App() {
 
     };
 
-    // A channel and its unfinished JMS cells survive editor handoffs, even if
-    // the next view's module fails to load. Check the retained model on unload.
+    // Tab-close guard (Swing's confirmLeave on window close): the native browser
+    // prompt when any editor holds unsaved work. Channel editor/wizard share the
+    // Dirty flags span channel/alert editor handoffs; other editors register
+    // checks (core/unsaved).
     useEffect(() => {
         const onBeforeUnload = (e: any) => {
             if (!store.getState('user')) return;
             if (store.getState('editorSave') || store.getState('editingChannelDirty') || store.getState('editingAlertDirty')
-                || editorDrafts().some(draft => draft.unsaved) || hasUnsavedWork()
-                || hasJmsPropertyDraft(store.getState('editingChannel'))) {
+                || editorDrafts().some(draft => draft.unsaved) || hasUnsavedWork()) {
                 e.preventDefault();
                 e.returnValue = '';
             }
         };
-        // A failed or superseded editor import leaves no view guard to discard
-        // an unfinished cell. Keep it until navigation actually leaves its channel.
-        const onRouteChanged = (event: Event) => {
-            const ctx = (event as CustomEvent<router.RouteContext>).detail;
-            const [channel] = editorDrafts();
-            if (channel.unsaved || !hasJmsPropertyDraft(channel.model)) return;
-            const route = VIEW_ROUTES.find(candidate => candidate.meta === ctx.meta);
-            if (!routeRetainsDraft(route, ctx, channel)) store.setState('editingChannel', null);
-        };
         window.addEventListener('beforeunload', onBeforeUnload);
-        window.addEventListener('route:changed', onRouteChanged);
-        return () => {
-            window.removeEventListener('beforeunload', onBeforeUnload);
-            window.removeEventListener('route:changed', onRouteChanged);
-        };
+        return () => window.removeEventListener('beforeunload', onBeforeUnload);
     }, []);
 
     // Engine policy: auto logout after N idle minutes (Settings → Server). The same

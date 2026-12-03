@@ -27,7 +27,6 @@ import { destinationMappingsFor } from '../core/mappings.js';
 import { createCodeEditor } from '../core/codeeditor.js';
 import * as api from '../core/api.js';
 import { getPath, setPath, mapEntries, writeMapEntries, asBool, postConnectorProperties, successToast, apiErrorMessage } from './forms.js';
-import { propertyDrafts, propertyNameKey, changedDraftRow, jmsPropertyRows, writeJmsPropertyRows, unsupportedJmsPropertyMap } from './property-drafts.js';
 let mappingContext;
 const getMappingContext = () => mappingContext ??= React.createContext(null);
 export function ConnectorMappingProvider({ channel, connector, children }) {
@@ -265,7 +264,6 @@ function DomNode({ node }) {
 /* ---- key/value (XStream linked-hash-map) editor ----------------------------- */
 function KeyValueEditor({ properties, field, onChange, disabled }) {
     const [, tick] = useReducer((n) => n + 1, 0);
-    const tabNavigation = useRef(null);
     // rows live in a ref so edits mutate the same array across renders, exactly
     // like the imperative keyValueEditor's closure-captured `rows`.
     const rowsRef = useRef(null);
@@ -274,114 +272,23 @@ function KeyValueEditor({ properties, field, onChange, disabled }) {
     const lastMapRef = useRef(undefined);
     const currentMap = getPath(properties, field.key);
     if (rowsRef.current === null || currentMap !== lastMapRef.current) {
-        rowsRef.current = field.uniquePropertyNames ? jmsPropertyRows(currentMap) : mapEntries(currentMap);
+        rowsRef.current = mapEntries(currentMap);
         lastMapRef.current = currentMap;
     }
     const rows = rowsRef.current;
-    if (!rows)
-        return React.createElement("p", null, unsupportedJmsPropertyMap);
-    const owner = currentMap && typeof currentMap === 'object' ? currentMap : rows;
     const commit = () => {
-        const value = getPath(properties, field.key);
-        if (value !== currentMap)
-            return;
-        const written = field.uniquePropertyNames ? writeJmsPropertyRows(value, rows) : writeMapEntries(value, rows, field.mapShape || 'string');
+        const written = writeMapEntries(getPath(properties, field.key), rows, field.mapShape || 'string');
         setPath(properties, field.key, written);
         lastMapRef.current = written;
         onChange();
     };
-    // A loaded template can replace the map before its new rows render.
-    const currentDraft = () => field.uniquePropertyNames && getPath(properties, field.key) === currentMap
-        ? propertyDrafts.get(owner) : undefined;
-    const draft = currentDraft();
-    const finishDraft = (accept) => {
-        const pending = currentDraft();
-        if (!pending)
-            return;
-        propertyDrafts.delete(owner);
-        const row = accept ? changedDraftRow(rows, pending) : undefined;
-        if (row) {
-            row[pending.column] = pending.text;
-            commit();
-        }
-        tick();
-    };
-    // Swing accepts a cell on Enter, Tab, or when editing another cell.
-    // Clicking a control outside the table leaves the edit pending.
-    const renderCell = (row, column) => {
-        const label = column === 0 ? 'Name' : 'Value';
-        const matches = (pending) => pending?.name === row[0] && pending.column === column;
-        const beginDraft = () => {
-            if (matches(currentDraft()))
-                return;
-            finishDraft(true);
-            propertyDrafts.set(owner, { name: row[0], column, text: row[column] });
-            tick();
-        };
-        return React.createElement("input", { type: "text", value: draft && matches(draft) ? draft.text : row[column], placeholder: label, className: column === 0 ? 'flex-1' : 'flex-[2]', disabled: disabled, onChange: e => {
-                if (field.uniquePropertyNames) {
-                    // A mapping drop can send input to the next cell before it receives focus.
-                    if (!matches(currentDraft()))
-                        finishDraft(true);
-                    propertyDrafts.set(owner, { name: row[0], column, text: e.target.value });
-                    // A mapping insertion is a finished edit, unlike typing.
-                    if (!(e.nativeEvent instanceof InputEvent))
-                        finishDraft(true);
-                }
-                else {
-                    row[column] = e.target.value;
-                    commit();
-                }
-                tick();
-            }, onFocus: field.uniquePropertyNames ? beginDraft : undefined, onClick: field.uniquePropertyNames ? beginDraft : undefined, onBlur: field.uniquePropertyNames ? e => {
-                const tab = tabNavigation.current;
-                tabNavigation.current = null;
-                // Wait for the browser to choose its focus target before commit re-enables Remove.
-                // Option+Tab navigates controls in Safari. An application switch has no focus target here.
-                if (tab?.target === e.currentTarget && !tab.defaultPrevented && (!tab.altKey || e.relatedTarget)
-                    && matches(currentDraft())) {
-                    finishDraft(true);
-                }
-            } : undefined, onKeyDown: field.uniquePropertyNames ? e => {
-                if (!matches(currentDraft()) || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)
-                    return;
-                if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey) {
-                    tabNavigation.current = e.nativeEvent;
-                }
-                else if (e.key === 'Enter' || e.key === 'Escape') {
-                    e.preventDefault();
-                    finishDraft(e.key === 'Enter');
-                }
-            } : undefined, onKeyUp: field.uniquePropertyNames ? e => {
-                if (e.key === 'Tab')
-                    tabNavigation.current = null;
-            } : undefined });
-    };
     return (React.createElement("div", { style: disabled ? { opacity: 0.6 } : undefined },
         rows.map((row, i) => (React.createElement("div", { key: i, className: "flex gap-1.5 mb-1.5" },
-            renderCell(row, 0),
-            renderCell(row, 1),
-            React.createElement("button", { type: "button", className: "icon-btn", title: "Remove", disabled: disabled || !!draft, onClick: () => {
-                    if (currentDraft())
-                        return;
-                    rows.splice(i, 1);
-                    commit();
-                    tick();
-                } },
+            React.createElement("input", { type: "text", value: row[0], placeholder: "Name", className: "flex-1", disabled: disabled, onChange: (e) => { row[0] = e.target.value; tick(); commit(); } }),
+            React.createElement("input", { type: "text", value: row[1], placeholder: "Value", className: "flex-[2]", disabled: disabled, onChange: (e) => { row[1] = e.target.value; tick(); commit(); } }),
+            React.createElement("button", { type: "button", className: "icon-btn", title: "Remove", disabled: disabled, onClick: () => { rows.splice(i, 1); commit(); tick(); } },
                 React.createElement(Icon, { name: "x" }))))),
-        React.createElement("button", { type: "button", className: "btn", disabled: disabled, onClick: () => {
-                if (field.uniquePropertyNames) {
-                    const used = new Set(rows.map(([key]) => propertyNameKey(key)));
-                    let index = 1;
-                    while (used.has(`property ${index}`))
-                        index++;
-                    rows.push([`Property ${index}`, '']);
-                    commit();
-                }
-                else
-                    rows.push(['', '']);
-                tick();
-            } }, "Add")));
+        React.createElement("button", { type: "button", className: "btn", disabled: disabled, onClick: () => { rows.push(['', '']); tick(); } }, "Add")));
 }
 /* ---- one form row (control + label), React port of renderRow ---------------- */
 function FieldRow({ properties, field, onChange, repaint }) {

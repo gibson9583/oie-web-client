@@ -15,8 +15,6 @@ export declare function protectMessageXml(text: string): {
     content stage. Restore text only after the browser has validated the XML. */
 export declare function parseMessageDocument(text: string): XMLDocument;
 export declare function readXStreamElement(node: Element, readScalar?: (node: Element, text: string) => Value): Value;
-/** XStream Map<String, Object> in server order, with exact Java String keys and fields and nullable values. */
-export declare function parseStringObjectMapXml(text: string, expectedRoot?: string): Map<string, Record<string, unknown> | null>;
 export declare function parseMessageXml(text: string): Message;
 export declare function parseMessageListXml(text: string): Message[];
 export {};

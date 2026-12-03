@@ -2,8 +2,6 @@
 import api from './api.js';
 import { encodeChannelTemplates } from './oie.js';
 import { captureEngineSession } from './engine-fetch.js';
-import { bindXStreamReferences, rebaseXStreamReferences } from './xstream-xml.js';
-import { detachSharedJmsMaps } from './jms-properties.js';
 import { normalizeChannelDataTypeArrays } from './datatype-arrays.js';
 const sessions = new WeakMap();
 const clone = (value) => JSON.parse(JSON.stringify(value));
@@ -87,9 +85,7 @@ export async function loadChannelForEdit(id) {
     if (!channel || channel.id !== id)
         throw new Error(`Channel ${id} was not found.`);
     const baseline = fingerprint(channel);
-    const workingBaseline = detachSharedJmsMaps(channel) ? fingerprint(channel) : baseline;
-    sessions.set(channel, { isNew: false, baseline, workingBaseline, saving: false,
-        references: bindXStreamReferences('channel', channel) });
+    sessions.set(channel, { isNew: false, baseline, workingBaseline: baseline, saving: false });
     return channel;
 }
 /** Identity follows the working model through classic, wizard and subeditors.
@@ -97,22 +93,10 @@ export async function loadChannelForEdit(id) {
 export function channelEditState(channel, isNew = false) {
     let state = sessions.get(channel);
     if (!state) {
-        detachSharedJmsMaps(channel);
-        state = { isNew, baseline: null, workingBaseline: null, saving: false,
-            references: bindXStreamReferences('channel', channel) };
+        state = { isNew, baseline: null, workingBaseline: null, saving: false };
         sessions.set(channel, state);
     }
     return state;
-}
-/** Capture new reference holders as soon as an imported or cloned connector joins the draft. */
-export function retainImportedReferences(channel) {
-    const state = sessions.get(channel);
-    if (state)
-        state.references = bindXStreamReferences('channel', channel, state.references);
-}
-/** Keep native addresses valid before copying or submitting the working model. */
-export function rebaseChannelReferences(channel, connector) {
-    rebaseXStreamReferences(connector ? 'connector' : 'channel', connector ?? channel, sessions.get(channel)?.references);
 }
 /** Read draft provenance without letting a route/query initialize a session. */
 export function isNewChannelDraft(channel) {
@@ -249,7 +233,6 @@ export async function saveChannelModel(channel, options) {
             if (conflict && !savedByUser(current, options.userId) && !await confirm(options.confirmConflict()))
                 return false;
         }
-        rebaseChannelReferences(channel);
         const submitted = clone(channel);
         const workingAtSubmit = fingerprint(channel);
         const credentialRepair = repairFileCredentials(submitted);
@@ -320,14 +303,10 @@ export async function saveChannelModel(channel, options) {
             // library/dependency/deployment stages as a departed user.
             assertSession();
         }
-        // An edit made during the request or readback still needs a write.
-        // Only the submitted working copy, with its receipt metadata, is clean.
-        const receipt = JSON.parse(workingAtSubmit);
-        receipt.revision = channel.revision;
-        (receipt.exportData ??= {}).metadata = metadata;
-        if (credentialRepair)
-            repairFileCredentials(receipt);
-        state.workingBaseline = fingerprint(receipt);
+        // A credential edit made during the request must remain unsaved. Force
+        // the next Save to send it instead of treating the live draft as sent.
+        state.workingBaseline = credentialRepair && !unchangedDuringWrite
+            ? workingAtSubmit : fingerprint(channel);
         return true;
     }
     finally {

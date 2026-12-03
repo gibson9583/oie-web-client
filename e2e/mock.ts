@@ -79,7 +79,7 @@ export async function mockEngine(page: any, overrides = {}) {
             return route.fulfill({ status: fx.__status, contentType: 'application/json', body: JSON.stringify(fx.body ?? {}) });
         }
         if (wantsXml
-            && (path === '/server/globalScripts' || path === '/server/channelTags' || path === '/connectors/jms/templates'
+            && (path === '/server/globalScripts' || path === '/server/channelTags'
                 || /^\/channels(?:\/[^/]+)?$/.test(path) || /^\/channels\/[^/]+\/status$/.test(path) || /^\/channels\/[^/]+\/messages(?:\/[^/]+)?$/.test(path))) {
             if (path === '/channels') {
                 const list = fx && Object.hasOwn(fx, 'list') ? fx.list : fx;
