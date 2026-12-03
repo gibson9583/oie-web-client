@@ -124,6 +124,7 @@ export const DEFAULT_FIXTURES = {
 
     // Extensions (restart watcher / extensions view) — empty maps.
     'GET /extensions/connectors': {},
+    'GET /connectors/jms/templates': '<linked-hash-map/>',
     'GET /extensions/plugins': {},
     'GET /webplugins': [],
     // The native read-only Rhino validator accepts valid scripts by default.

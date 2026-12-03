@@ -178,4 +178,14 @@ const cyclic = { child: null, '@version': '4.5.2' };
 cyclic.child = cyclic;
 assert.throws(() => api.post('/wire-test', cyclic), { name: 'TypeError', message: /circular/i });
 
+const restart = '|__>==INVALID==<__|';
+const literal = `<text><![CDATA[${restart}]]><!--${restart}--><?note ${restart}?></text>`;
+for (const [wire, expected] of [
+    [literal, literal],
+    [`<list>${literal}<map${restart}<list><map reference=".."/></list>`, '<list><map reference=".."/></list>']
+]) {
+    globalThis.fetch = async () => new Response(wire);
+    assert.equal(await api.getXml('/wire-test'), expected);
+}
+
 console.log('api-xstream.test: passed (bulk saves/retries, JSON writes, groups, nested arrays, raw bodies)');

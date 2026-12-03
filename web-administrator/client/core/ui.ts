@@ -45,6 +45,7 @@ export interface ModalOptions {
     /** Extra size class, e.g. `'wide'`. */
     size?: string;
     onClose?: () => void;
+    signal?: AbortSignal;
     /** Accessible name when `title` is a Node (aria-label). */
     label?: string;
 }
@@ -281,8 +282,24 @@ let dialogRenderer: ((options: ModalOptions) => ModalHandle) | null = null;
 /** Register the app's dialog renderer. Pass null to fall back to the DOM one. */
 export function setDialogRenderer(fn: ((options: ModalOptions) => ModalHandle) | null): void { dialogRenderer = fn; }
 
-export function modal(opts: ModalOptions): ModalHandle {
-    return dialogRenderer ? dialogRenderer(opts) : domModal(opts);
+export function modal({ signal, ...opts }: ModalOptions): ModalHandle {
+    const render = dialogRenderer || domModal;
+    if (!signal) return render(opts);
+    if (signal.aborted) {
+        opts.onClose?.();
+        return { el: document.createElement('div'), close() {} };
+    }
+
+    let closed = false;
+    const onAbort = () => handle.close();
+    const handle = render({ ...opts, onClose: () => {
+        closed = true;
+        signal.removeEventListener('abort', onAbort);
+        opts.onClose?.();
+    } });
+    if (signal.aborted) handle.close();
+    else if (!closed) signal.addEventListener('abort', onAbort, { once: true });
+    return handle;
 }
 
 function domModal({ title, body, buttons = [], size = '', onClose, label }: ModalOptions): ModalHandle {
@@ -401,10 +418,12 @@ function syncAppHidden(): void {
     else app.removeAttribute('aria-hidden');
 }
 
-export function confirmDialog(title: string, message: unknown, { danger = false, okLabel = 'OK' }: { danger?: boolean; okLabel?: string } = {}): Promise<boolean> {
+export function confirmDialog(title: string, message: unknown,
+    { danger = false, okLabel = 'OK', signal }: { danger?: boolean; okLabel?: string; signal?: AbortSignal } = {}): Promise<boolean> {
     return new Promise<boolean>(resolve => {
         modal({
             title,
+            signal,
             body: h('div', { style: { overflowWrap: 'anywhere' } }, String(message)),
             onClose: () => resolve(false),
             buttons: [
@@ -415,20 +434,31 @@ export function confirmDialog(title: string, message: unknown, { danger = false,
     });
 }
 
-export function promptDialog(title: string, label: string, initial = ''): Promise<string | null> {
+export function promptDialog(title: string, label: string, initial = '',
+    { signal, preserveInitialValue = false }: { signal?: AbortSignal; preserveInitialValue?: boolean } = {}): Promise<string | null> {
     return new Promise<string | null>(resolve => {
         const input = h('input', { type: 'text', value: initial }) as HTMLInputElement;
+        let edited = false;
+        if (preserveInitialValue) input.addEventListener('input', () => { edited = true; });
+        // Single-line inputs remove CR and LF from the DOM value. An untouched
+        // prompt can still refer to the exact engine value it was opened with.
+        const value = () => preserveInitialValue && !edited ? initial : input.value;
         const m = modal({
             title,
+            signal,
             body: h('div.field', h('label', { style: { overflowWrap: 'anywhere' } }, label), input),
             onClose: () => resolve(null),
             buttons: [
                 { label: 'Cancel', onClick: () => { resolve(null); } },
-                { label: 'OK', primary: true, onClick: () => { resolve(input.value); } }
+                { label: 'OK', primary: true, onClick: () => { resolve(value()); } }
             ]
         });
         input.addEventListener('keydown', (e: KeyboardEvent) => {
-            if (e.key === 'Enter') { resolve(input.value); m.close(); }
+            // WebKit can end composition just before the candidate-confirming Enter (key code 229).
+            if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+            e.preventDefault();
+            resolve(value());
+            m.close();
         });
         // No deferred focus() here: modal() focuses the first form field as it
         // mounts. A setTimeout focus can land mid-keystroke and yank the caret
