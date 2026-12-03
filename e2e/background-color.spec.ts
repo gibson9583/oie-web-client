@@ -92,6 +92,30 @@ function paintedBackground(el: Locator) {
 }
 const foreground = (el: Locator) => el.evaluate(node => getComputedStyle(node).color);
 
+test('the wordmark follows the active rail color when switching themes and clearing a personal tint', async ({ page }) => {
+    await mockEngine(page, {
+        'GET /users/1/preferences/backgroundColor': '<awt-color><red>128</red><green>128</green><blue>128</blue><alpha>255</alpha></awt-color>',
+    });
+    await page.goto('/settings?tab=administrator');
+    const logo = page.locator('.rail-brand').getByRole('img', { name: 'Open Integration Engine' });
+    const loadedAsset = () => logo.evaluate((img: HTMLImageElement) =>
+        img.complete && img.naturalWidth > 0 ? new URL(img.currentSrc).pathname : '');
+    const dark = '/assets/oie_logo_banner_text.svg';
+    const white = '/assets/oie_logo_banner_text_white.svg';
+    await expect.poll(loadedAsset).toBe(dark);
+
+    const toggleTheme = page.getByRole('button', { name: 'Toggle light/dark mode' });
+    await toggleTheme.click();
+    await expect.poll(loadedAsset).toBe(white);
+    await toggleTheme.click();
+    await expect.poll(loadedAsset).toBe(dark);
+
+    const mode = page.locator('select', { has: page.locator('option[value="custom"]') });
+    await mode.selectOption('default');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect.poll(loadedAsset).toBe(white);
+});
+
 for (const [name, color] of [
     ['factory default #2A75B2', factoryBlue],
     ['blue #2864A0', { red: 40, green: 100, blue: 160, alpha: 255 }],

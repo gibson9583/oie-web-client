@@ -234,6 +234,7 @@ export function applyEnvironmentColor(colorObj: any) {
     const v = lastEnvColor && environmentColorVars(lastEnvColor, dark);
 
     // Rail / topbar chrome.
+    store.setState('railForeground', v?.fg);
     if (!v) {
         ENV_COLOR_VARS.forEach((p: any) => root.style.removeProperty(p));
     } else {

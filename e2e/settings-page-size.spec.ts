@@ -20,7 +20,8 @@ async function openSettings(page: Page, preferences?: Record<string, number>, ov
     page.on('request', request => { if (request.method() === 'PUT') writes.push(new URL(request.url()).pathname); });
     await mockEngine(page, { ...overrides });
     await page.goto('/settings?tab=administrator');
-    await expect(field(page, 'Message')).toBeVisible();
+    // These save cases observe the color PUT once the stored preference is known.
+    await expect(page.locator('select', { hasText: 'Server Default' })).toBeEnabled();
     return writes;
 }
 

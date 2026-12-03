@@ -678,13 +678,6 @@ function AdministratorTab({ ctx }: any) {
     async function load() {
         if (!current()) return;
         const sequence = ++loadSequence.current;
-        setForm(null);
-        const [server, preference] = await Promise.all([
-            api.server.publicSettings().catch(() => api.server.settings()).catch(() => null),
-            userId != null ? api.users.getPreference(userId, 'backgroundColor', { raw: true }).catch(() => null) : null
-        ]);
-        if (!current() || sequence !== loadSequence.current) return;
-        const override = parseColorPref(preference);
         setForm({
             dashRefresh: String(getPref('dashboardRefreshSeconds') ?? ''),
             msgPageSize: String(Number(getPref('messagePageSize')) || PREF_DEFAULTS.messagePageSize),
@@ -700,6 +693,17 @@ function AdministratorTab({ ctx }: any) {
             tableDensity: getPref('tableDensity') || 'normal',
             fontUi: fontUiValue(getPref('fontUi')),
             fontMono: fontMonoValue(getPref('fontMono')),
+            bgMode: 'loading',
+            bgColor: '#2a75b2'
+        });
+        const [server, preference] = await Promise.all([
+            api.server.publicSettings().catch(() => api.server.settings()).catch(() => null),
+            userId != null ? api.users.getPreference(userId, 'backgroundColor', { raw: true }).catch(() => null) : null
+        ]);
+        if (!current() || sequence !== loadSequence.current) return;
+        const override = parseColorPref(preference);
+        // Local preferences can be edited while the engine supplies the color.
+        patch({
             bgMode: override ? 'custom' : 'default',
             bgColor: colorToHex(override, '#2a75b2'),
             serverDefaultColor: server?.defaultAdministratorBackgroundColor
@@ -743,7 +747,7 @@ function AdministratorTab({ ctx }: any) {
         // The whole-map PUT deserializes to a Java Properties server-side and
         // 500s on the <awt-color> value (issue #10), so mirror Swing exactly
         // and set just the one key (stored verbatim, no server-side parsing).
-        if (userId != null) {
+        if (userId != null && f.bgMode !== 'loading') {
             try {
                 let effective, value;
                 if (f.bgMode === 'custom') {
@@ -941,7 +945,9 @@ function AdministratorTab({ ctx }: any) {
                     </PrefRow>
                     <PrefRow label="Background color">
                         <div className="flex items-center">
-                            <select value={form.bgMode} onChange={(e: any) => patch({ bgMode: e.target.value })}>
+                            <select value={form.bgMode} disabled={form.bgMode === 'loading'}
+                                onChange={(e: any) => patch({ bgMode: e.target.value })}>
+                                {form.bgMode === 'loading' && <option value="loading">Loading color…</option>}
                                 <option value="default">Server Default</option>
                                 <option value="custom">Custom</option>
                             </select>
