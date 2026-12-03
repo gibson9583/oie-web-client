@@ -8,7 +8,7 @@
  */
 
 import { React } from './react-platform.js';
-import { h, select, icon, checkbox, toast, confirmDialog, promptDialog } from '@oie/web-ui';
+import { h, select, icon, checkbox, toast, modal, confirmDialog, promptDialog } from '@oie/web-ui';
 import * as api from '../core/api.js';
 import { captureEngineSession, engineContext } from '../core/engine-fetch.js';
 import { parseMessageDocument, readXStreamElement } from '../core/message-xml.js';
@@ -198,7 +198,7 @@ function connectionTemplatesField() {
     const picker = select([], '', { 'aria-label': 'Connection Template', style: { width: '240px' },
         onChange: () => { selected = picker.value; controls(); } });
     const load = h('button.btn', { type: 'button', onClick: () => run(applyTemplate) }, 'Load') as HTMLButtonElement;
-    const save = h('button.btn', { type: 'button', onClick: () => run(saveTemplate) }, 'Save') as HTMLButtonElement;
+    const save = h('button.btn', { type: 'button', onClick: () => run(saveTemplate, save) }, 'Save') as HTMLButtonElement;
     const del = h('button.btn', { type: 'button', onClick: () => run(deleteTemplate) }, icon('x'), 'Delete') as HTMLButtonElement;
     wrap.append(picker, load, save, del);
     function controls() {
@@ -219,15 +219,25 @@ function connectionTemplatesField() {
         try { session(); return true; } catch { return false; }
     };
     const active = () => wrap.isConnected && !lifecycle.signal.aborted && currentSession();
-    async function run(action: () => Promise<void>) {
+    async function run(action: () => Promise<void>, returnFocus?: HTMLButtonElement) {
         if (busy || !active()) return;
+        const { signal } = lifecycle;
         busy = true; controls();
         try { await action(); }
         catch (error) {
             // A submitted write may finish after the user opens a different panel.
             if (active() || (writeDispatched && currentSession())) toast(apiErrorMessage(error), 'error');
         }
-        finally { writeDispatched = false; busy = false; paint(); }
+        finally {
+            writeDispatched = false; busy = false; paint();
+            // Chained dialogs can capture the previous dialog as their opener.
+            // Restore Save after dismissal, without taking focus from later edits.
+            if (returnFocus) requestAnimationFrame(() => {
+                if (!signal.aborted && active() && !returnFocus.disabled && document.activeElement === document.body) {
+                    returnFocus.focus({ preventScroll: true });
+                }
+            });
+        }
     }
     async function applyTemplate() {
         const name = selected;
@@ -241,11 +251,22 @@ function connectionTemplatesField() {
     }
     async function saveTemplate() {
         const { signal } = lifecycle;
-        const initial = isPredefined(selected) ? '' : selected.replaceAll('\n', ' ');
-        const raw = await promptDialog('Save Connection Template', 'Template name', initial, { signal, preserveInitialValue: true });
-        const name = raw?.replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '');
-        if (!name || !active()) return;
-        if (isPredefined(name) || name === '.' || name === '..') throw new Error(`Choose a different template name from "${name}".`);
+        let initial = isPredefined(selected) ? '' : selected.replaceAll('\n', ' ');
+        let name: string;
+        for (;;) {
+            const raw = await promptDialog('Save Connection Template', 'Template name', initial, { signal, preserveInitialValue: true });
+            name = raw?.replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '') ?? '';
+            if (!name || !active()) return;
+            if (!isPredefined(name)) break;
+            await new Promise<void>(resolve => modal({
+                title: 'Warning', signal, onClose: resolve,
+                body: h('div', { style: { overflowWrap: 'anywhere' } }, `"${name}" is a reserved template and cannot be overwritten. Please enter a different template name.`),
+                buttons: [{ label: 'OK', primary: true }]
+            }));
+            if (!active()) return;
+            initial = '';
+        }
+        if (name === '.' || name === '..') throw new Error(`Choose a different template name from "${name}".`);
         const body = { ...connectionFields(properties), connectionProperties: properties.connectionProperties ?? { '@class': 'linked-hash-map' } };
         const encode = (data: unknown) => toXStreamXml(TEMPLATE_CLASS, data, 'JMS template', { allowXStreamCharacterReferences: true });
         const submitted = parseMessageDocument(encode(body)).documentElement;

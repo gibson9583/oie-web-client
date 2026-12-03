@@ -15,6 +15,7 @@ function settings(factory: string) {
 }
 
 async function openPanel(page: Page, connector: string, templates: Map<string, string>, beforeList?: () => Promise<unknown>) {
+    const writes: Request[] = [];
     const config = (name: string) => ({ transportName: name, properties: CASES.find(c => c.name === name)!.properties() });
     const channel = makeChannel('jms', { source: config('JMS Listener'), destination: config('JMS Sender') });
     await mockEngine(page, {
@@ -26,6 +27,7 @@ async function openPanel(page: Page, connector: string, templates: Map<string, s
                 '<entry>' + fixtureXml('string', name) + xml + '</entry>').join('') + '</linked-hash-map>';
         },
         [`PUT ${path}/*`]: (request: Request) => {
+            writes.push(request);
             expect(request.headers().accept).toBe('application/xml');
             expect(request.headers()['content-type']).toBe('application/xml');
             templates.set(nameOf(request), request.postData()!);
@@ -41,7 +43,7 @@ async function openPanel(page: Page, connector: string, templates: Map<string, s
     await page.getByRole('tab', { name: connector === 'JMS Listener' ? 'Source' : 'Destinations', exact: true }).click();
     const picker = page.getByRole('combobox', { name: 'Connection Template' });
     if (!beforeList) await expect(picker).toBeEnabled();
-    return { picker, button: (name: string) => picker.locator('..').getByRole('button', { name, exact: true }), dialog: page.getByRole('dialog') };
+    return { picker, button: (name: string) => picker.locator('..').getByRole('button', { name, exact: true }), dialog: page.getByRole('dialog'), writes };
 }
 
 for (const connector of ['JMS Listener', 'JMS Sender']) {
@@ -66,6 +68,137 @@ for (const connector of ['JMS Listener', 'JMS Sender']) {
         await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
         await expect(picker).toHaveValue('1.0');
         expect([...templates.keys()]).toEqual(['7', '1.0', 'entry', '__proto__', 'copy']);
+    });
+
+    test(`${connector} warns and asks again for reserved names before saving the submitted settings`, async ({ page }) => {
+        const templates = new Map([['Broker', settings('original.factory')]]);
+        const { picker, button, dialog, writes } = await openPanel(page, connector, templates);
+        await picker.selectOption('Broker');
+        await button('Load').click();
+        await dialog.getByRole('button', { name: 'Load', exact: true }).click();
+        await field(page).fill('submitted.factory');
+        await button('Save').click();
+        for (const [name, dismiss] of [['ActiveMQ', 'OK'], ['JBoss Messaging / MQ', 'Escape'], ['ActiveMQ', 'Close']]) {
+            await dialog.getByRole('textbox').fill(name);
+            await dialog.getByRole('textbox').press('Enter');
+            const warning = page.getByRole('dialog', { name: 'Warning', exact: true });
+            await expect(warning).toBeVisible();
+            await expect(warning).toContainText(`"${name}" is a reserved template and cannot be overwritten. Please enter a different template name.`);
+            await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toHaveCount(0);
+            expect(writes).toHaveLength(0);
+            expect([...templates]).toEqual([['Broker', settings('original.factory')]]);
+            if (dismiss === 'Escape') await page.keyboard.press('Escape');
+            else await warning.getByRole('button', { name: dismiss, exact: true }).click();
+            await expect(dialog).toHaveAccessibleName('Save Connection Template');
+            await expect(dialog.getByRole('textbox')).toHaveValue('');
+            await expect(dialog.getByRole('textbox')).toBeFocused();
+        }
+        await dialog.getByRole('textbox').fill('Copy');
+        await dialog.getByRole('textbox').press('Enter');
+        await expect(picker).toHaveValue('Copy');
+        expect(writes.map(nameOf)).toEqual(['Copy']);
+        expect(templates.get('Copy')).toContain('<connectionFactoryClass>submitted.factory</connectionFactoryClass>');
+        expect(templates.get('Copy')).toContain('<string>a&#13;b</string>');
+        expect(templates.get('Broker')).toBe(settings('original.factory'));
+        await expect(field(page)).toHaveValue('submitted.factory');
+    });
+
+    test(`${connector} cancels or leaves a reserved-name retry empty without writing`, async ({ page }) => {
+        const templates = new Map([['Broker', settings('original.factory')]]);
+        const { picker, button, dialog, writes } = await openPanel(page, connector, templates);
+        await picker.selectOption('ActiveMQ');
+        for (const exit of ['Cancel', 'Empty']) {
+            await button('Save').click();
+            await expect(dialog.getByRole('textbox')).toHaveValue('');
+            await dialog.getByRole('textbox').fill('ActiveMQ');
+            await dialog.getByRole('textbox').press('Enter');
+            await page.getByRole('dialog', { name: 'Warning', exact: true }).getByRole('button', { name: 'OK', exact: true }).click();
+            await expect(dialog.getByRole('textbox')).toHaveValue('');
+            if (exit === 'Cancel') await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+            else await dialog.getByRole('textbox').press('Enter');
+            await expect(dialog).toHaveCount(0);
+            await expect(button('Save')).toBeEnabled();
+            expect(writes).toHaveLength(0);
+            expect([...templates]).toEqual([['Broker', settings('original.factory')]]);
+        }
+    });
+
+    test(`${connector} leaving a reserved-name warning or retry dismisses the flow without writing`, async ({ page }) => {
+        const templates = new Map([['Broker', settings('original.factory')]]);
+        const { button, dialog, writes } = await openPanel(page, connector, templates);
+        await page.getByRole('button', { name: 'Back to Channels', exact: true }).click();
+        await expect(page).toHaveURL(/\/channels$/);
+        for (const stage of ['Warning', 'Retry']) {
+            await page.evaluate(async () => {
+                const module = '/core/router.js';
+                (await import(module)).navigate('/channels/jms/edit');
+            });
+            await page.getByRole('tab', { name: connector === 'JMS Listener' ? 'Source' : 'Destinations', exact: true }).click();
+            await button('Save').click();
+            await dialog.getByRole('textbox').fill('ActiveMQ');
+            await dialog.getByRole('textbox').press('Enter');
+            const warning = page.getByRole('dialog', { name: 'Warning', exact: true });
+            await expect(warning).toBeVisible();
+            if (stage === 'Retry') {
+                await warning.getByRole('button', { name: 'OK', exact: true }).click();
+                await expect(dialog.getByRole('textbox')).toHaveValue('');
+            }
+            await page.goBack();
+            await expect(page).toHaveURL(/\/channels$/);
+            await expect(dialog).toHaveCount(0);
+            expect(writes).toHaveLength(0);
+        }
+        expect([...templates]).toEqual([['Broker', settings('original.factory')]]);
+    });
+
+    test(`${connector} returns keyboard focus to Save after canceling an overwrite`, async ({ page }, testInfo) => {
+        const templates = new Map([['Broker', settings('original.factory')]]);
+        const { button, dialog, writes } = await openPanel(page, connector, templates);
+        const save = button('Save');
+        const tab = testInfo.project.name === 'webkit' ? 'Alt+Tab' : 'Tab';
+        // Reach Save as a keyboard user; opening the dialogs must not rely on a pointer or focus().
+        for (let i = 0; i < 100 && !await save.evaluate(el => document.activeElement === el); i++) await page.keyboard.press(tab);
+        await expect(save).toBeFocused();
+        for (const dismiss of ['Cancel', 'Escape']) {
+            await page.keyboard.press('Enter');
+            await expect(dialog.getByRole('textbox')).toBeFocused();
+            await page.keyboard.type('Broker');
+            await page.keyboard.press('Enter');
+            await expect(dialog).toContainText('Overwrite the existing template "Broker"');
+            if (dismiss === 'Cancel') await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+            else await page.keyboard.press('Escape');
+            await expect(dialog).toHaveCount(0);
+            await expect(save).toBeFocused();
+            expect(writes).toHaveLength(0);
+        }
+        expect([...templates]).toEqual([['Broker', settings('original.factory')]]);
+    });
+
+    test(`${connector} keeps focus on a later field edit while a template save finishes`, async ({ page }) => {
+        const templates = new Map<string, string>();
+        let reads = 0, release!: () => void, started!: () => void;
+        const pending = new Promise<void>(resolve => { release = resolve; });
+        const requested = new Promise<void>(resolve => { started = resolve; });
+        const { picker, button, dialog, writes } = await openPanel(page, connector, templates, async () => {
+            if (++reads === 2) { started(); await pending; }
+        });
+        await expect(picker).toBeEnabled();
+        await field(page).fill('submitted.factory');
+        await button('Save').click();
+        await dialog.getByRole('textbox').fill('Copy');
+        await dialog.getByRole('textbox').press('Enter');
+        await requested;
+        try {
+            await field(page).fill('later.factory');
+            await expect(field(page)).toBeFocused();
+        } finally { release(); }
+        await expect(picker).toHaveValue('Copy');
+        // Observe focus after rendering settles, including deferred dialog focus restoration.
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        await expect(field(page)).toBeFocused();
+        await expect(field(page)).toHaveValue('later.factory');
+        expect(writes.map(nameOf)).toEqual(['Copy']);
+        expect(templates.get('Copy')).toContain('<connectionFactoryClass>submitted.factory</connectionFactoryClass>');
     });
 }
 

@@ -8,7 +8,7 @@
  * connection-field schema and defaults are reused VERBATIM.
  */
 import { React } from './react-platform.js';
-import { h, select, icon, checkbox, toast, confirmDialog, promptDialog } from '@oie/web-ui';
+import { h, select, icon, checkbox, toast, modal, confirmDialog, promptDialog } from '@oie/web-ui';
 import * as api from '../core/api.js';
 import { captureEngineSession, engineContext } from '../core/engine-fetch.js';
 import { parseMessageDocument, readXStreamElement } from '../core/message-xml.js';
@@ -198,7 +198,7 @@ function connectionTemplatesField() {
     const picker = select([], '', { 'aria-label': 'Connection Template', style: { width: '240px' },
         onChange: () => { selected = picker.value; controls(); } });
     const load = h('button.btn', { type: 'button', onClick: () => run(applyTemplate) }, 'Load');
-    const save = h('button.btn', { type: 'button', onClick: () => run(saveTemplate) }, 'Save');
+    const save = h('button.btn', { type: 'button', onClick: () => run(saveTemplate, save) }, 'Save');
     const del = h('button.btn', { type: 'button', onClick: () => run(deleteTemplate) }, icon('x'), 'Delete');
     wrap.append(picker, load, save, del);
     function controls() {
@@ -225,9 +225,10 @@ function connectionTemplatesField() {
         }
     };
     const active = () => wrap.isConnected && !lifecycle.signal.aborted && currentSession();
-    async function run(action) {
+    async function run(action, returnFocus) {
         if (busy || !active())
             return;
+        const { signal } = lifecycle;
         busy = true;
         controls();
         try {
@@ -242,6 +243,14 @@ function connectionTemplatesField() {
             writeDispatched = false;
             busy = false;
             paint();
+            // Chained dialogs can capture the previous dialog as their opener.
+            // Restore Save after dismissal, without taking focus from later edits.
+            if (returnFocus)
+                requestAnimationFrame(() => {
+                    if (!signal.aborted && active() && !returnFocus.disabled && document.activeElement === document.body) {
+                        returnFocus.focus({ preventScroll: true });
+                    }
+                });
         }
     }
     async function applyTemplate() {
@@ -259,12 +268,25 @@ function connectionTemplatesField() {
     }
     async function saveTemplate() {
         const { signal } = lifecycle;
-        const initial = isPredefined(selected) ? '' : selected.replaceAll('\n', ' ');
-        const raw = await promptDialog('Save Connection Template', 'Template name', initial, { signal, preserveInitialValue: true });
-        const name = raw?.replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '');
-        if (!name || !active())
-            return;
-        if (isPredefined(name) || name === '.' || name === '..')
+        let initial = isPredefined(selected) ? '' : selected.replaceAll('\n', ' ');
+        let name;
+        for (;;) {
+            const raw = await promptDialog('Save Connection Template', 'Template name', initial, { signal, preserveInitialValue: true });
+            name = raw?.replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '') ?? '';
+            if (!name || !active())
+                return;
+            if (!isPredefined(name))
+                break;
+            await new Promise(resolve => modal({
+                title: 'Warning', signal, onClose: resolve,
+                body: h('div', { style: { overflowWrap: 'anywhere' } }, `"${name}" is a reserved template and cannot be overwritten. Please enter a different template name.`),
+                buttons: [{ label: 'OK', primary: true }]
+            }));
+            if (!active())
+                return;
+            initial = '';
+        }
+        if (name === '.' || name === '..')
             throw new Error(`Choose a different template name from "${name}".`);
         const body = { ...connectionFields(properties), connectionProperties: properties.connectionProperties ?? { '@class': 'linked-hash-map' } };
         const encode = (data) => toXStreamXml(TEMPLATE_CLASS, data, 'JMS template', { allowXStreamCharacterReferences: true });

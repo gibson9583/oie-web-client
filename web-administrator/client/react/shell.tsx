@@ -788,6 +788,9 @@ function AppShell({ user, onLogout }: any) {
 
     const railVersion = serverInfo && !serverInfo.error ? `engine v${serverInfo.version}` : '';
     const railCollapsed = useStoreKey('railCollapsed');
+    const useDarkWordmark = useStoreKey('railForeground') === '#000000';
+    const darkWordmark = appUrl('/assets/oie_logo_banner_text.svg');
+    const whiteWordmark = appUrl('/assets/oie_logo_banner_text_white.svg');
     const [peek, setPeek] = useState<any>(null);
 
     // On phone/tablet the rail is an off-canvas drawer — close it after navigating
@@ -815,14 +818,13 @@ function AppShell({ user, onLogout }: any) {
         <div className={'shell' + (railCollapsed ? ' rail-collapsed' : '')}>
             <aside className="rail">
                 <div className="rail-brand">
-                    {/* Pre-whitened vector logo — NO CSS filter (the filter softened it; copying
-                        the img grabbed the clean source, which is why it looked fine copied but off
-                        in the bar). Crisp at any DPI on the dark/blue rail. Dropped entirely when
-                        collapsed: it is a banner lockup, illegible at 56px, and its inline width
-                        would beat any CSS that tried to hide it. */}
                     {!railCollapsed && (
-                        <img src={appUrl('/assets/oie_logo_banner_text_white.svg')} alt="Open Integration Engine"
-                            style={{ width: '100%', height: 'auto', display: 'block' }} />
+                        <picture className="block w-full">
+                            {/* Keep the existing white artwork when the system overrides the rail palette. */}
+                            <source media="(forced-colors: active)" srcSet={whiteWordmark} />
+                            <img src={useDarkWordmark ? darkWordmark : whiteWordmark} alt="Open Integration Engine"
+                                className="block h-auto w-full" />
+                        </picture>
                     )}
                 </div>
                 {/* Navigation only. Per-view task panes portal into .view-tasks in the
