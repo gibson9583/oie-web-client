@@ -1,4 +1,5 @@
 import { platform } from '@oie/web-shell';
+import type { ConnectorMode } from '@oie/web-shell';
 import { asBool } from '../connectors/forms.js';
 import { asList } from '../core/api.js';
 import { decodeJavaInt } from '../core/channel-save.js';
@@ -79,9 +80,24 @@ function sourceSettingsErrors(connector: any): string {
     return `Error in the form for connector "${connector.transportName}":\n${errors.join('\n')}\n\n`;
 }
 
+function connectorPropertiesErrors(connector: any, mode: ConnectorMode): string {
+    if (!connector?.transportName || !connector.properties?.pluginProperties) return '';
+    const errors: string[] = [];
+    for (const panel of platform.connectorPropertiesPanels()) {
+        if (typeof panel.validateForm !== 'function' || !panel.isSupported?.(connector.transportName, mode, connector)) continue;
+        const fields = panel.validateForm(connector);
+        if (fields.length) {
+            const name = connector.transportName;
+            errors.push(`Error in the form for connector "${name}" (${panel.title}):\n${fields.join('\n')}\n\n`);
+        }
+    }
+    return errors.join('');
+}
+
 export async function validateChannelForms(channel: any, assertSession: () => void): Promise<string> {
     let errors = sourceSettingsErrors(channel.sourceConnector);
     errors += connectorFormErrors(channel).map(error => `Error in the form for connector "${error.transport}".\n\n`).join('');
+    errors += connectorPropertiesErrors(channel.sourceConnector, 'SOURCE');
     async function checkElements(connector: any, key: 'filter' | 'transformer' | 'responseTransformer') {
         const elements = elementsToArray(connector?.[key]?.elements);
         hydrateChildren(elements);
@@ -138,6 +154,7 @@ export async function validateChannelForms(channel: any, assertSession: () => vo
     errors += await checkConnectorScripts(channel.sourceConnector);
     for (const destination of destinationsOf(channel)) {
         if (!destination || String(destination.enabled) === 'false') continue;
+        errors += connectorPropertiesErrors(destination, 'DESTINATION');
         errors += await checkElements(destination, 'filter');
         errors += await checkElements(destination, 'transformer');
         errors += await checkElements(destination, 'responseTransformer');

@@ -210,6 +210,8 @@ export interface ConnectorPropertiesPanel {
     propertiesClass: string | ((transportName: string, mode: ConnectorMode, connector: OieObject) => string);
     isSupported(transportName: string, mode: ConnectorMode, connector?: OieObject): boolean;
     defaults?(version: string, transportName?: string, mode?: ConnectorMode, connector?: OieObject): OieObject;
+    /** Check this panel's stored connector entries without mounting it. Return field messages without configuration values. */
+    validateForm?(connector: OieObject): string[];
     component: PluginComponent<{
         getEntry(): OieObject | null;
         setEntry(entry: OieObject | null): void;

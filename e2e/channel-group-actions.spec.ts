@@ -348,6 +348,99 @@ for (const webSupport of [true, false]) {
     });
 }
 
+test('Enable validates the active settings of the registered HTTP Authentication panel', async ({ page }) => {
+    const http = CASES.find(connector => connector.name === 'HTTP Listener')!;
+    const authChannel = (id: string, authType: string, className: string, fields: Record<string, unknown>) => makeChannel(id, {
+        source: { transportName: http.name, properties: { ...http.properties(), pluginProperties: {
+            ['com.mirth.connect.plugins.httpauth.' + className]: { '@version': '4.6.0', authType, ...fields }
+        } } }
+    });
+    const basic = (id: string, fields: Record<string, unknown>) =>
+        authChannel(id, 'BASIC', 'basic.BasicHttpAuthProperties', fields);
+    const digest = (id: string, fields: Record<string, unknown>) =>
+        authChannel(id, 'DIGEST', 'digest.DigestHttpAuthProperties', fields);
+    const custom = (id: string, authenticatorClass: string) =>
+        authChannel(id, 'CUSTOM', 'custom.CustomHttpAuthProperties', { authenticatorClass });
+    const oauth = (id: string, locationKey: string, verificationURL: string) =>
+        authChannel(id, 'OAUTH2_VERIFICATION', 'oauth2.OAuth2HttpAuthProperties', { tokenLocation: 'HEADER', locationKey, verificationURL });
+    const verificationURL = 'https://auth.example.test/verify';
+    const empty = { '@class': 'linked-hash-map' };
+    const singleton = { ...empty, entry: { string: ['test-user', 'synthetic-password'] } };
+    const unsupported = makeChannel('unsupported-transport');
+    unsupported.sourceConnector.properties.pluginProperties = oauth('unused', '', '').sourceConnector.properties.pluginProperties;
+    const valid = [
+        makeChannel('no-auth-entry', { source: { transportName: http.name, properties: http.properties() } }),
+        authChannel('auth-none', 'NONE', 'NoneHttpAuthProperties', {}),
+        authChannel('auth-javascript', 'JAVASCRIPT', 'javascript.JavaScriptHttpAuthProperties', { script: '' }),
+        basic('auth-table', { realm: '\u00a0', credentials: singleton, isUseCredentialsVariable: false, credentialsVariable: '' }),
+        digest('auth-variable', { realm: 'Example', credentials: empty, isUseCredentialsVariable: true, credentialsVariable: '  ' }),
+        custom('auth-custom-class', 'test.Authenticator'),
+        oauth('auth-oauth', 'Authorization', verificationURL),
+        unsupported
+    ];
+    const invalid = [
+        basic('missing-realm', { realm: '\u2000', credentials: singleton, isUseCredentialsVariable: false }),
+        basic('missing-table', { realm: 'Example', credentials: empty, isUseCredentialsVariable: false, credentialsVariable: 'inactive' }),
+        digest('missing-variable', { realm: 'Example', credentials: singleton, isUseCredentialsVariable: true, credentialsVariable: '' }),
+        custom('missing-class', '  '),
+        oauth('missing-token-field', '', verificationURL),
+        oauth('missing-verification-url', 'Authorization', '')
+    ];
+    const channels = [...valid, ...invalid];
+    for (const channel of channels) {
+        channel.exportData = { metadata: { enabled: false } };
+        for (const key of ['preprocessingScript', 'postprocessingScript', 'deployScript', 'undeployScript']) channel[key] = '';
+    }
+    const group = { id: 'auth', name: 'Authentication Cases', channels: { channel: channels.map(channel => ({ id: channel.id })) } };
+    const writes: string[][] = [];
+    await mockEngine(page, {
+        'GET /channels': { list: { channel: channels } },
+        'GET /channelgroups': { list: { channelGroup: group } },
+        'POST /channels/_setEnabled': (request: any) => {
+            writes.push(new URLSearchParams(request.postData()).getAll('channelId').sort());
+            return '';
+        }
+    });
+    await page.goto('/channels');
+    await page.getByRole('gridcell', { name: '[Authentication Cases]', exact: true }).click();
+    await page.getByRole('button', { name: 'Enable Channel', exact: true }).click();
+    await expect.poll(() => writes).toEqual([valid.map(channel => channel.id).sort()]);
+    const errors = page.getByRole('dialog', { name: 'Error', exact: true });
+    for (const channel of invalid) await expect(errors).toContainText(channel.name);
+    await expect(errors).not.toContainText('synthetic-password');
+});
+
+test('Enable remains available when the optional HTTP Authentication panel is absent', async ({ page }) => {
+    const http = CASES.find(connector => connector.name === 'HTTP Listener')!;
+    const channel = makeChannel('auth-panel-absent', { source: { transportName: http.name, properties: {
+        ...http.properties(), pluginProperties: {
+            'com.mirth.connect.plugins.httpauth.oauth2.OAuth2HttpAuthProperties': {
+                '@version': '4.6.0', authType: 'OAUTH2_VERIFICATION', tokenLocation: 'HEADER', locationKey: 'Authorization', verificationURL: ''
+            }
+        }
+    } } });
+    channel.exportData = { metadata: { enabled: false } };
+    for (const key of ['preprocessingScript', 'postprocessingScript', 'deployScript', 'undeployScript']) channel[key] = '';
+    const writes: string[][] = [];
+    await mockEngine(page, {
+        'GET /channels': { list: { channel } },
+        'POST /channels/_setEnabled': (request: any) => {
+            writes.push(new URLSearchParams(request.postData()).getAll('channelId'));
+            return '';
+        }
+    });
+    await page.route('**/webadmin/plugins.json', async route => {
+        const response = await route.fetch();
+        const manifests = await response.json();
+        await route.fulfill({ response, json: manifests.filter((plugin: { id: string }) => plugin.id !== 'httpauth') });
+    });
+    await page.goto('/channels');
+    await page.getByRole('gridcell', { name: channel.name, exact: true }).click();
+    await page.getByRole('button', { name: 'Enable Channel', exact: true }).click();
+    await expect.poll(() => writes).toEqual([[channel.id]]);
+    await expect(page.getByRole('dialog', { name: 'Error(s)', exact: true })).toHaveCount(0);
+});
+
 test('Enable validates source threads and the active polling schedule', async ({ page }) => {
     const reader = CASES.find(connector => connector.name === 'File Reader')!;
     const pollChannel = (id: string, poll: Record<string, unknown>) => makeChannel(id, {
