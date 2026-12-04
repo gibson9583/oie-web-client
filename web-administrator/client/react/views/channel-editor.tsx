@@ -1,6 +1,6 @@
 import { describeTargets } from '../action-targets.js';
 import { loadErrorMessage } from '../load-error.js';
-import { channelEditState, loadChannelForEdit } from '../../core/channel-save.js';
+import { channelEditState, loadChannelForEdit, sourceIntegerProblems } from '../../core/channel-save.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
 import { channelEditorOrigin } from '../channel-editor-return.js';
 import { persistChannelEdits, confirmLibraryOverwrite, channelSessionActive } from '../channel-persistence.js';
@@ -2765,7 +2765,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
             await alertWarning('Channel name cannot be empty.');
             return false;
         }
-        const problems = [...oie.validateChannel(channel), ...(forExport ? [] : validateConnectors())];
+        const problems = [...oie.validateChannel(channel), ...(forExport ? sourceIntegerProblems(channel) : validateConnectors())];
         if (problems.length) {
             highlightInvalidFields();
             modal({

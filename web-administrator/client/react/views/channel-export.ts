@@ -87,5 +87,3 @@ export function readExportChannels(xml: string): Element[] {
     if (root.tagName !== 'list' && !isChannel(root)) throw new Error('Engine returned invalid channel XML');
     return standaloneChannelReader(root, 'export')(root);
 }
-
-export { importedChannelDraft } from './channel-draft-xml.js';

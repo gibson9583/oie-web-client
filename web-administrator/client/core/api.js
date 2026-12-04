@@ -16,7 +16,7 @@
  * attributes and any properties contributed by server-side plugins.
  */
 import * as oie from './oie.js';
-import { channelScalar, channelTagElements, parseChannelXml, parseChannelListXml, parseChannelGroupListXml } from './channel-xml.js';
+import { assertReloadableChannelResponseNames, channelScalar, channelTagElements, parseChannelXml, parseChannelListXml, parseChannelGroupListXml } from './channel-xml.js';
 import { needsNativeXStreamXml, toXStreamXml, xstreamValueReader } from './xstream-xml.js';
 import { API_BASE } from './deployment.js';
 import { engineFetch, assertEngineResponse, captureEngineSession } from './engine-fetch.js';
@@ -492,18 +492,11 @@ export const users = {
 /* ===========================================================================
    Channels                                                       /channels
    ========================================================================== */
-const responseName = (name, parent) => name === 'responseVariable' && parent === 'sourceConnectorProperties'
-    || name === 'variable' && parent === 'com.mirth.connect.plugins.mapper.MapperStep';
-const hasResponseName = (value, test, parent = '') => Array.isArray(value)
-    ? value.some(item => hasResponseName(item, test, parent))
-    : !!value && typeof value === 'object' && Object.entries(value).some(([key, child]) => responseName(key, parent) && test(child) || hasResponseName(child, test, key));
 function channelWire(channel) {
     if (typeof channel === 'string')
         return { body: channel, options: { contentType: 'application/xml' } };
     const body = oie.encodeChannelTemplates(cloneJson(channel));
-    if (hasResponseName(body, value => typeof value === 'string' && /[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/u.test(value))) {
-        throw new Error('This response name contains a character the engine cannot reload. Choose a different response name.');
-    }
+    assertReloadableChannelResponseNames(body);
     if (!needsNativeXStreamXml(body))
         return { body, options: { wrapKey: 'channel' } };
     return { body: toXStreamXml('channel', body, 'channel', { allowXStreamCharacterReferences: true }),

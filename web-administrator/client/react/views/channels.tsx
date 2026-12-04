@@ -38,6 +38,7 @@ import { queryClient } from '../queries.js';
 import { checkTask } from '../../core/authorization.js';
 import { pickLocalFiles } from '../../core/file-picker.js';
 import { beginImportedChannelEdit, channelEditState, InvalidImportedChannelError, savedChannelXml, updateChannelWithConflict } from '../../core/channel-save.js';
+import { channelDraftFromXml } from '../../core/channel-draft-xml.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
 import { confirmChannelOverwrite, confirmLibraryOverwrite } from '../channel-persistence.js';
 import * as router from '../../core/router.js';
@@ -59,7 +60,7 @@ import { readLibraryImport, validateImported } from './code-template-import.js';
 import { prepareBundledLibraryImport } from './bundled-library-selection.js';
 import { applyGroupImports, bundledLibrarySaveError, consolidateBundledLibraries, migrateChannelExportFields, resolveGroupImport } from './channel-import.js';
 import { invalidate as invalidateCompletions } from '../../core/script-completions.js';
-import { channelXmlElements, importedChannelDraft, readExportChannels, readLibraryExportElements, serializeChannelExport, standaloneChannelReader } from './channel-export.js';
+import { channelXmlElements, readExportChannels, readLibraryExportElements, serializeChannelExport, standaloneChannelReader } from './channel-export.js';
 import { prepareLegacyChannelDraft } from './legacy-channel-draft.js';
 import { runLifecycle } from './channel-lifecycle.js';
 import { usePaletteContext } from '../palette-context.js';
@@ -551,7 +552,7 @@ async function importChannelElement(channelEl: Element, existing: any, { importL
 
     let nativeMigration = false;
     if (openEditor && !resolved.overwrite && !channelEl.getAttribute('class')?.endsWith('.InvalidChannel')) {
-        const prepared = prepareLegacyChannelDraft(channelEl, store.getState('serverVersion') || '4.5.2');
+        const prepared = prepareLegacyChannelDraft(channelEl, store.getState('serverVersion') || '4.5.2', resolved.id);
         if (prepared) channelEl = prepared;
         else {
             // Stock has no read-only migration endpoint. Keep the original
@@ -564,7 +565,7 @@ async function importChannelElement(channelEl: Element, existing: any, { importL
             nativeMigration = true;
         }
     }
-    migrateChannelExportFields(channelEl);
+    migrateChannelExportFields(channelEl, resolved.id);
     const doc = channelEl.ownerDocument;
     if (resolved.id !== id) {
         // Re-point bundled libraries from the old channel id to the new one.
@@ -650,7 +651,7 @@ async function finishChannelImport(resolved: any, channel: any, openEditor: bool
         if (isInvalidChannelPlaceholder(element)) {
             throw new InvalidImportedChannelError(`Channel "${resolved.name}" is invalid. Verify all required extensions are loaded correctly.`);
         }
-        const draft = importedChannelDraft(element);
+        const draft = channelDraftFromXml(element);
         if (draft.model.id !== resolved.id) throw new Error('The engine returned a different channel. Reopen the channel list before saving.');
         captureXml?.(text);
         return draft;
@@ -676,7 +677,7 @@ async function finishChannelImport(resolved: any, channel: any, openEditor: bool
     }
     if (openEditor) {
         let savedSnapshot: string | undefined;
-        const draft = newDraft ? xml ? importedChannelDraft(channel) : { model: channel, serialize: undefined } : await readDraft(text => { savedSnapshot = text; });
+        const draft = newDraft ? xml ? channelDraftFromXml(channel) : { model: channel, serialize: undefined } : await readDraft(text => { savedSnapshot = text; });
         assertSession();
         if (!draft) throw new Error('The channel was saved, but the engine could not return it for editing.');
         beginImportedChannelEdit(draft.model, newDraft, { serialize: draft.serialize, read: async capture => (await readDraft(capture))?.model ?? null }, savedSnapshot);
@@ -1535,7 +1536,7 @@ export function ChannelsView() {
                     for (const element of readExportChannels(xml)) {
                         const id = element.querySelector(':scope > id')?.textContent;
                         if (id && selected.has(id)) {
-                            const model = element.querySelector('[reference]') ? importedChannelDraft(element).model
+                            const model = element.querySelector('[reference]') ? channelDraftFromXml(element).model
                                 : readXStreamElement(element, channelScalar);
                             models.set(id, model);
                         }
@@ -1831,7 +1832,6 @@ export function ChannelsView() {
             const channelContainer = [...el.children].find(child => child.tagName === 'channels');
             const embeddedChannels = (channelContainer ? readChannels(channelContainer) : [])
                 .map(channelEl => {
-                    migrateChannelExportFields(channelEl);
                     const child = (tag: any) => [...channelEl.children].find(x => x.tagName === tag);
                     return {
                         id: child('id')?.textContent || '',
@@ -1968,13 +1968,20 @@ export function ChannelsView() {
             for (const { embeddedChannels } of parsed) {
                 for (const embedded of embeddedChannels) {
                     if (!embedded.isDefinition || failedChannelIds.has(embedded.id)) continue;
+                    const channelId = preparedChannels.get(embedded.id)?.id ?? embedded.id;
+                    migrateChannelExportFields(embedded.element, channelId);
                     const elements = [...embedded.element.querySelectorAll('exportData > codeTemplateLibraries > codeTemplateLibrary')];
                     const libraries = bundledLibrariesFromXml(elements);
                     for (const library of libraries) {
-                        const enabled = api.asList(library.enabledChannelIds, 'string').map(id => preparedChannels.get(String(id))?.id || String(id));
-                        library.enabledChannelIds = enabled.length ? { string: [...new Set(enabled)] } : '';
+                        // Rebind both sides of the imported membership before
+                        // merging associations already saved on this engine.
+                        for (const field of ['enabledChannelIds', 'disabledChannelIds'] as const) {
+                            const ids = api.asList(library[field], 'string').map(String);
+                            const resolvedIds = new Set(ids.map(id => preparedChannels.get(id)?.id ?? id));
+                            library[field] = resolvedIds.size ? { string: [...resolvedIds] } : '';
+                        }
                     }
-                    bundles.push({ libraries, channelId: preparedChannels.get(embedded.id)?.id || embedded.id });
+                    bundles.push({ libraries, channelId });
                 }
             }
             const bundledLibraries = consolidateBundledLibraries(bundles);

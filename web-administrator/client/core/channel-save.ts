@@ -2,16 +2,49 @@ import api from './api.js';
 import { encodeChannelTemplates } from './oie.js';
 import { captureEngineSession } from './engine-fetch.js';
 import { normalizeChannelDataTypeArrays } from './datatype-arrays.js';
+import { assertReloadableChannelResponseNames } from './channel-xml.js';
+import { channelDraftFromXml } from './channel-draft-xml.js';
+import { parseMessageDocument } from './message-xml.js';
 import { toXStreamXml } from './xstream-xml.js';
 import type { ChannelTag } from './wire-types.js';
 
-type ImportedChannel = { serialize?: (submitted: any) => string; read: (captureXml?: (xml: string) => void) => Promise<any> };
+type ChannelEditSource = { serialize?: (submitted: any) => string; read: (captureXml?: (xml: string) => void) => Promise<any> };
 /** Stock GET exposes a diagnostic clone when it cannot deserialize a saved
  * definition. Editing that clone would replace the original XML. */
 export class InvalidImportedChannelError extends Error {}
-type EditState = { isNew: boolean; baseline: string | null; workingBaseline: string | null; saving: boolean; creationAttempts?: any[]; imported?: ImportedChannel; savedSnapshot?: string | object };
+type EditState = { isNew: boolean; baseline: string | null; workingBaseline: string | null; saving: boolean; creationAttempts?: any[]; source?: ChannelEditSource; savedSnapshot?: string | object };
 const sessions = new WeakMap<object, EditState>();
 const clone = (value: any): any => JSON.parse(JSON.stringify(value));
+
+export function decodeJavaInt(value: unknown): number {
+    if (typeof value === 'string') {
+        // XStream's int converter uses Long.decode. Preserve valid spellings
+        // from older wire models while rejecting values that would wrap.
+        const match = /^([+-]?)(?:(?:0[xX]|#)([\da-fA-F]+)|0([0-7]*)|([1-9]\d*))$/.exec(value);
+        if (!match || match[0] !== value) return NaN;
+        const [, sign, hex, octal, decimal] = match;
+        const magnitude = hex !== undefined ? parseInt(hex, 16) : octal !== undefined ? parseInt(octal || '0', 8) : Number(decimal);
+        value = sign === '-' ? -magnitude : magnitude;
+    }
+    return typeof value === 'number' && Number.isInteger(value) && value >= -2_147_483_648 && value <= 2_147_483_647
+        ? value : NaN;
+}
+
+/** Some source settings can be hidden but still go over the wire. This guard
+ * applies to their stored representation independently of form validation. */
+export function sourceIntegerProblems(channel: any): string[] {
+    const properties = channel?.sourceConnector?.properties;
+    const poll = properties?.pollConnectorProperties;
+    const fields = [
+        ['Max Processing Threads', properties?.sourceConnectorProperties?.processingThreads],
+        ['Polling Frequency', poll?.pollingFrequency],
+        ['Polling Hour', poll?.pollingHour],
+        ['Polling Minute', poll?.pollingMinute]
+    ] as const;
+    return fields
+        .filter(([, value]) => value !== undefined && Number.isNaN(decodeJavaInt(value)))
+        .map(([label]) => label + " must be a whole number in the engine's integer range of −2,147,483,648 to 2,147,483,647.");
+}
 
 /** Repair File settings left by older web clients without changing intentional
  * anonymous credentials (including a custom password with a blank username). */
@@ -85,12 +118,35 @@ function fingerprint(channel: any): string {
         ? Object.fromEntries(Object.keys(node).sort().map(key => [key, node[key]])) : node);
 }
 
+async function readChannelEditDraft(id: string, captureXml?: (xml: string) => void): Promise<{
+    model: any; serialize?: (submitted: any) => string;
+}> {
+    let xml: string | undefined;
+    const model = await api.channels.get(id, text => { xml = text; captureXml?.(text); });
+    // The ordinary reader stores XStream aliases as markers. Resolve them so
+    // forms can display and validate the actual values.
+    if (model && xml && /\sreference\s*=/.test(xml)) {
+        const root = parseMessageDocument(xml).documentElement;
+        if (root.hasAttribute('reference') || root.querySelector('[reference]')) {
+            return channelDraftFromXml(root);
+        }
+    }
+    return { model };
+}
+
 export async function loadChannelForEdit(id: string): Promise<any> {
     let savedSnapshot: string | undefined;
-    const channel = await api.channels.get(id, xml => { savedSnapshot = xml; });
+    const { model: channel, serialize } = await readChannelEditDraft(id, xml => { savedSnapshot = xml; });
     if (!channel || channel.id !== id) throw new Error(`Channel ${id} was not found.`);
     const baseline = fingerprint(channel);
-    sessions.set(channel, { isNew: false, baseline, workingBaseline: baseline, saving: false, savedSnapshot });
+    const source: ChannelEditSource = { read: async capture => (await readChannelEditDraft(id, capture)).model };
+    if (serialize) {
+        source.serialize = submitted => {
+            assertReloadableChannelResponseNames(submitted);
+            return serialize(submitted);
+        };
+    }
+    sessions.set(channel, { isNew: false, baseline, workingBaseline: baseline, saving: false, source, savedSnapshot });
     return channel;
 }
 
@@ -107,9 +163,9 @@ export function channelEditState(channel: any, isNew = false): EditState {
 
 /** The persisted model has been read back after an overwrite. A new import
  * carries its source XML through the editor until the operator chooses Save. */
-export function beginImportedChannelEdit(channel: any, isNew: boolean, imported: ImportedChannel, savedSnapshot?: string): void {
+export function beginImportedChannelEdit(channel: any, isNew: boolean, source: ChannelEditSource, savedSnapshot?: string): void {
     const baseline = isNew ? null : fingerprint(channel);
-    sessions.set(channel, { isNew, baseline, workingBaseline: baseline, saving: false, imported, savedSnapshot });
+    sessions.set(channel, { isNew, baseline, workingBaseline: baseline, saving: false, source, savedSnapshot });
 }
 
 /** Swing exports the editor's saved model. Retain its native XML, including
@@ -226,13 +282,13 @@ export async function saveChannelModel(channel: any, options: {
     const readPersisted = () => {
         lastReadXml = undefined;
         const capture = (xml: string) => { lastReadXml = xml; };
-        return state.imported ? state.imported.read(capture) : api.channels.get(channel.id, capture);
+        return state.source ? state.source.read(capture) : api.channels.get(channel.id, capture);
     };
     try {
         let current: any = null;
         // An imported ID comes from another server. Another user may create it
         // while this unsaved draft is open; stock POST also updates existing IDs.
-        if (state.isNew && state.imported && !state.creationAttempts?.length) {
+        if (state.isNew && state.source && !state.creationAttempts?.length) {
             try { current = await readPersisted(); }
             catch (e: any) {
                 if (e instanceof InvalidImportedChannelError) throw new Error('A channel with this ID now exists. Import again to review the latest channel before saving.');
@@ -306,7 +362,7 @@ export async function saveChannelModel(channel: any, options: {
         if (options.userId !== undefined && options.userId !== null) metadata.userId = Number(options.userId);
         submitted.revision = state.isNew ? (Number(channel.revision) || 0) : (Number(current.revision) || 0) + 1;
         let accepted: any;
-        const body = state.imported?.serialize ? state.imported.serialize(submitted) : submitted;
+        const body = state.source?.serialize ? state.source.serialize(submitted) : submitted;
         if (state.isNew) {
             options.assertCanSave?.();
             state.creationAttempts = [...(state.creationAttempts || []), submitted];

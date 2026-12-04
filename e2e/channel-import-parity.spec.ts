@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { test, expect } from './base.js';
 import { fixtureXml, mockEngine } from './mock.js';
+import { CASES, makeChannel } from './connector-fixtures.js';
 import { newChannel } from '../web-administrator/client/core/oie.js';
 import * as zipjs from '../web-administrator/client/vendor/zipjs.min.js';
 
@@ -192,6 +193,78 @@ test('a 3.4 channel migrates its top-level bundled library and dependencies befo
     expect(draft).not.toHaveProperty('codeTemplateLibraries');
     expect(draft.exportData).not.toHaveProperty('dependencyIds');
 });
+
+for (const mode of ['overwrite', 'draft copy', 'group copy'] as const) {
+    test(`a legacy tagged channel ${mode} assigns its migrated tag to the resolved ID`, async ({ page }) => {
+        const overwrite = mode === 'overwrite';
+        const group = mode === 'group copy';
+        const sourceId = overwrite ? 'c-stopped' : 'c-started';
+        const name = overwrite ? 'Demo Started' : 'Restored Legacy Channel';
+        const legacy = makeChannel(sourceId);
+        Object.assign(legacy, { '@version': '3.4.2', name, enabled: true });
+        legacy.properties.tags = { string: ['Archived Tag', 'Known Tag'] };
+        const xml = fixtureXml('channel', legacy);
+        const saved: ChannelWrite[] = [];
+        const record = (request: any) => { saved.push(channelWrite(request)); return true; };
+        const knownTag = { id: 'known-tag', name: 'Known Tag', channelIds: { string: [sourceId, 'unrelated-member'] } };
+        const writes = await setup(page, {
+            'GET /server/channelTags': { set: { channelTag: [knownTag] } },
+            'GET /channels/c-started': () => overwrite ? saved[0]?.body || importChannelContent('xml') : importChannelContent('xml'),
+            'GET /channels/*': () => saved[0]?.body || { __status: 204 },
+            'PUT /channels/c-started': record,
+            'POST /channels': record
+        });
+
+        const groupChannel = xml.replace('</channel>', `<codeTemplateLibraries>${importedLibrary}</codeTemplateLibraries></channel>`);
+        const file = group ? groupXml('legacy-group', 'Legacy Group', groupChannel).replace('version="4.6.0"', 'version="3.4.2"') : xml;
+        await importFile(page, file, group ? 'Import Group' : 'Import Channel');
+        await page.getByRole('dialog', { name: 'Select an Option', exact: true })
+            .getByRole('button', { name: 'Yes', exact: true }).click();
+        if (overwrite) {
+            await acceptChannelOverwrite(page);
+            await expect(page).toHaveURL(/\/channels\/c-started\/edit$/);
+        } else if (group) {
+            await page.getByRole('dialog', { name: 'Select an Option', exact: true })
+                .getByRole('button', { name: 'Yes', exact: true }).click();
+            await reviewBundledLibraries(page);
+        } else {
+            await expect(page).toHaveURL(/\/edit\?new=1$/);
+            expect(saved).toHaveLength(0);
+            await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+        }
+        await expect.poll(() => saved.length).toBe(1);
+        const submitted = await page.evaluate(body => {
+            const doc = new DOMParser().parseFromString(body!, 'application/xml');
+            return {
+                id: doc.querySelector('channel > id')?.textContent,
+                tags: [...doc.querySelectorAll('exportData > channelTags > channelTag')].map(tag => ({
+                    id: tag.querySelector('id')?.textContent,
+                    name: tag.querySelector('name')?.textContent,
+                    members: [...tag.querySelectorAll('channelIds > string')].map(id => id.textContent)
+                }))
+            };
+        }, saved[0].body);
+        expect(submitted.id).toBeTruthy();
+        expect(submitted.id).not.toBe(sourceId);
+        if (overwrite) {
+            expect(submitted.id).toBe('c-started');
+            expect(saved[0]).toMatchObject({ override: 'false', startEdit: null });
+        }
+        expect(submitted.tags.find(tag => tag.name === 'Archived Tag')?.members).toEqual([submitted.id]);
+        if (!overwrite && !group) {
+            expect(submitted.tags.find(tag => tag.name === 'Known Tag')).toEqual({
+                id: knownTag.id, name: knownTag.name, members: [sourceId, 'unrelated-member', submitted.id]
+            });
+        }
+        if (group) {
+            await expect.poll(() => writes.length).toBe(2);
+            expect(writes[0].parts.libraries.list.codeTemplateLibrary[0].enabledChannelIds.string).toEqual([submitted.id]);
+            const groups = writes[1].parts.channelGroups.set.channelGroup;
+            expect(groups.find((entry: Model) => entry.id === 'legacy-group').channels.channel).toEqual([{ id: submitted.id }]);
+            expect(groups.find((entry: Model) => entry.id === 'g-1').channels.channel).toEqual([{ id: sourceId }]);
+        }
+    });
+}
 
 test('a 3.4.2 filter and transformer remain editable and save only their migrated elements', async ({ page }) => {
     const id = 'legacy-step', name = 'Archived logic';
@@ -566,12 +639,16 @@ test('skipping a renewed library review continues the channel import without a f
 });
 
 test('each library conflict reopens the review against current libraries and keeps later writes guarded', async ({ page }) => {
-    const attempts: { override: string | null; body: string }[] = [];
+    const attempts: { override: string | null; libraryIds: string[] }[] = [];
     let channelWrites = 0;
     const writes = await setup(page, {
         'GET /codeTemplateLibraries': () => ({ list: { codeTemplateLibrary: attempts.map((_, index) => library('concurrent-' + index)) } }),
-        'POST /codeTemplateLibraries/_bulkUpdate': (request: any) => {
-            attempts.push({ override: new URL(request.url()).searchParams.get('override'), body: request.postData() || '' });
+        'POST /codeTemplateLibraries/_bulkUpdate': async (request: any) => {
+            const form = await page.evaluate(() => (window as any).__importForms.shift());
+            attempts.push({
+                override: new URL(request.url()).searchParams.get('override'),
+                libraryIds: form.libraries.list.codeTemplateLibrary.map((entry: Model) => entry.id).sort()
+            });
             const conflict = attempts.length < 3;
             return { codeTemplateLibrarySaveResult: { overrideNeeded: conflict, librariesSuccess: !conflict, codeTemplateResults: {} } };
         },
@@ -584,14 +661,21 @@ test('each library conflict reopens the review against current libraries and kee
         await reviewBundledLibraries(page);
         await expect(option).toContainText('Do you want to overwrite the changes?');
         expect(channelWrites).toBe(0);
+        expect(writes).toHaveLength(0);
         await option.getByRole('button', { name: 'Yes', exact: true }).click();
     }
     await reviewBundledLibraries(page);
     await expect.poll(() => channelWrites).toBe(1);
-    expect(attempts.map(write => write.override)).toEqual(['false', 'false', 'false']);
-    expect(attempts[1].body).toContain('concurrent-0');
-    expect(attempts[2].body).toContain('concurrent-1');
-    await expect.poll(() => writes.filter(write => write.path.includes('channelgroups')).length).toBe(1);
+    expect(attempts).toEqual([
+        { override: 'false', libraryIds: ['lib'] },
+        { override: 'false', libraryIds: ['concurrent-0', 'lib'] },
+        { override: 'false', libraryIds: ['concurrent-0', 'concurrent-1', 'lib'] }
+    ]);
+    await expect.poll(() => writes.length).toBe(1);
+    const groupWrite = writes[0];
+    expect(groupWrite).toMatchObject({ path: '/api/channelgroups/_bulkUpdate', override: 'false' });
+    expect(groupWrite.parts.channelGroups.set.channelGroup.find((group: Model) => group.id === 'new-group')
+        .channels.channel).toEqual([{ id: 'first' }]);
 });
 
 test('a failed embedded channel is excluded while successful channels remain imported', async ({ page }) => {
@@ -647,6 +731,55 @@ test('group libraries bind to the final copied channel ID instead of a colliding
     expect(bulk.parts.libraries.list.codeTemplateLibrary[0].enabledChannelIds.string).toEqual([finalId]);
     const groups = writes.find(write => write.path.includes('channelgroups'))!.parts.channelGroups.set.channelGroup;
     expect(groups.find((group: Model) => group.id === 'new-group').channels.channel).toEqual([{ id: finalId }]);
+    expect(groups.find((group: Model) => group.id === 'g-1').channels.channel).toEqual([{ id: 'c-started' }]);
+});
+
+test('group library exclusions follow copied members and preserve existing associations', async ({ page }) => {
+    const created = new Map<string, string>();
+    const existing = {
+        ...library('lib'), includeNewChannels: true,
+        enabledChannelIds: { string: ['target-enabled'] },
+        disabledChannelIds: { string: ['target-excluded'] }
+    };
+    const writes = await setup(page, {
+        'GET /codeTemplateLibraries': { list: { codeTemplateLibrary: [existing] } },
+        'POST /channels': (request: any) => {
+            const xml = request.postData();
+            const id = xml.match(/<id>([^<]+)<\/id>/)![1];
+            const name = xml.match(/<name>([^<]+)<\/name>/)![1];
+            created.set(name, id);
+            return true;
+        }
+    });
+    const bundled = importedLibrary.replace('<includeNewChannels>false', '<includeNewChannels>true')
+        .replace('<enabledChannelIds/>', '<enabledChannelIds><string>source-enabled</string></enabledChannelIds>')
+        .replace('<disabledChannelIds/>',
+            '<disabledChannelIds><string>c-started</string><string>kept-exclusion</string><string>source-excluded</string></disabledChannelIds>');
+    // Swing exports a default-enabled library on the included members, with
+    // exclusions for both the members that omit the library and other channels.
+    await importFile(page, groupXml('new-group', 'Imported Group',
+        channelXml('included', 'Included', bundled) + channelXml('c-started', 'Copied Exclusion')
+        + channelXml('also-included', 'Also Included', bundled) + channelXml('kept-exclusion', 'Kept Exclusion')));
+    await page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'Yes', exact: true }).click();
+    await reviewBundledLibraries(page, 'libraries');
+    await expect.poll(() => writes.length).toBe(2);
+    const finalId = created.get('Copied Exclusion');
+    expect(finalId).toBeTruthy();
+    expect(finalId).not.toBe('c-started');
+    expect(created).toEqual(new Map([
+        ['Included', 'included'], ['Copied Exclusion', finalId!],
+        ['Also Included', 'also-included'], ['Kept Exclusion', 'kept-exclusion']
+    ]));
+    const bulk = writes.find(write => write.path.includes('codeTemplateLibraries'))!;
+    const [saved] = bulk.parts.libraries.list.codeTemplateLibrary;
+    expect(bulk.parts.libraries.list.codeTemplateLibrary).toHaveLength(1);
+    expect(saved).toMatchObject({ id: 'lib', includeNewChannels: true });
+    expect(new Set(saved.enabledChannelIds.string)).toEqual(new Set(['included', 'also-included', 'source-enabled', 'target-enabled']));
+    expect(new Set(saved.disabledChannelIds.string)).toEqual(new Set([finalId, 'kept-exclusion', 'source-excluded', 'target-excluded']));
+    expect(bulk.parts.updatedCodeTemplates.list.codeTemplate).toMatchObject([{ id: 'tpl' }]);
+    const groups = writes.find(write => write.path.includes('channelgroups'))!.parts.channelGroups.set.channelGroup;
+    expect(groups.find((group: Model) => group.id === 'new-group').channels.channel)
+        .toEqual([...created.values()].map(id => ({ id })));
     expect(groups.find((group: Model) => group.id === 'g-1').channels.channel).toEqual([{ id: 'c-started' }]);
 });
 
@@ -1158,6 +1291,63 @@ test('saving an imported draft rebases shared connector settings after moving a 
         { name: 'Owner', template: undefined, reference: '../../connector/properties' }
     ]);
 });
+
+for (const overwrite of [false, true]) {
+    test(`editing a JMS sender ${overwrite ? 'after an import overwrite' : 'in an unsaved import'} leaves its original peer intact`, async ({ page }) => {
+        const calls: ChannelWrite[] = [];
+        const id = overwrite ? 'c-started' : 'imported-jms';
+        let persisted = overwrite ? importChannelContent('xml') : '';
+        const save = (request: any) => {
+            const write = channelWrite(request);
+            calls.push(write);
+            persisted = write.body!;
+            return true;
+        };
+        await setup(page, {
+            [`GET /channels/${id}`]: () => persisted || { __status: 204 },
+            [`PUT /channels/${id}`]: save,
+            'POST /channels': save
+        });
+        const sender = CASES.find(connector => connector.name === 'JMS Sender')!;
+        const channel = makeChannel(id, { destination: { transportName: sender.name, properties: sender.properties() } });
+        if (overwrite) channel.name = 'Demo Started';
+        const [owner] = channel.destinationConnectors.connector;
+        owner.name = 'Shared Sender';
+        channel.destinationConnectors.connector.push({
+            ...structuredClone(owner), name: 'Aliased Sender', metaDataId: 2,
+            properties: { '@class': sender.class, '@reference': '../../connector/properties' }
+        });
+        channel.nextMetaDataId = 3;
+
+        await importFile(page, fixtureXml('channel', channel), 'Import Channel');
+        if (overwrite) await acceptChannelOverwrite(page);
+        await expect(page).toHaveURL(new RegExp(`/channels/${id}/edit${overwrite ? '$' : '\\?new=1$'}`));
+        expect(calls).toHaveLength(overwrite ? 1 : 0);
+        if (overwrite) expect(calls[0].body).toContain('reference="../../connector/properties"');
+
+        await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
+        await page.getByRole('row', { name: /Aliased Sender/ }).getByRole('cell', { name: sender.name, exact: true }).click();
+        const queue = page.locator('[data-fkey="destinationName"]');
+        await expect(queue).toHaveValue(owner.properties.destinationName);
+        await queue.fill('queue.edited');
+        await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+        await expect.poll(() => calls.length).toBe(overwrite ? 2 : 1);
+        if (overwrite) expect(calls[1]).toMatchObject({ override: 'false', startEdit: expect.any(String) });
+
+        const saved = await page.evaluate(xml => {
+            const doc = new DOMParser().parseFromString(xml, 'application/xml');
+            return [...doc.querySelectorAll('destinationConnectors > connector > properties')].map(properties => ({
+                queue: properties.querySelector('destinationName')?.textContent,
+                factory: properties.querySelector('connectionFactoryClass')?.textContent,
+                reference: properties.getAttribute('reference')
+            }));
+        }, persisted);
+        expect(saved).toEqual([
+            { queue: owner.properties.destinationName, factory: owner.properties.connectionFactoryClass, reference: null },
+            { queue: 'queue.edited', factory: owner.properties.connectionFactoryClass, reference: null }
+        ]);
+    });
+}
 
 test('group import retries a named overwrite with the approved revision and keeps the inventory guard', async ({ page }) => {
     const groups = existingGroups();

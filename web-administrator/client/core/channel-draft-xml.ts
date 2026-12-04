@@ -1,7 +1,7 @@
-import { channelScalar } from '../../core/channel-xml.js';
-import { parseMessageDocument, readXStreamElement } from '../../core/message-xml.js';
-import { decodeChannelTemplates, encodeChannelTemplates } from '../../core/oie.js';
-import { referenceTargets, relativeReference, serializeXStreamNode, toXStreamXml } from '../../core/xstream-xml.js';
+import { channelScalar } from './channel-xml.js';
+import { parseMessageDocument, readXStreamElement } from './message-xml.js';
+import { decodeChannelTemplates, encodeChannelTemplates } from './oie.js';
+import { referenceTargets, relativeReference, serializeXStreamNode, toXStreamXml } from './xstream-xml.js';
 
 type Model = Record<string, any>;
 
@@ -60,15 +60,30 @@ function restoreChildOrder(element: Element, original: Element) {
     element.replaceChildren(fragment);
 }
 
-/** Keep a native XML backup alongside its editable model. The editor and its
-    save baseline accept JSON-shaped state, so only ancestor cycles retain an
-    XStream marker. Other references share the same editable object. */
-export function importedChannelDraft(element: Element): { model: Model; serialize: (submitted: Model) => string } {
+/** Keep native XML provenance alongside the editable channel. Ancestor cycles
+    retain their XStream markers so the editor can use JSON-shaped state. */
+export function channelDraftFromXml(element: Element): {
+    model: Model; serialize: (submitted: Model) => string;
+} {
     const root = element.cloneNode(true) as Element;
     const references = referenceTargets(root);
     const sharedOwners = new Set(references.values());
     const sourceOf = new WeakMap<Model, Element>();
     const valueOf = new Map<Element, any>();
+    const connectorProperties = new Set(root.querySelectorAll(
+        ':scope > destinationConnectors > connector > properties, :scope > sourceConnector > properties'));
+    const copiedOwners = new Set<Element>();
+
+    function copySources(original: any, copy: any, seen = new WeakSet<object>()) {
+        if (!original || typeof original !== 'object' || seen.has(original)) return;
+        seen.add(original);
+        const source = sourceOf.get(original);
+        if (source) {
+            sourceOf.set(copy, source);
+            if (sharedOwners.has(source)) copiedOwners.add(source);
+        }
+        for (const key of Object.keys(original)) copySources(original[key], copy[key], seen);
+    }
 
     function bind(field: Element, value: any): any {
         const owner = references.get(field);
@@ -76,6 +91,13 @@ export function importedChannelDraft(element: Element): { model: Model; serializ
             const shared = valueOf.get(owner);
             if (field.hasAttribute('class') && shared && typeof shared === 'object' && !shared['@class']) {
                 shared['@class'] = field.getAttribute('class');
+            }
+            // Swing replaces the selected connector's properties on form edits.
+            // Give each form its own values and retain aliases to equal settings.
+            if (connectorProperties.has(field) && shared && typeof shared === 'object') {
+                const copy = structuredClone(shared);
+                copySources(shared, copy);
+                return copy;
             }
             return shared;
         }
@@ -97,6 +119,16 @@ export function importedChannelDraft(element: Element): { model: Model; serializ
         const xml = toXStreamXml('channel', encoded, 'channel', { allowXStreamCharacterReferences: true });
         const output = parseMessageDocument(xml).documentElement;
         const written = new Map<object, string[]>();
+        const ancestors = new Map<Element, string[]>();
+        const writtenCopies = new Map<Element, { value: Element; path: string[] }[]>();
+
+        function writeReference(node: Element, hint: Element | undefined, path: string[], target: string[]) {
+            const roleClass = node.getAttribute('class') ?? hint?.getAttribute('class');
+            for (const attr of [...node.attributes]) node.removeAttributeNode(attr);
+            if (roleClass) node.setAttribute('class', roleClass);
+            node.setAttribute('reference', relativeReference(path, target));
+            node.replaceChildren();
+        }
 
         function visit(node: Element, live: any, hint: Element | undefined, path: string[]) {
             const source = live && typeof live === 'object' ? sourceOf.get(live) : undefined;
@@ -108,14 +140,24 @@ export function importedChannelDraft(element: Element): { model: Model; serializ
             let identity = owner ? valueOf.get(owner) : live;
             if (scalarOwner && sharedOwners.has(scalarOwner) && valueOf.get(scalarOwner) === live
                 && (live === null || typeof live !== 'object')) identity = scalarOwner;
-            if (identity && typeof identity === 'object') {
+            const ancestor = owner && ancestors.get(owner);
+            if (ancestor) {
+                writeReference(node, hint, path, ancestor);
+                return;
+            }
+            if (source && copiedOwners.has(source)) {
+                const copies = writtenCopies.get(source) ?? [];
+                const previous = copies.find(copy => copy.value.isEqualNode(node));
+                if (previous) {
+                    writeReference(node, hint, path, previous.path);
+                    return;
+                }
+                copies.push({ value: node.cloneNode(true) as Element, path });
+                writtenCopies.set(source, copies);
+            } else if (identity && typeof identity === 'object') {
                 const previous = written.get(identity);
                 if (previous) {
-                    const roleClass = node.getAttribute('class') ?? hint?.getAttribute('class');
-                    for (const attr of [...node.attributes]) node.removeAttributeNode(attr);
-                    if (roleClass) node.setAttribute('class', roleClass);
-                    node.setAttribute('reference', relativeReference(path, previous));
-                    node.replaceChildren();
+                    writeReference(node, hint, path, previous);
                     return;
                 }
                 written.set(identity, path);
@@ -127,9 +169,11 @@ export function importedChannelDraft(element: Element): { model: Model; serializ
                 node.setAttribute('encoding', 'base64');
             }
             const hints = childrenByTag(original);
+            if (source) ancestors.set(source, path);
             for (const { child, tag, index } of childSlots(node)) {
                 visit(child, childValue(live, tag, index), hints.get(tag)?.[index], [...path, index ? `${tag}[${index + 1}]` : tag]);
             }
+            if (source) ancestors.delete(source);
         }
         visit(output, model, root, ['channel']);
         referenceTargets(output);

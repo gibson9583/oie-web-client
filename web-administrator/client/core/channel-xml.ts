@@ -253,6 +253,22 @@ export function parseChannelXml(xml: string): WireChannel {
     return channel;
 }
 
+const responseName = (name: string, parent: string) =>
+    name === 'responseVariable' && parent === 'sourceConnectorProperties'
+    || name === 'variable' && parent === 'com.mirth.connect.plugins.mapper.MapperStep';
+
+const hasResponseName = (value: unknown, test: (key: unknown) => boolean, parent = ''): boolean => Array.isArray(value)
+    ? value.some(item => hasResponseName(item, test, parent))
+    : !!value && typeof value === 'object' && Object.entries(value).some(([key, child]) =>
+        responseName(key, parent) && test(child) || hasResponseName(child, test, key));
+
+/** Response names must be reloadable even when the channel is written as native XML. */
+export function assertReloadableChannelResponseNames(channel: unknown): void {
+    if (hasResponseName(channel, value => typeof value === 'string' && /[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/u.test(value))) {
+        throw new Error('This response name contains a character the engine cannot reload. Choose a different response name.');
+    }
+}
+
 export function parseChannelListXml(xml: string): WireChannel[] {
     const root = channelRoot(xml);
     if (root.tagName !== 'list' || Array.from(root.childNodes).some(node =>

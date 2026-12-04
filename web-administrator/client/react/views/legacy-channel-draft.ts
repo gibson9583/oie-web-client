@@ -247,7 +247,7 @@ function migrateConnectorFields(channel: Element) {
     }
 }
 
-export function prepareLegacyChannelDraft(source: Element, version: string): Element | null {
+export function prepareLegacyChannelDraft(source: Element, version: string, channelId: string): Element | null {
     // Before 3.4 the connector/data type migrations also reshape polling,
     // queues, resource sets and plugin-specific configuration.
     if (minor3(source.getAttribute('version')) < 4 || [...source.querySelectorAll('[version]')]
@@ -259,7 +259,7 @@ export function prepareLegacyChannelDraft(source: Element, version: string): Ele
     migrateConnectorFields(channel);
     const minor = minor3(channel.getAttribute('version'));
     if (Number.isFinite(minor)) {
-        migrateChannelExportFields(channel);
+        migrateChannelExportFields(channel, channelId);
         // Channel.migrate3_12_0 inspected exportData within properties.
         const pruning = channel.querySelector(':scope > properties > exportData > metadata > pruningSettings');
         if (minor < 12 && pruning && !child(pruning, 'pruneErroredMessages')) pruning.append(xmlElement('pruneErroredMessages', false));

@@ -250,6 +250,81 @@ test('a different save receipt cannot replace the configuration the editor submi
     expect(xml).not.toContain('Another save');
 });
 
+test('export from a reopened channel preserves its enabled JMS sender aliases', async ({ page }) => {
+    const sender = CASES.find(connector => connector.name === 'JMS Sender')!;
+    const saved = makeChannel('aliased-jms', { destination: { transportName: sender.name, properties: sender.properties() } });
+    const [first] = saved.destinationConnectors.connector;
+    first.name = 'Independent Sender';
+    const owner = { ...structuredClone(first), name: 'Shared Sender', metaDataId: 2 };
+    owner.properties.destinationName = 'queue.shared';
+    saved.destinationConnectors.connector.push(owner, {
+        ...structuredClone(owner), name: 'Aliased Sender', metaDataId: 3,
+        properties: { '@class': sender.class, '@reference': '../../connector[2]/properties' }
+    });
+    saved.nextMetaDataId = 4;
+    saved.exportData = { metadata: { enabled: true } };
+    let persisted = fixtureXml('channel', saved);
+    const writes: { body: string; mediaType: string; override: string | null }[] = [];
+    await mockEngine(page, {
+        'GET /channels/aliased-jms': () => persisted,
+        'PUT /channels/aliased-jms': (request: any) => {
+            const body = request.postData();
+            const mediaType = request.headers()['content-type'];
+            writes.push({ body, mediaType, override: new URL(request.url()).searchParams.get('override') });
+            persisted = mediaType === 'application/xml' ? body : fixtureXml('channel', request.postDataJSON().channel);
+            return true;
+        }
+    });
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    await page.goto('/channels/aliased-jms/edit');
+    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
+    await page.getByPlaceholder('Describe what this channel does…').fill('Updated description');
+    const exportButton = page.getByRole('button', { name: 'Export Channel', exact: true });
+    const yes = page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'Yes', exact: true });
+    const inspect = (xml: string) => page.evaluate(xml => {
+        const doc = new DOMParser().parseFromString(xml, 'application/xml');
+        const senders = [...doc.querySelectorAll('destinationConnectors > connector')];
+        return {
+            description: doc.querySelector('channel > description')?.textContent,
+            enabled: doc.querySelector('exportData > metadata > enabled')?.textContent,
+            senderEnabled: senders.map(connector => connector.querySelector('enabled')?.textContent),
+            ownerQueue: senders[1]?.querySelector('properties > destinationName')?.textContent,
+            ownerFactory: senders[1]?.querySelector('properties > connectionFactoryClass')?.textContent,
+            aliasQueue: senders[2]?.querySelector('properties > destinationName')?.textContent,
+            alias: senders[2]?.querySelector('properties')?.getAttribute('reference')
+        };
+    }, xml);
+    await exportButton.click();
+    const download = page.waitForEvent('download');
+    await yes.click();
+    await expect.poll(() => writes.length).toBe(1);
+    const expected = {
+        description: 'Updated description', enabled: 'true', senderEnabled: ['true', 'true', 'true'],
+        ownerQueue: 'queue.shared', ownerFactory: owner.properties.connectionFactoryClass,
+        aliasQueue: undefined, alias: '../../connector[2]/properties'
+    };
+    expect(await inspect(persisted)).toEqual(expected);
+    expect(writes[0]).toMatchObject({ mediaType: 'application/xml', override: 'false' });
+    expect(await inspect(await readFile((await (await download).path())!, 'utf8'))).toEqual(expected);
+
+    await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
+    await page.getByRole('row', { name: /Aliased Sender/ }).getByRole('cell', { name: sender.name, exact: true }).click();
+    const destination = page.locator('[data-fkey="destinationName"]');
+    await expect(destination).toHaveValue('queue.shared');
+    await destination.fill('');
+    await exportButton.click();
+    await yes.click();
+    const validation = page.getByRole('dialog', { name: 'Error(s)', exact: true });
+    await expect(validation).toContainText('Error in the form for connector "JMS Sender".');
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toMatchObject({ mediaType: 'application/xml', override: 'false' });
+    const disabled = { ...expected, enabled: 'false', aliasQueue: '', alias: null };
+    expect(await inspect(persisted)).toEqual(disabled);
+    const disabledDownload = page.waitForEvent('download');
+    await validation.getByRole('button', { name: 'Close', exact: true }).last().click();
+    expect(await inspect(await readFile((await (await disabledDownload).path())!, 'utf8'))).toEqual(disabled);
+});
+
 test('export saves an invalid connector configuration disabled before reporting it', async ({ page }) => {
     const reader = CASES.find(connector => connector.name === 'Database Reader')!;
     const saved = makeChannel('invalid-form', {
@@ -360,4 +435,115 @@ test('export saves a channel disabled when its only form error is a blank mapper
     const download = page.waitForEvent('download');
     await validation.getByRole('button', { name: 'Close', exact: true }).last().click();
     expect(await readFile((await (await download).path())!, 'utf8')).toContain('<enabled>false</enabled>');
+});
+
+test('Export → Save keeps unrepresentable processing threads in the draft', async ({ page }) => {
+    const saved = makeChannel('thread-range');
+    saved.exportData = { metadata: { enabled: true } };
+    const writes: number[] = [];
+    await mockEngine(page, {
+        'GET /channels/thread-range': () => fixtureXml('channel', saved),
+        'PUT /channels/thread-range': (request: any) => {
+            const channel = request.postDataJSON().channel;
+            writes.push(channel.sourceConnector.properties.sourceConnectorProperties.processingThreads);
+            Object.assign(saved, channel);
+            return true;
+        }
+    });
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    await page.goto('/channels/thread-range/edit');
+    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
+    await page.getByRole('tab', { name: 'Source', exact: true }).click();
+    const threads = page.locator('.field:has(> label:text-is("Max Processing Threads")) input');
+    const exportButton = page.getByRole('button', { name: 'Export Channel', exact: true });
+    const yes = page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'Yes', exact: true });
+    const blocked = page.getByRole('dialog', { name: 'Cannot Save Channel', exact: true });
+    let downloads = 0;
+    page.on('download', () => { downloads++; });
+
+    await threads.fill('1.5');
+    await exportButton.click();
+    await yes.click();
+    await expect.poll(async () => ({ writes, blocked: await blocked.isVisible() })).toEqual({ writes: [], blocked: true });
+    await expect(blocked).toContainText('Max Processing Threads must be a whole number');
+    await blocked.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(threads).toHaveValue('1.5');
+
+    await threads.fill('2147483648');
+    await exportButton.click();
+    await yes.click();
+    await expect(blocked).toContainText('Max Processing Threads must be a whole number');
+    expect(writes).toEqual([]);
+    expect(downloads).toBe(0);
+    await blocked.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(threads).toHaveValue('2147483648');
+
+    await threads.fill('2147483647');
+    await exportButton.click();
+    const download = page.waitForEvent('download');
+    await yes.click();
+    const xml = await readFile((await (await download).path())!, 'utf8');
+    expect(writes).toEqual([2147483647]);
+    expect(xml).toContain('<processingThreads>2147483647</processingThreads>');
+    expect(xml).toMatch(/<metadata>[^]*?<enabled>true<\/enabled>[^]*?<\/metadata>/);
+});
+
+test('Export → Save blocks polling intervals that the engine cannot reload', async ({ page }) => {
+    const reader = CASES.find(connector => connector.name === 'File Reader')!;
+    const saved = makeChannel('poll-range', { source: { transportName: reader.name, properties: reader.properties() } });
+    saved.exportData = { metadata: { enabled: true } };
+    const writes: { enabled: boolean; frequency: number }[] = [];
+    await mockEngine(page, {
+        'GET /channels/poll-range': () => fixtureXml('channel', saved),
+        'PUT /channels/poll-range': (request: any) => {
+            const channel = request.postDataJSON().channel;
+            writes.push({
+                enabled: channel.exportData.metadata.enabled,
+                frequency: channel.sourceConnector.properties.pollConnectorProperties.pollingFrequency
+            });
+            Object.assign(saved, channel);
+            return true;
+        }
+    });
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    await page.goto('/channels/poll-range/edit');
+    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
+    await page.getByRole('tab', { name: 'Source', exact: true }).click();
+    const mode = page.locator('.field:has(> label:text-is("Schedule Type")) select');
+    const frequency = page.locator('.field:has(> label:text-is("Polling Frequency"))');
+    const interval = frequency.getByRole('spinbutton');
+    const exportButton = page.getByRole('button', { name: 'Export Channel', exact: true });
+    const yes = page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'Yes', exact: true });
+    const blocked = page.getByRole('dialog', { name: 'Cannot Save Channel', exact: true });
+    let downloads = 0;
+    page.on('download', () => { downloads++; });
+    await frequency.getByRole('combobox').selectOption('h');
+
+    await interval.fill('720');
+    await exportButton.click();
+    await yes.click();
+    await expect.poll(async () => ({ writes, blocked: await blocked.isVisible() })).toEqual({ writes: [], blocked: true });
+    await expect(blocked).toContainText('Polling Frequency must be a whole number');
+    await blocked.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(interval).toHaveValue('720');
+
+    await interval.fill('1200');
+    await mode.selectOption('TIME');
+    await expect(interval).toHaveCount(0);
+    await exportButton.click();
+    await yes.click();
+    await expect(blocked).toContainText('Polling Frequency must be a whole number');
+    expect(writes).toEqual([]);
+    expect(downloads).toBe(0);
+    await blocked.getByRole('button', { name: 'OK', exact: true }).click();
+    await mode.selectOption('INTERVAL');
+    await expect(interval).toHaveValue('1200');
+
+    await interval.fill('1');
+    await exportButton.click();
+    const download = page.waitForEvent('download');
+    await yes.click();
+    const xml = await readFile((await (await download).path())!, 'utf8');
+    expect(writes).toEqual([{ enabled: true, frequency: 3_600_000 }]);
+    expect(xml).toContain('<pollingFrequency>3600000</pollingFrequency>');
 });

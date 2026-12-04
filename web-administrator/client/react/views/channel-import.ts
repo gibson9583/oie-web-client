@@ -12,8 +12,9 @@ let nextLegacyTagColor = 0;
 
 /** Channel.migrate3_1_0, migrate3_3_0 and migrate3_5_0 move the fields
  * Swing needs before it reviews libraries, dependencies and the editable
- * draft. Nested migratable objects keep their own versions for the engine. */
-export function migrateChannelExportFields(channel: Element): void {
+ * draft. Legacy tags belong to the channel identity chosen for this import.
+ * Nested migratable objects keep their own versions for the engine. */
+export function migrateChannelExportFields(channel: Element, channelId: string): void {
     if (!hasLegacyExportFields(channel)) return;
     const minor = Number(channel.getAttribute('version')!.split('.')[1]);
     const child = (parent: Element, tag: string) => [...parent.children].find(el => el.tagName === tag);
@@ -65,7 +66,7 @@ export function migrateChannelExportFields(channel: Element): void {
                 const [red, green, blue] = legacyTagColors[nextLegacyTagColor++ % legacyTagColors.length];
                 const color = append(tag, 'backgroundColor');
                 for (const [key, value] of Object.entries({ red, blue, green, alpha: 255 })) append(color, key, String(value));
-                append(append(tag, 'channelIds'), 'string', child(channel, 'id')?.textContent);
+                append(append(tag, 'channelIds'), 'string', channelId);
             }
         }
         for (const field of bundles) if (field) data.appendChild(field);
