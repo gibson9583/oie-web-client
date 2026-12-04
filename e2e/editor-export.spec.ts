@@ -702,6 +702,64 @@ test('Export → Save validates the Active Time and weekly days configured in th
     expect(xml).toMatch(/<metadata>[^]*?<enabled>false<\/enabled>[^]*?<\/metadata>/);
 });
 
+test('Export → Save validates the active HTTP Authentication form and accepts a corrected mode', async ({ page }) => {
+    const http = CASES.find(connector => connector.name === 'HTTP Listener')!;
+    const saved = makeChannel('http-auth', { source: { transportName: http.name, properties: http.properties() } });
+    saved.exportData = { metadata: { enabled: true } };
+    for (const key of ['preprocessingScript', 'postprocessingScript', 'deployScript', 'undeployScript']) saved[key] = '';
+    const writes: any[] = [];
+    await mockEngine(page, {
+        'GET /channels/http-auth': () => fixtureXml('channel', saved),
+        'PUT /channels/http-auth': (request: any) => {
+            const channel = request.postDataJSON().channel;
+            writes.push(channel);
+            Object.assign(saved, channel);
+            return true;
+        }
+    });
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    await page.goto('/channels/http-auth/edit');
+    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
+    const source = page.getByRole('tab', { name: 'Source', exact: true });
+    await source.click();
+    const authType = page.locator('.field:has(> label:text-is("Authentication Type")) select');
+    await authType.selectOption('OAUTH2_VERIFICATION');
+    await page.locator('.cform-label:text-is("Token Field Name:") + .cform-control input').fill('');
+    const exportChannel = page.getByRole('button', { name: 'Export Channel', exact: true });
+    const yes = page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'Yes', exact: true });
+    await exportChannel.click();
+    await yes.click();
+    const validation = page.getByRole('dialog', { name: 'Error(s)', exact: true });
+    await expect(validation).toContainText(/HTTP Listener[^]*Authentication[^]*Token Field Name/);
+    await expect(validation).toContainText('Verification URL');
+    expect(writes.map(channel => channel.exportData.metadata.enabled)).toEqual([false]);
+    const oauthClass = 'com.mirth.connect.plugins.httpauth.oauth2.OAuth2HttpAuthProperties';
+    expect(writes[0].sourceConnector.properties.pluginProperties[oauthClass]).toMatchObject({
+        authType: 'OAUTH2_VERIFICATION', locationKey: '', verificationURL: ''
+    });
+    const disabled = page.waitForEvent('download');
+    await validation.getByRole('button', { name: 'Close', exact: true }).last().click();
+    const disabledXml = await readFile((await (await disabled).path())!, 'utf8');
+    expect(disabledXml).toContain('<authType>OAUTH2_VERIFICATION</authType>');
+    expect(disabledXml).toMatch(/<metadata>[^]*?<enabled>false<\/enabled>[^]*?<\/metadata>/);
+
+    await authType.selectOption('BASIC');
+    await page.getByRole('radio', { name: 'Variable', exact: true }).check();
+    await page.locator('.cform-label:text-is("Credentials Variable:") + .cform-control input').fill('authCredentials');
+    await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+    await page.getByRole('checkbox', { name: 'Enabled', exact: true }).check();
+    await exportChannel.click();
+    const corrected = page.waitForEvent('download');
+    await yes.click();
+    const correctedXml = await readFile((await (await corrected).path())!, 'utf8');
+    await expect(validation).toHaveCount(0);
+    expect(writes.map(channel => channel.exportData.metadata.enabled)).toEqual([false, true]);
+    expect(writes[1].sourceConnector.properties.pluginProperties).not.toHaveProperty([oauthClass]);
+    expect(correctedXml).toContain('<authType>BASIC</authType>');
+    expect(correctedXml).toContain('<credentialsVariable>authCredentials</credentialsVariable>');
+    expect(correctedXml).toMatch(/<metadata>[^]*?<enabled>true<\/enabled>[^]*?<\/metadata>/);
+});
+
 for (const settings of [
     { label: 'active', readerScript: true, updateMode: 3, writerScript: true, compiled: ['readRows(', 'afterUpdate(', 'writeRows('] },
     { label: 'inactive update and SQL', readerScript: true, updateMode: 1, writerScript: false, compiled: ['return [];'] },

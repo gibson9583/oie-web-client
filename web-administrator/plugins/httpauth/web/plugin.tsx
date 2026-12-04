@@ -145,6 +145,41 @@ function writeMapRows(rows: any) {
     return target;
 }
 
+// Swing's StringUtils.isBlank uses Java Character.isWhitespace.
+function isBlank(value: unknown): boolean {
+    // The engine's JSON bridge can project a Java string as a number or boolean.
+    if (typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) return false;
+    return typeof value !== 'string' || !/[^\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]/.test(value);
+}
+
+function validateAuthForm(pluginProperties: Record<string, any> | null | undefined): string[] {
+    const errors: string[] = [];
+    // Swing checks each stored plugin properties object by its Java class.
+    for (const type of ['BASIC', 'DIGEST', 'CUSTOM', 'OAUTH2_VERIFICATION']) {
+        const value = pluginProperties?.[AUTH_CLASSES[type]];
+        for (const entry of Array.isArray(value) ? value : [value]) {
+            if (!entry || typeof entry !== 'object') continue;
+            if (type === 'BASIC' || type === 'DIGEST') {
+                if (isBlank(entry.realm)) errors.push('Enter a Realm.');
+                if (asBool(entry.isUseCredentialsVariable)) {
+                    // Swing's Strings.isNullOrEmpty accepts whitespace in variable mode.
+                    if (entry.credentialsVariable == null || entry.credentialsVariable === '') {
+                        errors.push('Enter a Credentials Variable.');
+                    }
+                } else if (!mapRows(entry.credentials).length) {
+                    errors.push('Add at least one row to the Credentials table.');
+                }
+            } else if (type === 'CUSTOM') {
+                if (isBlank(entry.authenticatorClass)) errors.push('Enter a Class Name.');
+            } else {
+                if (isBlank(entry.locationKey)) errors.push('Enter a Token Field Name.');
+                if (isBlank(entry.verificationURL)) errors.push('Enter a Verification URL.');
+            }
+        }
+    }
+    return errors;
+}
+
 export function register(platform: Platform) {
 
     /* CodeMirror/Monaco island: mounts platform.createCodeEditor's .el into a
@@ -407,6 +442,7 @@ export function register(platform: Platform) {
             'HTTP Listener', 'Web Service Listener', 'FHIR Listener', 'Health Data Hub Listener'
         ].includes(transportName),
         defaults: (version: string) => defaultAuthProperties('NONE', version),
+        validateForm: connector => validateAuthForm(connector.properties?.pluginProperties),
         component: HttpAuthPanel
     });
 }

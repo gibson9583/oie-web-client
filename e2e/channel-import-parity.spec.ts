@@ -1254,6 +1254,73 @@ test('leaving Channels while import reads the inventory cancels the pending edit
     } finally { release(); }
 });
 
+for (const entry of [
+    { format: 'json', authType: 'BASIC', className: 'basic.BasicHttpAuthProperties', field: 'realm', value: 2026 },
+    { format: 'json', authType: 'DIGEST', className: 'digest.DigestHttpAuthProperties', field: 'realm', value: false },
+    { format: 'json', authType: 'OAUTH2_VERIFICATION', className: 'oauth2.OAuth2HttpAuthProperties', field: 'locationKey', value: 123 },
+    { format: 'xml', authType: 'BASIC', className: 'basic.BasicHttpAuthProperties', field: 'realm', value: '2026' }
+] as const) {
+    test(`${entry.format} ${entry.authType} import preserves ${entry.field} "${entry.value}" on first Export → Save`, async ({ page }) => {
+        const id = 'imported-http-auth';
+        const http = CASES.find(connector => connector.name === 'HTTP Listener')!;
+        const propertiesClass = 'com.mirth.connect.plugins.httpauth.' + entry.className;
+        const settings = entry.authType === 'OAUTH2_VERIFICATION'
+            ? { tokenLocation: 'HEADER', verificationURL: 'https://auth.example.test/verify' }
+            : entry.authType === 'DIGEST' ? {
+                algorithms: { '@class': 'linked-hash-set', [propertiesClass + '_-Algorithm']: ['MD5', 'MD5_SESS'] },
+                qopModes: { '@class': 'linked-hash-set', [propertiesClass + '_-QOPMode']: ['AUTH', 'AUTH_INT'] },
+                opaque: '${UUID}', credentials: { '@class': 'linked-hash-map' },
+                isUseCredentialsVariable: true, credentialsVariable: false
+            } : {
+                credentials: { '@class': 'linked-hash-map', entry: { string: ['fixture-user', 'fixture-value'] } },
+                isUseCredentialsVariable: false, credentialsVariable: null
+            };
+        const channel = makeChannel(id, { source: { transportName: http.name, properties: { ...http.properties(),
+            pluginProperties: { '@class': 'linked-hash-set', [propertiesClass]: {
+                '@version': '4.6.0', authType: entry.authType, ...settings, [entry.field]: entry.value
+            } }
+        } } });
+        channel.exportData = { metadata: { enabled: true } };
+        // A native JSON backup can still require XML on save, for example
+        // to preserve the carriage return in this description.
+        const expectXmlWrite = entry.format === 'xml' || entry.authType === 'BASIC';
+        if (entry.format === 'json' && expectXmlWrite) channel.description = 'Line one\rLine two';
+        let submitted = '', contentType = '', readbacks = 0;
+        await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+        await setup(page, {
+            [`GET /channels/${id}`]: () => {
+                if (!submitted) return { __status: 204 };
+                readbacks++;
+                return submitted;
+            },
+            'POST /channels': (request: any) => {
+                contentType = request.headers()['content-type'].split(';')[0];
+                submitted = contentType === 'application/xml' ? request.postData() : fixtureXml('channel', request.postDataJSON().channel);
+                return true;
+            }
+        });
+        await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
+        await importFile(page, entry.format === 'json' ? JSON.stringify({ channel }) : fixtureXml('channel', channel), 'Import Channel');
+        await expect(page).toHaveURL(new RegExp(`/channels/${id}/edit\\?new=1$`));
+        expect(submitted).toBe('');
+        await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
+        const download = page.waitForEvent('download');
+        await page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'Yes', exact: true }).click();
+        const enabled = (xml: string) => /<metadata>[^]*?<enabled>(true|false)<\/enabled>[^]*?<\/metadata>/.exec(xml)?.[1];
+        await expect.poll(() => submitted.length).toBeGreaterThan(0);
+        expect(contentType).toBe(expectXmlWrite ? 'application/xml' : 'application/json');
+        expect(enabled(submitted)).toBe('true');
+        const expectedText = `<${entry.field}>${entry.value}</${entry.field}>`;
+        expect(submitted).toContain(expectedText);
+        const downloaded = await download;
+        expect(readbacks).toBeGreaterThan(0);
+        const xml = readFileSync(await downloaded.path(), 'utf8');
+        expect(enabled(xml)).toBe('true');
+        expect(xml).toContain(expectedText);
+        await expect(page.getByRole('dialog', { name: 'Error(s)', exact: true })).toHaveCount(0);
+    });
+}
+
 test('saving an imported draft rebases shared connector settings after moving a destination', async ({ page }) => {
     const calls: ChannelWrite[] = [];
     await setup(page, {

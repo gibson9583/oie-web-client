@@ -105,6 +105,35 @@ function writeMapRows(rows) {
   if (clean.length) target.entry = clean.map(([k, v]) => ({ string: [k, v] }));
   return target;
 }
+function isBlank(value) {
+  if (typeof value === "boolean" || typeof value === "number" && Number.isFinite(value)) return false;
+  return typeof value !== "string" || !/[^\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]/.test(value);
+}
+function validateAuthForm(pluginProperties) {
+  const errors = [];
+  for (const type of ["BASIC", "DIGEST", "CUSTOM", "OAUTH2_VERIFICATION"]) {
+    const value = pluginProperties?.[AUTH_CLASSES[type]];
+    for (const entry of Array.isArray(value) ? value : [value]) {
+      if (!entry || typeof entry !== "object") continue;
+      if (type === "BASIC" || type === "DIGEST") {
+        if (isBlank(entry.realm)) errors.push("Enter a Realm.");
+        if (asBool(entry.isUseCredentialsVariable)) {
+          if (entry.credentialsVariable == null || entry.credentialsVariable === "") {
+            errors.push("Enter a Credentials Variable.");
+          }
+        } else if (!mapRows(entry.credentials).length) {
+          errors.push("Add at least one row to the Credentials table.");
+        }
+      } else if (type === "CUSTOM") {
+        if (isBlank(entry.authenticatorClass)) errors.push("Enter a Class Name.");
+      } else {
+        if (isBlank(entry.locationKey)) errors.push("Enter a Token Field Name.");
+        if (isBlank(entry.verificationURL)) errors.push("Enter a Verification URL.");
+      }
+    }
+  }
+  return errors;
+}
 function register(platform2) {
   function CodeField({ value, language, minHeight, onChange, channelId }) {
     const hostRef = React.useRef(null);
@@ -382,6 +411,7 @@ function register(platform2) {
       "Health Data Hub Listener"
     ].includes(transportName),
     defaults: (version) => defaultAuthProperties("NONE", version),
+    validateForm: (connector) => validateAuthForm(connector.properties?.pluginProperties),
     component: HttpAuthPanel
   });
 }
