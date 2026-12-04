@@ -1,3 +1,4 @@
+import { childrenOf, elementFieldErrors, hydrateChildren, isIteratorType } from '../filter-transformer-validation.js';
 import { isNewChannelDraft, loadChannelForEdit } from '../../core/channel-save.js';
 import { loadErrorMessage } from '../load-error.js';
 import { channelDependencyState } from '../../core/channel-dependencies.js';
@@ -76,22 +77,6 @@ const KINDS = {
 
 
 /* ---- element tree machinery (pure, shared by grid + actions) ------------------ */
-
-const isIteratorType = (t: any) => t === 'com.mirth.connect.model.IteratorStep'
-    || t === 'com.mirth.connect.model.IteratorRule';
-const childrenOf = (el: any) => (el.__children || (el.__children = []));
-
-// Hydrate serialized iterator children into live __children arrays so the
-// whole step tree can be edited in place and re-serialized on commit (the
-// Swing client shows iterator children nested in the step list).
-function hydrateChildren(list: any) {
-    for (const el of list) {
-        if (isIteratorType(el.__type)) {
-            el.__children = oie.elementsToArray(el.properties && el.properties.children);
-            hydrateChildren(el.__children);
-        }
-    }
-}
 
 function listAtPath(elements: any, path: any) {
     let list = elements;
@@ -1700,33 +1685,6 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
             + `("${elementName(el)}"):\n${message}`;
     }
 
-    // Per-element field validation — the web-admin port of Swing's
-    // BaseEditorPane.validateElementRecursive: each type's validate() hook
-    // (checkProperties) plus duplicate Iterator index-variable detection across
-    // the ancestor stack. Recurses into Iterator children. Collects EVERY
-    // offending element (Swing lists them all in one dialog), pre-wrapped.
-    function collectFieldErrors() {
-        const out: any[] = [];
-        const idxStack: any[] = [];
-        (function walk(list: any) {
-            for (const el of list) {
-                const def = typeDef(el.__type);
-                const msg = def && typeof def.validate === 'function' ? String(def.validate(el) || '').trim() : '';
-                if (msg) out.push(elementError(el, msg));
-                if (isIteratorType(el.__type)) {
-                    const iv = (el.properties && el.properties.indexVariable) || '';
-                    if (iv && idxStack.includes(iv)) {
-                        out.push(elementError(el, `Duplicate Iterator index variable ${iv} found.`));
-                    }
-                    idxStack.push(iv);
-                    walk(childrenOf(el));
-                    idxStack.pop();
-                }
-            }
-        })(elementsRef.current);
-        return out;
-    }
-
     // Swing's blocking "Error(s)" dialog — a modal (not a corner toast) that
     // lists every validation error, matching alertCustomError.
     function showValidationErrors(errors: any) {
@@ -1749,7 +1707,7 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
             return 'ok';
         }
         // (a) Field checks (blank required fields, duplicate iterator index).
-        const fieldErrors = collectFieldErrors();
+        const fieldErrors = elementFieldErrors(elementsRef.current, isFilter, elementError);
         if (fieldErrors.length) { showValidationErrors(fieldErrors); return 'fail'; }
         // (b) Rhino syntax check of each element's generated script. Iterator
         // children roll into the parent's generated script.

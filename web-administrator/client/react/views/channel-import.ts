@@ -158,11 +158,13 @@ export function applyGroupImports(current: Model[], imports: { group: Model; rep
         }
         if (replacedId && replacedId !== group.id) removedIds.add(replacedId);
         const members = new Set(list(group.channels, 'channel').map(channel => channel.id));
+        const replacement = structuredClone(group);
+        if (replacedId === group.id) replacement.revision = groups.find(candidate => candidate.id === replacedId)?.revision ?? group.revision;
         groups = groups.filter(candidate => candidate.id !== group.id && candidate.id !== replacedId).map(candidate => {
             const channels = list(candidate.channels, 'channel').filter(channel => !members.has(channel.id));
             return { ...candidate, channels: channels.length ? { channel: channels } : null };
         });
-        groups.push(structuredClone(group));
+        groups.push(replacement);
     }
     for (const group of groups) removedIds.delete(group.id);
     return { groups, removedIds: [...removedIds] };

@@ -44,9 +44,9 @@ import * as router from '../../core/router.js';
 import { getPref, setPrefs } from '../../core/prefs.js';
 import { alertThrowable } from '../channel-transfer-error.js';
 import { checkImportVersionFromDoc } from '../../core/import-guard.js';
-import { parseMessageDocument } from '../../core/message-xml.js';
+import { parseMessageDocument, readXStreamElement } from '../../core/message-xml.js';
 import { getChannelListXml, getChannelSummaryXml } from '../../core/api.js';
-import { readChannelGroupDocument } from '../../core/channel-xml.js';
+import { channelScalar, readChannelGroupDocument } from '../../core/channel-xml.js';
 import { createZip } from '../../core/zip.js';
 import { mutateChannelGroups } from '../../core/channel-groups.js';
 import { channelDependencyState, saveDependencyChanges } from '../../core/channel-dependencies.js';
@@ -655,21 +655,22 @@ async function finishChannelImport(resolved: any, channel: any, openEditor: bool
         captureXml?.(text);
         return draft;
     };
-    if (nativeMigration) {
-        // Stock POST can update an existing ID. Recheck after the save prompt.
+    if (!newDraft && !resolved.overwrite) {
+        // Stock POST can update an existing ID. Recheck immediately before creation.
         const current = await api.getXml(path).catch((error: any) => {
             if (error.status !== 404) throw error;
             return '';
         });
         assertSession();
         if (current) throw new Error('A channel with this ID now exists. Import again to review it before saving.');
-        const accepted = await api.channels.create(serializeChannelExport(channel));
+        const accepted = await api.channels.create(xml ? serializeChannelExport(channel) : channel);
         assertSession();
-        if (String(accepted) !== 'true') throw new Error('The engine did not confirm the conversion. Check Channels before retrying.');
+        if (String(accepted) !== 'true') throw new Error(nativeMigration ? 'The engine did not confirm the conversion. Check Channels before retrying.'
+            : 'The engine did not confirm the channel save. Check Channels before retrying.');
     } else if (!newDraft) {
         const body = xml ? serializeChannelExport(channel) : channel;
         const saved = await updateChannelWithConflict(resolved.id,
-            override => resolved.overwrite || override ? api.channels.update(resolved.id, body, override) : api.channels.create(body),
+            override => api.channels.update(resolved.id, body, override),
             { userId: store.getState('user')?.id, confirmConflict: confirmChannelOverwrite, assertSession });
         if (!saved) return false;
     }
@@ -1527,7 +1528,25 @@ export function ChannelsView() {
             try {
                 const ids: string[] = [];
                 const failed: { id: string; name: string; reason: string; invalid: boolean }[] = [];
-                for (const channel of targets) {
+                const models = new Map<string, any>();
+                if (enabled) {
+                    const xml = await getChannelListXml(targets.map(channel => channel.id));
+                    assertSession();
+                    for (const element of readExportChannels(xml)) {
+                        const id = element.querySelector(':scope > id')?.textContent;
+                        if (id && selected.has(id)) {
+                            const model = element.querySelector('[reference]') ? importedChannelDraft(element).model
+                                : readXStreamElement(element, channelScalar);
+                            models.set(id, model);
+                        }
+                    }
+                }
+                for (const target of targets) {
+                    const channel = enabled ? models.get(target.id) : target;
+                    if (!channel) {
+                        failed.push({ id: target.id, name: target.name, reason: 'Channel no longer exists.', invalid: true });
+                        continue;
+                    }
                     const invalid = isInvalid(channel) || (channel.description === 'This channel is invalid. Verify all required extensions are loaded correctly.'
                         && String(channel.nextMetaDataId) === '1' && !!channel.sourceConnector && !channel.sourceConnector.transportName
                         && !channel.sourceConnector.properties && !channel.sourceConnector.name && !destinationsOf(channel).length);
@@ -1922,6 +1941,7 @@ export function ChannelsView() {
             assertSession();
             const resolvedChannelIds = new Map<string, string>();
             const failedChannelIds = new Set<string>();
+            const missingMemberIds = new Set<string>();
             // Resolve imported channel identities before saving library bindings.
             // Swing saves libraries first, but then changing a channel ID would
             // leave those bindings on the old channel. All writes still happen
@@ -2002,6 +2022,7 @@ export function ChannelsView() {
                     if (failedChannelIds.has(embedded.id)) continue;
                     const finalId = resolvedChannelIds.get(embedded.id) || embedded.id;
                     if (!knownChannels.some(channel => channel.id === finalId)) {
+                        missingMemberIds.add(finalId);
                         failedChannelIds.add(embedded.id);
                         continue;
                     }
@@ -2050,7 +2071,7 @@ export function ChannelsView() {
                     const saved = await mutateChannelGroups(latest => {
                         assertSession();
                         return applyGroupImports(latest, imported).groups;
-                    }, removedIds, { expectedGroups: baselineGroups, confirmOverwrite: async () => {
+                    }, removedIds, { expectedGroups: baselineGroups, guardedRetry: true, confirmOverwrite: async () => {
                         const answer = await confirmGroupOverwrite();
                         assertSession();
                         return answer;
@@ -2061,6 +2082,9 @@ export function ChannelsView() {
                     await alertGroupSaveFailure(error);
                     return;
                 }
+            }
+            if (missingMemberIds.size) {
+                toast(`Group import skipped missing channel IDs: ${[...missingMemberIds].join(', ')}`, 'warn');
             }
             pendingImportRef.current = null;
         } catch (e: any) {

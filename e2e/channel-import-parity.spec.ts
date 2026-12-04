@@ -1158,3 +1158,86 @@ test('saving an imported draft rebases shared connector settings after moving a 
         { name: 'Owner', template: undefined, reference: '../../connector/properties' }
     ]);
 });
+
+test('group import retries a named overwrite with the approved revision and keeps the inventory guard', async ({ page }) => {
+    const groups = existingGroups();
+    let addAfterRead = false;
+    const attempts: { override: string | null; group: Model }[] = [];
+    await setup(page, {
+        'GET /channelgroups': () => {
+            const snapshot = structuredClone(groups);
+            if (addAfterRead) {
+                groups.push({ ...groups[0], id: 'concurrent', name: 'Created after read' });
+                addAfterRead = false;
+            }
+            return { list: { channelGroup: snapshot } };
+        },
+        'POST /channelgroups/_bulkUpdate': async (req: any) => {
+            const form = await page.evaluate(() => (window as any).__importForms.shift());
+            attempts.push({ override: new URL(req.url()).searchParams.get('override'), group: form.channelGroups.set.channelGroup[0] });
+            return false;
+        }
+    });
+    await importFile(page, groupXml('g-1', 'Demo Group'));
+    const dialog = page.getByRole('dialog', { name: 'Select an Option' });
+    await expect(dialog).toContainText('overwrite the existing group');
+    groups[0].revision++;
+    await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+    await expect(dialog).toContainText('modified since you last refreshed');
+    addAfterRead = true;
+    await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText('Unable to save channel groups');
+    expect(attempts).toEqual([{ override: 'false', group: expect.objectContaining({ id: 'g-1', revision: groups[0].revision }) }]);
+    expect(groups.map(g => g.id)).toContain('concurrent');
+});
+
+test('a batch import skips a newly claimed ID and continues with the next file', async ({ page }) => {
+    const created: string[] = [];
+    await setup(page, {
+        'GET /channels/claimed': { channel: { id: 'claimed', name: 'Created elsewhere' } },
+        'POST /channels': (req: any) => { created.push(req.postData()); return true; }
+    });
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Import Channel', exact: true }).click();
+    await (await chooser).setFiles(['claimed', 'available'].map(id => ({
+        name: id + '.xml', mimeType: 'application/xml', buffer: Buffer.from(importChannelContent('xml', id, id))
+    })));
+    const error = page.getByRole('dialog', { name: 'Error', exact: true });
+    await expect(error).toContainText('A channel with this ID now exists');
+    expect(created).toHaveLength(0);
+    await error.locator('.modal-foot').getByRole('button', { name: 'Close', exact: true }).click();
+    await expect.poll(() => created.length).toBe(1);
+    expect(created[0]).toContain('<id>available</id>');
+});
+
+test('membership-only group import identifies missing channels after saving the remaining members', async ({ page }) => {
+    const writes = await setup(page);
+    await importFile(page, groupXml('partial', 'Partial', '<channel><id>missing</id></channel><channel><id>c-stopped</id></channel>'));
+    await expect(page.getByText('Group import skipped missing channel IDs: missing', { exact: true })).toBeVisible();
+    const group = writes[0].parts.channelGroups.set.channelGroup.find((g: Model) => g.id === 'partial');
+    expect(group.channels.channel).toEqual([{ id: 'c-stopped' }]);
+});
+
+test('a rejected group import retries against the latest inventory while preserving a new group', async ({ page }) => {
+    const groups = existingGroups();
+    const attempts: { override: string | null; ids: string[] }[] = [];
+    await setup(page, {
+        'GET /channelgroups': () => ({ list: { channelGroup: groups } }),
+        'POST /channelgroups/_bulkUpdate': async (req: any) => {
+            const form = await page.evaluate(() => (window as any).__importForms.shift());
+            const ids = form.channelGroups.set.channelGroup.map((g: Model) => g.id);
+            attempts.push({ override: new URL(req.url()).searchParams.get('override'), ids });
+            if (attempts.length > 1) return true;
+            groups.push({ ...groups[0], id: 'concurrent', name: 'Created elsewhere' });
+            return false;
+        }
+    });
+    await importFile(page, groupXml('backup', 'Restored'));
+    const dialog = page.getByRole('dialog', { name: 'Select an Option' });
+    await expect(dialog).toContainText('modified since you last refreshed');
+    await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+    await expect.poll(() => attempts).toEqual([
+        { override: 'false', ids: ['g-1', 'backup'] },
+        { override: 'false', ids: ['g-1', 'concurrent', 'backup'] }
+    ]);
+});

@@ -332,3 +332,32 @@ test('a clean editor exports its opened channel with the chosen library definiti
     expect(xml).toContain('<code>return 17;</code>');
     expect(catalogBodies).toBe(1);
 });
+
+test('export saves a channel disabled when its only form error is a blank mapper variable', async ({ page }) => {
+    const saved = makeChannel('blank-mapper');
+    saved.sourceConnector.transformer.elements = {
+        'com.mirth.connect.plugins.mapper.MapperStep': { name: 'Map field', sequenceNumber: 0, enabled: true, variable: '', mapping: 'msg' }
+    };
+    const enabled: boolean[] = [];
+    await mockEngine(page, {
+        'GET /channels/blank-mapper': () => fixtureXml('channel', saved),
+        'PUT /channels/blank-mapper': (req: any) => {
+            const channel = req.postDataJSON().channel;
+            enabled.push(channel.exportData.metadata.enabled);
+            Object.assign(saved, channel);
+            return true;
+        }
+    });
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    await page.goto('/channels/blank-mapper/edit');
+    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
+    await page.locator('.view-body input[type=text]').first().fill('Missing mapping variable');
+    await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Select an Option' }).getByRole('button', { name: 'Yes', exact: true }).click();
+    const validation = page.getByRole('dialog', { name: 'Error(s)', exact: true });
+    await expect(validation).toContainText('The variable name cannot be blank.');
+    expect(enabled).toEqual([false]);
+    const download = page.waitForEvent('download');
+    await validation.getByRole('button', { name: 'Close', exact: true }).last().click();
+    expect(await readFile((await (await download).path())!, 'utf8')).toContain('<enabled>false</enabled>');
+});

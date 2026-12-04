@@ -271,3 +271,67 @@ test('a pending removal is saved before switching to the flat channel view', asy
     await expect(flat).toBeChecked();
     expect(saved).toBe(true);
 });
+
+test('Enable resolves shared JMS settings and ignores a disabled destination’s invalid response transformer', async ({ page }) => {
+    const saved: string[][] = [];
+    const xml = `<list><channel><id>shared</id><name>Shared settings</name>
+        <exportData><metadata><enabled>false</enabled></metadata></exportData><destinationConnectors>
+        <connector><name>First</name><transportName>JMS Sender</transportName><enabled>true</enabled>
+        <properties><useJndi>false</useJndi><connectionFactoryClass>Factory</connectionFactoryClass>
+        <destinationName>queue</destinationName><template>message</template></properties></connector>
+        <connector><name>Second</name><transportName>JMS Sender</transportName><enabled>true</enabled>
+        <properties reference="../../connector/properties"/></connector>
+        <connector><name>Disabled</name><transportName>JMS Sender</transportName><enabled>false</enabled>
+        <responseTransformer><elements><com.mirth.connect.plugins.mapper.MapperStep><variable/>
+        </com.mirth.connect.plugins.mapper.MapperStep></elements></responseTransformer></connector>
+        </destinationConnectors></channel></list>`;
+    await mockEngine(page, {
+        'GET /channels': xml,
+        'POST /channels/_setEnabled': (req: any) => { saved.push(new URLSearchParams(req.postData()).getAll('channelId')); return ''; }
+    });
+    await page.goto('/channels');
+    await page.getByRole('gridcell', { name: 'Shared settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Enable Channel', exact: true }).click();
+    await expect.poll(() => saved).toEqual([['shared']]);
+});
+
+test('Enable validates the current source filter, nested mapper and destination response script before writing', async ({ page }) => {
+    let writes = 0;
+    const channel = { id: 'rules', name: 'Review forms', exportData: { metadata: { enabled: false } } };
+    const stepType = 'com.mirth.connect.plugins.javascriptstep.JavaScriptStep';
+    const edited = {
+        ...channel,
+        sourceConnector: {
+            name: 'Source',
+            filter: { elements: { 'com.mirth.connect.plugins.rulebuilder.RuleBuilderRule': { name: 'Filter', sequenceNumber: 0, field: '' } } },
+            transformer: { elements: {
+                'com.mirth.connect.model.IteratorStep': {
+                    name: 'Iterator', properties: { indexVariable: 'i', children: {
+                        'com.mirth.connect.plugins.mapper.MapperStep': { sequenceNumber: 0, name: 'Mapper', variable: '' }
+                    } }
+                },
+                [stepType]: { sequenceNumber: 1, name: 'Compute', script: 'compute(' }
+            } }
+        },
+        destinationConnectors: { connector: {
+            name: 'Outbound', enabled: true,
+            responseTransformer: { elements: { [stepType]: { sequenceNumber: 0, name: 'Response', script: 'broken(' } } }
+        } }
+    };
+    await mockEngine(page, {
+        'GET /channels': { list: { channel } },
+        'GET /channels?channelId=rules': { list: { channel: edited } },
+        'POST /javascript/_validate': (req: any) => ({ error: req.postData() === 'compute(' ? 'Invalid source script' : 'Invalid response script' }),
+        'POST /channels/_setEnabled': () => { writes++; return ''; }
+    });
+    await page.goto('/channels');
+    await page.getByRole('gridcell', { name: 'Review forms', exact: true }).click();
+    await page.getByRole('button', { name: 'Enable Channel', exact: true }).click();
+    const errors = page.getByRole('dialog', { name: 'Error(s)', exact: true });
+    await expect(errors).toContainText('The field cannot be blank.');
+    await expect(errors).toContainText('The variable name cannot be blank.');
+    await expect(errors).toContainText('response transformer step 0 ("Response")');
+    await expect(errors).toContainText('Invalid source script');
+    await expect(errors).toContainText('Invalid response script');
+    expect(writes).toBe(0);
+});
