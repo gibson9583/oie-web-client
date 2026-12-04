@@ -437,7 +437,50 @@ test('export saves a channel disabled when its only form error is a blank mapper
     expect(await readFile((await (await download).path())!, 'utf8')).toContain('<enabled>false</enabled>');
 });
 
-test('Export → Save keeps unrepresentable processing threads in the draft', async ({ page }) => {
+test('Export → Save disables a polling channel after its last Cron Job is removed without Web Support', async ({ page }) => {
+    const reader = CASES.find(connector => connector.name === 'File Reader')!;
+    const saved = makeChannel('last-cron', { source: { transportName: reader.name, properties: reader.properties() } });
+    const poll = saved.sourceConnector.properties.pollConnectorProperties;
+    poll.pollingType = 'CRON';
+    poll.cronJobs = { cronProperty: { expression: '0 0 12 ? * MON-FRI' } };
+    saved.exportData = { metadata: { enabled: true } };
+    const writes: { enabled: boolean; cronJobs: unknown }[] = [];
+    await mockEngine(page, {
+        'GET /webplugins': { __status: 404 },
+        'GET /extensions/websupport/webplugins': { __status: 404 },
+        'GET /channels/last-cron': () => fixtureXml('channel', saved),
+        'PUT /channels/last-cron': (request: any) => {
+            const channel = request.postDataJSON().channel;
+            writes.push({
+                enabled: channel.exportData.metadata.enabled,
+                cronJobs: channel.sourceConnector.properties.pollConnectorProperties.cronJobs
+            });
+            Object.assign(saved, channel);
+            return true;
+        }
+    });
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    await page.goto('/channels/last-cron/edit');
+    const warning = page.getByRole('dialog').filter({ hasText: 'The Web Support plugin is not installed' });
+    await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
+    await page.getByRole('tab', { name: 'Source', exact: true }).click();
+    const expression = page.getByPlaceholder('Cron expression (e.g. 0 */5 * ? * *)');
+    await expect(expression).toHaveValue('0 0 12 ? * MON-FRI');
+    await page.locator('.field').filter({ has: expression }).getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(expression).toHaveCount(0);
+    await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
+    const download = page.waitForEvent('download');
+    await page.getByRole('dialog', { name: 'Select an Option' }).getByRole('button', { name: 'Yes', exact: true }).click();
+    await expect.poll(() => writes).toEqual([{ enabled: false, cronJobs: null }]);
+    const validation = page.getByRole('dialog', { name: 'Error(s)', exact: true });
+    await expect(validation).toContainText('Add at least one Cron Job.');
+    await validation.getByRole('button', { name: 'Close', exact: true }).last().click();
+    const xml = await readFile((await (await download).path())!, 'utf8');
+    expect(xml).toMatch(/<metadata>[^]*?<enabled>false<\/enabled>[^]*?<\/metadata>/);
+});
+
+test('Export → Save and Save Changes keep unrepresentable processing threads in the draft', async ({ page }) => {
     const saved = makeChannel('thread-range');
     saved.exportData = { metadata: { enabled: true } };
     const writes: number[] = [];
@@ -470,8 +513,7 @@ test('Export → Save keeps unrepresentable processing threads in the draft', as
     await expect(threads).toHaveValue('1.5');
 
     await threads.fill('2147483648');
-    await exportButton.click();
-    await yes.click();
+    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
     await expect(blocked).toContainText('Max Processing Threads must be a whole number');
     expect(writes).toEqual([]);
     expect(downloads).toBe(0);
@@ -488,7 +530,7 @@ test('Export → Save keeps unrepresentable processing threads in the draft', as
     expect(xml).toMatch(/<metadata>[^]*?<enabled>true<\/enabled>[^]*?<\/metadata>/);
 });
 
-test('Export → Save blocks polling intervals that the engine cannot reload', async ({ page }) => {
+test('Export → Save blocks oversized polling intervals while retaining the 24-hour warning', async ({ page }) => {
     const reader = CASES.find(connector => connector.name === 'File Reader')!;
     const saved = makeChannel('poll-range', { source: { transportName: reader.name, properties: reader.properties() } });
     saved.exportData = { metadata: { enabled: true } };
@@ -539,13 +581,125 @@ test('Export → Save blocks polling intervals that the engine cannot reload', a
     await mode.selectOption('INTERVAL');
     await expect(interval).toHaveValue('1200');
 
-    await interval.fill('1');
+    await interval.fill('24');
     await exportButton.click();
-    const download = page.waitForEvent('download');
     await yes.click();
+    const validation = page.getByRole('dialog', { name: 'Error(s)', exact: true });
+    await expect(validation).toContainText('Polling Frequency must be greater than zero and less than 24 hours.');
+    expect(writes).toEqual([{ enabled: false, frequency: 86_400_000 }]);
+    const download = page.waitForEvent('download');
+    await validation.getByRole('button', { name: 'Close', exact: true }).last().click();
     const xml = await readFile((await (await download).path())!, 'utf8');
-    expect(writes).toEqual([{ enabled: true, frequency: 3_600_000 }]);
-    expect(xml).toContain('<pollingFrequency>3600000</pollingFrequency>');
+    expect(xml).toContain('<pollingFrequency>86400000</pollingFrequency>');
+    expect(xml).toMatch(/<metadata>[^]*?<enabled>false<\/enabled>[^]*?<\/metadata>/);
+});
+
+test('Export → Save preserves unrepresentable TIME fields and saves invalid clock times disabled', async ({ page }) => {
+    const reader = CASES.find(connector => connector.name === 'File Reader')!;
+    const saved = makeChannel('time-range', { source: { transportName: reader.name, properties: reader.properties() } });
+    saved.exportData = { metadata: { enabled: true } };
+    const writes: { enabled: boolean; hour: number; minute: number }[] = [];
+    await mockEngine(page, {
+        'GET /channels/time-range': () => fixtureXml('channel', saved),
+        'PUT /channels/time-range': (request: any) => {
+            const channel = request.postDataJSON().channel;
+            const poll = channel.sourceConnector.properties.pollConnectorProperties;
+            writes.push({ enabled: channel.exportData.metadata.enabled, hour: poll.pollingHour, minute: poll.pollingMinute });
+            Object.assign(saved, channel);
+            return true;
+        }
+    });
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    await page.goto('/channels/time-range/edit');
+    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
+    await page.getByRole('tab', { name: 'Source', exact: true }).click();
+    const mode = page.locator('.field:has(> label:text-is("Schedule Type")) select');
+    const hour = page.locator('.field:has(> label:text-is("Hour (0-23)")) input');
+    const minute = page.locator('.field:has(> label:text-is("Minute (0-59)")) input');
+    const exportButton = page.getByRole('button', { name: 'Export Channel', exact: true });
+    const yes = page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'Yes', exact: true });
+    const blocked = page.getByRole('dialog', { name: 'Cannot Save Channel', exact: true });
+    let downloads = 0;
+    page.on('download', () => { downloads++; });
+    await mode.selectOption('TIME');
+    await hour.fill('1.5');
+    await exportButton.click();
+    await yes.click();
+    await expect.poll(async () => ({ writes, blocked: await blocked.isVisible() })).toEqual({ writes: [], blocked: true });
+    await expect(blocked).toContainText('Polling Hour must be a whole number');
+    await blocked.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(hour).toHaveValue('1.5');
+
+    await hour.fill('25');
+    await minute.fill('2147483648');
+    await mode.selectOption('INTERVAL');
+    await expect(minute).toHaveCount(0);
+    await exportButton.click();
+    await yes.click();
+    await expect(blocked).toContainText('Polling Minute must be a whole number');
+    expect(writes).toEqual([]);
+    expect(downloads).toBe(0);
+    await blocked.getByRole('button', { name: 'OK', exact: true }).click();
+    await mode.selectOption('TIME');
+    await expect(minute).toHaveValue('2147483648');
+
+    await minute.fill('59');
+    await exportButton.click();
+    await yes.click();
+    const validation = page.getByRole('dialog', { name: 'Error(s)', exact: true });
+    await expect(validation).toContainText('Polling Time must use an hour from 0 to 23 and a minute from 0 to 59.');
+    expect(writes).toEqual([{ enabled: false, hour: 25, minute: 59 }]);
+    const disabledDownload = page.waitForEvent('download');
+    await validation.getByRole('button', { name: 'Close', exact: true }).last().click();
+    const disabledXml = await readFile((await (await disabledDownload).path())!, 'utf8');
+    expect(disabledXml).toContain('<pollingHour>25</pollingHour>');
+    expect(disabledXml).toMatch(/<metadata>[^]*?<enabled>false<\/enabled>[^]*?<\/metadata>/);
+
+    await hour.fill('23');
+    await exportButton.click();
+    const corrected = page.waitForEvent('download');
+    await yes.click();
+    expect(await readFile((await (await corrected).path())!, 'utf8')).toContain('<pollingHour>23</pollingHour>');
+    expect(writes[1]).toEqual({ enabled: false, hour: 23, minute: 59 });
+    await expect(validation).toHaveCount(0);
+});
+
+test('Export → Save validates the Active Time and weekly days configured in the source form', async ({ page }) => {
+    const reader = CASES.find(connector => connector.name === 'File Reader')!;
+    const saved = makeChannel('advanced-poll', { source: { transportName: reader.name, properties: reader.properties() } });
+    saved.exportData = { metadata: { enabled: true } };
+    const writes: boolean[] = [];
+    await mockEngine(page, {
+        'GET /channels/advanced-poll': () => fixtureXml('channel', saved),
+        'PUT /channels/advanced-poll': (request: any) => {
+            const channel = request.postDataJSON().channel;
+            writes.push(channel.exportData.metadata.enabled);
+            Object.assign(saved, channel);
+            return true;
+        }
+    });
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    await page.goto('/channels/advanced-poll/edit');
+    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
+    await page.getByRole('tab', { name: 'Source', exact: true }).click();
+    await page.getByRole('button', { name: 'Advanced Settings', exact: true }).click();
+    await page.getByRole('radio', { name: 'Range', exact: true }).check();
+    const range = page.locator('.field:has(> label:text-is("Time Range (Start - End, H:M 24h)")) input');
+    await expect(range.nth(0)).toHaveValue('8');
+    await range.nth(2).fill('8');
+    for (const day of ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']) {
+        await page.getByTitle(day, { exact: true }).getByRole('checkbox').uncheck();
+    }
+    await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'Yes', exact: true }).click();
+    await expect.poll(() => writes).toEqual([false]);
+    const validation = page.getByRole('dialog', { name: 'Error(s)', exact: true });
+    await expect(validation).toContainText('Select at least one active day of the week.');
+    await expect(validation).toContainText('Within the same hour, Active Time must end after it starts.');
+    const download = page.waitForEvent('download');
+    await validation.getByRole('button', { name: 'Close', exact: true }).last().click();
+    const xml = await readFile((await (await download).path())!, 'utf8');
+    expect(xml).toMatch(/<metadata>[^]*?<enabled>false<\/enabled>[^]*?<\/metadata>/);
 });
 
 for (const settings of [

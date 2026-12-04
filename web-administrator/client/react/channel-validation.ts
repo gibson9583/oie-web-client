@@ -1,6 +1,9 @@
 import { platform } from '@oie/web-shell';
 import { asBool } from '../connectors/forms.js';
+import { asList } from '../core/api.js';
+import { decodeJavaInt } from '../core/channel-save.js';
 import { destinationsOf, elementsToArray } from '../core/oie.js';
+import { isValidQuartzCron } from '../core/quartz-cron.js';
 import { validateScript } from '../core/serialize.js';
 import { generateElementScript } from '../core/step-script.js';
 import { childrenOf, elementFieldErrors, hydrateChildren } from './filter-transformer-validation.js';
@@ -22,8 +25,63 @@ export function connectorFormErrors(channel: any) {
     return errors;
 }
 
+const validPollingTime = (hour: number, minute: number) => hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59;
+
+function sourceSettingsErrors(connector: any): string {
+    const properties = connector?.properties;
+    if (!properties) return '';
+    const errors: string[] = [];
+    // Older models may omit these values. Use the editor and engine defaults
+    // for missing settings while preserving an explicitly stored zero.
+    const threads = decodeJavaInt(properties.sourceConnectorProperties?.processingThreads ?? 1);
+    if (!(threads > 0)) errors.push('Max Processing Threads must be greater than zero.');
+    const poll = properties.pollConnectorProperties;
+    const type = poll?.pollingType ?? 'INTERVAL';
+    if (poll && type === 'INTERVAL') {
+        const frequency = decodeJavaInt(poll.pollingFrequency ?? 5000);
+        if (!(frequency > 0 && frequency < 86_400_000)) {
+            errors.push('Polling Frequency must be greater than zero and less than 24 hours.');
+        }
+    }
+    if (poll && type === 'TIME'
+        && !validPollingTime(decodeJavaInt(poll.pollingHour ?? 0), decodeJavaInt(poll.pollingMinute ?? 0))) {
+        errors.push('Polling Time must use an hour from 0 to 23 and a minute from 0 to 59.');
+    }
+    const advanced = poll?.pollConnectorPropertiesAdvanced;
+    if (advanced && (type === 'INTERVAL' || type === 'TIME')) {
+        const inactiveDays = asList(advanced.inactiveDays?.boolean);
+        // Java Calendar indexes Sunday through Saturday as 1 through 7.
+        if (asBool(advanced.weekly ?? true) && [1, 2, 3, 4, 5, 6, 7].every(day => asBool(inactiveDays[day]))) {
+            errors.push('Select at least one active day of the week.');
+        }
+        if (type === 'INTERVAL' && !asBool(advanced.allDay ?? true)) {
+            const startHour = decodeJavaInt(advanced.startingHour ?? 8);
+            const startMinute = decodeJavaInt(advanced.startingMinute ?? 0);
+            const endHour = decodeJavaInt(advanced.endingHour ?? 17);
+            const endMinute = decodeJavaInt(advanced.endingMinute ?? 0);
+            if (!validPollingTime(startHour, startMinute) || !validPollingTime(endHour, endMinute)) {
+                errors.push('Active Time must use hours from 0 to 23 and minutes from 0 to 59.');
+            } else if (startHour === endHour && startMinute >= endMinute) {
+                // TriggerFactory treats an earlier end hour as an overnight
+                // window. It does not do that for two times in the same hour.
+                errors.push('Within the same hour, Active Time must end after it starts.');
+            }
+        }
+    }
+    if (type === 'CRON') {
+        const jobs = asList<{ expression?: string }>(poll.cronJobs?.cronProperty);
+        if (!jobs.length) errors.push('Add at least one Cron Job.');
+        for (const [index, job] of jobs.entries()) {
+            if (!isValidQuartzCron(job?.expression)) errors.push(`Cron Job ${index + 1} must have a valid Quartz cron expression.`);
+        }
+    }
+    if (!errors.length) return '';
+    return `Error in the form for connector "${connector.transportName}":\n${errors.join('\n')}\n\n`;
+}
+
 export async function validateChannelForms(channel: any, assertSession: () => void): Promise<string> {
-    let errors = connectorFormErrors(channel).map(error => `Error in the form for connector "${error.transport}".\n\n`).join('');
+    let errors = sourceSettingsErrors(channel.sourceConnector);
+    errors += connectorFormErrors(channel).map(error => `Error in the form for connector "${error.transport}".\n\n`).join('');
     async function checkElements(connector: any, key: 'filter' | 'transformer' | 'responseTransformer') {
         const elements = elementsToArray(connector?.[key]?.elements);
         hydrateChildren(elements);
