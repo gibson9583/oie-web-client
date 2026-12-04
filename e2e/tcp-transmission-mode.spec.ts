@@ -63,8 +63,8 @@ async function openPanel(page: Page, name: string, initialMode: Record<string, u
         await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
         await expect.poll(() => writes.length).toBe(count + 1);
         if (failure) {
-            const dialog = page.getByRole('dialog', { name: failure === 'http' ? 'Error' : 'Channel Modified', exact: true });
-            await dialog.getByRole('button', { name: failure === 'http' ? 'Close' : 'Cancel', exact: true }).last().click();
+            const dialog = page.getByRole('dialog', { name: failure === 'http' ? 'Error' : 'Select an Option', exact: true });
+            await dialog.getByRole('button', { name: failure === 'http' ? 'Close' : 'No', exact: true }).last().click();
         }
         await expect(page.locator('.content-row')).not.toHaveAttribute('inert');
         return writes[count];

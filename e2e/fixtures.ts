@@ -80,7 +80,7 @@ export const DEFAULT_FIXTURES = {
     'PUT /channels/*': true,
     'GET /channels': { list: { channel: SAMPLE_CHANNELS } },
     'GET /channels/idsAndNames': {},
-    'GET /channelgroups': '',
+    'GET /channelgroups': { list: { channelGroup: [] } },
 
     // Users view.
     'GET /users': { list: { user: SAMPLE_USERS } },

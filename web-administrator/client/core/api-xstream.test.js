@@ -37,7 +37,7 @@ const template = freezeTree({
     properties: {
         '@class': 'com.mirth.connect.model.codetemplates.BasicCodeTemplateProperties',
         type: 'FUNCTION',
-        code: '/** delivery — café */\nfunction status() { return $("ETOR.Id") + "<>&\\\""; }\r\n',
+        code: '/** delivery — café */\nfunction status() { return $("ETOR.Id") + "<>&\\\""; }\n',
         '@version': '4.5.2'
     }
 });
@@ -104,6 +104,23 @@ for (const send of [
 await api.codeTemplates.update(template.id, template, false);
 assertAttributesFirst(JSON.parse(request.body));
 assert.deepEqual(JSON.parse(request.body), { codeTemplate: template });
+const nativeTemplate = { ...template, properties: { ...template.properties, code: '// FIELD\u001f&\r\nnext' } };
+const nativeLibrary = { ...libraries[0], description: 'before\rafter' };
+await api.codeTemplates.bulkUpdate([nativeLibrary], [nativeTemplate], [], [], false);
+for (const [field, xml] of [
+    ['updatedCodeTemplates', '<code>// FIELD&#31;&amp;&#13;&#10;next</code>'],
+    ['libraries', '<description>before&#13;after</description>']
+]) {
+    const blob = request.body.get(field);
+    assert.equal(blob.type, 'application/xml');
+    assert.ok((await blob.text()).includes(xml));
+}
+await api.codeTemplates.update(template.id, nativeTemplate);
+assert.equal(new Headers(request.headers).get('Content-Type'), 'application/xml');
+assert.ok(request.body.includes('<code>// FIELD&#31;&amp;&#13;&#10;next</code>'));
+await api.codeTemplates.updateLibraries([nativeLibrary]);
+assert.equal(new Headers(request.headers).get('Content-Type'), 'application/xml');
+assert.ok(request.body.includes('<description>before&#13;after</description>'));
 const groups = freezeTree([{
     id: 'group-1', name: 'Group', revision: 1,
     channels: { channel: [{ id: 'channel-1', '@version': '4.5.2' }] }, '@version': '4.5.2'

@@ -8,6 +8,7 @@ function fieldsByModel(fields) {
 }
 const primitiveFields = fieldsByModel({
     channel: 'revision nextMetaDataId',
+    channelGroup: 'revision',
     iteratorRuleProperties: 'intersectIterations breakEarly',
     connector: 'metaDataId enabled waitForPrevious',
     channelProperties: 'clearGlobalChannelMap encryptData encryptAttachments encryptCustomMetaData storeAttachments' +
@@ -68,6 +69,7 @@ const primitiveFields = fieldsByModel({
 // String stays '', and XStream attributes on a collection remain an object.
 const collectionFields = fieldsByModel({
     channel: 'destinationConnectors',
+    channelGroup: 'channels',
     iteratorRuleProperties: 'prefixSubstitutions children',
     iteratorStepProperties: 'prefixSubstitutions children',
     channelProperties: 'metaDataColumns resourceIds',
@@ -109,6 +111,7 @@ const collectionFields = fieldsByModel({
 const modelByPath = new Map(Object.entries({
     'com.mirth.connect.model.IteratorRule/properties': 'iteratorRuleProperties',
     'com.mirth.connect.model.IteratorStep/properties': 'iteratorStepProperties',
+    'channelGroup/lastModified': 'lastModified',
     'channel/sourceConnector': 'connector',
     'channel/exportData': 'exportData',
     'channelTags/channelTag': 'channelTag',
@@ -135,8 +138,8 @@ const modelByPath = new Map(Object.entries({
 }));
 function modelOf(node) {
     const owner = node.parentElement?.tagName;
-    if (node.tagName === 'channel' && (!owner || owner === 'list'))
-        return 'channel';
+    if ((!owner || owner === 'list') && ['channel', 'channelGroup', 'codeTemplate', 'codeTemplateLibrary'].includes(node.tagName))
+        return node.tagName;
     return node.getAttribute('class') ?? modelByPath.get(owner + '/' + node.tagName)
         ?? (node.tagName.includes('.') ? node.tagName : '');
 }
@@ -210,10 +213,37 @@ export function parseChannelXml(xml) {
         channelTagElements(tags);
     return channel;
 }
+const responseName = (name, parent) => name === 'responseVariable' && parent === 'sourceConnectorProperties'
+    || name === 'variable' && parent === 'com.mirth.connect.plugins.mapper.MapperStep';
+const hasResponseName = (value, test, parent = '') => Array.isArray(value)
+    ? value.some(item => hasResponseName(item, test, parent))
+    : !!value && typeof value === 'object' && Object.entries(value).some(([key, child]) => responseName(key, parent) && test(child) || hasResponseName(child, test, key));
+/** Response names must be reloadable even when the channel is written as native XML. */
+export function assertReloadableChannelResponseNames(channel) {
+    if (hasResponseName(channel, value => typeof value === 'string' && /[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/u.test(value))) {
+        throw new Error('This response name contains a character the engine cannot reload. Choose a different response name.');
+    }
+}
 export function parseChannelListXml(xml) {
     const root = channelRoot(xml);
     if (root.tagName !== 'list' || Array.from(root.childNodes).some(node => (node.nodeType === 3 || node.nodeType === 4) && node.textContent?.trim())) {
         throw new Error('Engine returned invalid channel list XML.');
     }
     return Array.from(root.children, readChannel);
+}
+/** Group backups and live inventories use the same XStream document. Validate
+    every member before it can be used in a whole-inventory update. */
+export function readChannelGroupDocument(xml) {
+    const doc = parseMessageDocument(xml);
+    const root = doc.documentElement;
+    const groups = root.tagName === 'channelGroup' ? [root] : Array.from(root.children);
+    if ((root.tagName !== 'channelGroup' && root.tagName !== 'list')
+        || (root.tagName === 'list' && Array.from(root.childNodes).some(node => (node.nodeType === 3 || node.nodeType === 4) && node.textContent?.trim()))
+        || groups.some(group => group.tagName !== 'channelGroup' || !group.querySelector(':scope > id')?.textContent)) {
+        throw new Error('Engine returned invalid channel group XML.');
+    }
+    return { doc, groups };
+}
+export function parseChannelGroupListXml(xml) {
+    return readChannelGroupDocument(xml).groups.map(group => readXStreamElement(group, channelScalar));
 }

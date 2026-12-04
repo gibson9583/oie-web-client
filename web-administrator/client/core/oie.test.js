@@ -18,7 +18,7 @@ function eq(label, got, want) {
 
 // A representative HL7 template using real CR separators, plus a non-ASCII char
 // to exercise UTF-8 handling.
-const HL7 = 'MSH|^~\\&|EPIC|Süd\rPID|1||123^^^^MR\rOBX|1|NM|x||5';
+const HL7 = '\uFEFFMSH|^~\\&|EPIC|Süd\rPID|1||123^^^^MR\rOBX|1|NM|x||5';
 // Independent reference base64 (Node Buffer) — also cross-checks the btoa-based
 // encoder in oie.js produces standard, byte-identical base64.
 const b64 = Buffer.from(HL7, 'utf8').toString('base64');

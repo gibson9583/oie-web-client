@@ -480,8 +480,13 @@ for (const empty of [false, true]) {
             await expect(name(page, 'Demo Stopped')).toHaveCount(0);
             await expect(page.getByRole('button', { name: 'Clone Channel', exact: true })).toHaveCount(0);
             await expect(page.locator('.view-body [aria-selected="true"]')).toHaveCount(0);
-            if (empty) await expect(name(page, 'No channels')).toBeVisible();
-            else await expect(name(page, 'Demo Started')).toBeVisible();
+            if (empty) {
+                await expect(name(page, 'Demo Started')).toHaveCount(0);
+                await expect(page.locator('.filterbar .counts')).toContainText('0 Channels');
+                // The group read succeeded independently; its row remains usable.
+                await name(page, '[Cached group]').click();
+                await expect(page.getByRole('button', { name: 'Export Group', exact: true })).toBeVisible();
+            } else await expect(name(page, 'Demo Started')).toBeVisible();
         } finally { held.release(); }
     });
 }
@@ -649,7 +654,12 @@ test('a group remains selected during refresh and actions use its refreshed memb
         'GET /channels/idsAndNames': { map: { entry: [
             { string: ['c-started', 'Demo Started'] }, { string: ['c-stopped', 'Demo Stopped'] },
         ] } },
-        'POST /channels/*/enabled/false': (request: Request) => { writes.push(new URL(request.url()).pathname); return ''; },
+        'POST /channels/_setEnabled': (request: Request) => {
+            const form = new URLSearchParams(request.postData() ?? '');
+            expect(form.get('enabled')).toBe('false');
+            writes.push(...form.getAll('channelId'));
+            return '';
+        },
     });
     try {
         await page.goto('/channels');
@@ -676,7 +686,7 @@ test('a group remains selected during refresh and actions use its refreshed memb
         await page.keyboard.press('Escape');
         await page.getByRole('button', { name: 'Disable Channel', exact: true }).click();
         await expect.poll(() => writes.length).toBe(1);
-        expect(writes).toEqual(['/api/channels/c-stopped/enabled/false']);
+        expect(writes).toEqual(['c-stopped']);
     } finally { held.release(); }
 });
 

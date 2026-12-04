@@ -1,9 +1,11 @@
 import { describeTargets } from '../action-targets.js';
 import { loadErrorMessage } from '../load-error.js';
-import { channelEditState, loadChannelForEdit } from '../../core/channel-save.js';
+import { channelEditState, loadChannelForEdit, sourceIntegerProblems } from '../../core/channel-save.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
 import { channelEditorOrigin } from '../channel-editor-return.js';
 import { persistChannelEdits, confirmLibraryOverwrite, channelSessionActive } from '../channel-persistence.js';
+import { alertWarning, channelValidationError, optionYesNo } from '../channel-dialogs.js';
+import { alertThrowable } from '../channel-transfer-error.js';
 import { channelDependencyState, copyLibrarySelection, copyDependencySelection, dependencySelection, librarySelection, refreshLibraryChoices, refreshDependencyChoices, hasDependencyChanges, hasLibraryChanges, persistChannelDependencies, persistLibraryAssociations } from '../../core/channel-dependencies.js';
 /*
  * Channel editor — parity with the Swing Administrator's channel setup pane,
@@ -55,6 +57,7 @@ import { getPref } from '../../core/prefs.js';
 import { dataTypeDef, dataTypeList, normalizeDataTypeProperties } from '../../datatypes/index.js';
 import { DataTypePropertiesEditor } from '../../datatypes/props-editor.jsx';
 import { platform } from '@oie/web-shell';
+import { validateChannelForms, connectorFormErrors } from '../channel-validation.js';
 import { ViewTasks, mountReact } from '../mount.jsx';
 import { DomTabs } from '../dom-tabs.jsx';
 import { PluginSlot } from '../plugin-slot.jsx';
@@ -2610,6 +2613,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     const activeTabRef = useRef(activeTab);
     const mountedRef = useRef(true);
     const sourceImportingRef = useRef(false);
+    const exportingRef = useRef(false);
     useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
     const [sourceImportRevision, bumpSourceImportRevision] = useReducer((revision: number) => revision + 1, 0);
     const setActiveTab = (label: string) => {
@@ -2719,20 +2723,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
 
     // Per-connector required-field validation (Swing's per-panel checkProperties).
     function validateConnectors() {
-        const out: any[] = [];
-        const run = (connector: any, mode: any, label: any) => {
-            if (!connector || !connector.transportName) return;
-            const def = platform.connectorPanel(connector.transportName as string, mode as any);
-            if (!def || typeof def.validate !== 'function') return;
-            for (const err of (def.validate(connector.properties) || [])) out.push(`${label}: ${err.label} is required.`);
-        };
-        run(channel.sourceConnector, 'SOURCE', `Source (${channel.sourceConnector?.transportName || 'Source'})`);
-        for (const d of oie.destinationsOf(channel)) {
-            if (d && (d.enabled === false || (d.enabled as any) === 'false')) continue;
-            const label = d.name ? `${d.name} (${d.transportName})` : (d.transportName || 'Destination');
-            run(d, 'DESTINATION', label);
-        }
-        return out;
+        return connectorFormErrors(channel).flatMap(({ label, fields }) => fields.map(field => `${label}: ${field} is required.`));
     }
 
     function clearFieldHighlights() {
@@ -2762,10 +2753,19 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
 
     function save() { return withEditorSave(saveUnlocked); }
 
-    async function saveUnlocked() {
+    async function saveUnlocked(forExport = false) {
         const isCurrent = channelSessionActive();
         if (!isCurrent()) return false;
-        const problems = [...oie.validateChannel(channel), ...validateConnectors()];
+        const assertCanSave = forExport ? () => {
+            if (!platform.checkTask('channelEdit', 'doSaveChannel')) throw Object.assign(new Error('Forbidden'), { status: 403 });
+        } : undefined;
+        try { assertCanSave?.(); }
+        catch (e) { await alertThrowable(e); return false; }
+        if (!channel.name) {
+            await alertWarning('Channel name cannot be empty.');
+            return false;
+        }
+        const problems = [...oie.validateChannel(channel), ...(forExport ? sourceIntegerProblems(channel) : validateConnectors())];
         if (problems.length) {
             highlightInvalidFields();
             modal({
@@ -2783,22 +2783,31 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         const nameError = await checkChannelName();
         if (!isCurrent()) return false;
         if (nameError) {
-            modal({ title: 'Cannot Save Channel', body: h('div', nameError), buttons: [{ label: 'OK' }] });
+            await alertWarning(nameError);
             return false;
         }
         try {
+            const validationMessage = forExport ? await validateChannelForms(channel, captureEngineSession()) : '';
+            if (!isCurrent()) return false;
+            if (validationMessage) {
+                highlightInvalidFields();
+                channel.exportData ??= {};
+                channel.exportData.metadata ??= {};
+                channel.exportData.metadata.enabled = false;
+            }
             // Reconcile tag membership into the channel itself so the PUT attaches
             // them (idempotent — survives a follow-up Deploy that re-saves).
             await ensureTags(tagState, channel);
             if (!isCurrent()) return false;
             applyTagsToChannel(tagState, channel, version);
-            const saved = await persistChannelEdits(channel);
+            const saved = await persistChannelEdits(channel, assertCanSave);
             if (!isCurrent() || !saved) return false;
             store.setState('editingChannelDirty', false);
-            toast(`Saved ${channel.name}`);
+            if (validationMessage) await channelValidationError('save', validationMessage);
+            if (!forExport) toast(`Saved ${channel.name}`);
             return true;
         } catch (e: any) {
-            if (isCurrent()) toast(e.message, 'error');
+            if (isCurrent()) await alertThrowable(e);
             return false;
         } finally {
             // Creation may succeed before a related dependency write fails.
@@ -2869,13 +2878,30 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     }
 
     async function exportChannel() {
+        if (exportingRef.current) return;
         let assertSession: () => void;
         try { assertSession = captureEngineSession(); } catch { return; }
+        const assertEditor = () => {
+            assertSession();
+            if (!mountedRef.current) throw new Error('Channel editor closed');
+        };
+        exportingRef.current = true;
         try {
-            await saveFile(`${channel.name || channel.id}.json`, 'application/json', () => JSON.stringify({ channel }, null, 2), assertSession);
+            if (isDirty()) {
+                const agreed = await optionYesNo('Select an Option',
+                    'This channel has been modified. You must save the channel changes before you can export. Would you like to save them now?');
+                assertEditor();
+                if (!agreed || !await withEditorSave(() => saveUnlocked(true), 'Saving channel...')) return;
+            }
+            assertEditor();
+            const { exportEditorChannel } = await import('./channels.js');
+            assertEditor();
+            await exportEditorChannel(channel, assertEditor);
         } catch (e: any) {
-            try { assertSession(); } catch { return; }
-            toast(`Export failed: ${e.message}`, 'error');
+            try { assertEditor(); } catch { return; }
+            await alertThrowable(e);
+        } finally {
+            exportingRef.current = false;
         }
     }
 

@@ -292,15 +292,63 @@ test('a reopened panel reads the saved template after its pending PUT completes'
     await expect(picker.locator('option')).toHaveText([...predefined, 'Copy']);
 });
 
-test('a sender sharing its entire property bean cannot save an empty connection template', async ({ page }) => {
-    const channel = makeChannel('shared', { destination: { transportName: 'JMS Sender', properties: CASES.find(c => c.name === 'JMS Sender')!.properties() } });
-    const owner = channel.destinationConnectors.connector[0];
-    channel.destinationConnectors.connector.push({ ...owner, metaDataId: '2', name: 'Shared sender',
-        properties: { '@reference': '../../connector/properties' } });
-    await mockEngine(page, { 'GET /channels/shared': { channel } });
+test('a sender sharing its entire property bean saves the owner’s connection template', async ({ page }) => {
+    const sender = CASES.find(c => c.name === 'JMS Sender')!;
+    const channel = makeChannel('shared', { destination: { transportName: sender.name, properties: sender.properties() } });
+    const [independent] = channel.destinationConnectors.connector;
+    independent.name = 'Independent sender';
+    independent.properties.connectionFactoryClass = 'independent.factory';
+    const owner = { ...structuredClone(independent), metaDataId: 2, name: 'Settings owner' };
+    owner.properties.connectionFactoryClass = 'owner.factory';
+    owner.properties.connectionProperties = {
+        '@class': 'linked-hash-map', entry: { string: ['brokerURL', 'tcp://owner.example.test:61616'] }
+    };
+    channel.destinationConnectors.connector.push(owner, { ...owner, metaDataId: 3, name: 'Shared sender',
+        properties: { '@class': sender.class, '@reference': '../../connector[2]/properties' } });
+    channel.nextMetaDataId = 4;
+    const writes: Request[] = [];
+    const channelWrites: Request[] = [];
+    const recordChannelWrite = (request: Request) => { channelWrites.push(request); return true; };
+    await mockEngine(page, {
+        'GET /channels/shared': fixtureXml('channel', channel),
+        'PUT /channels/shared': recordChannelWrite,
+        'POST /channels': recordChannelWrite,
+        [`GET ${path}`]: '<linked-hash-map/>',
+        [`PUT ${path}/*`]: (request: Request) => { writes.push(request); return '<set/>'; }
+    });
     await page.goto('/channels/shared/edit');
     await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
-    await page.locator('.dest-grid').getByRole('cell', { name: 'JMS Sender', exact: true }).nth(1).click();
-    await expect(page.getByText('These connection settings are shared.', { exact: false })).toBeVisible();
-    await expect(page.getByRole('combobox', { name: 'Connection Template' })).toHaveCount(0);
+    await page.getByRole('row', { name: /Shared sender/ }).getByRole('cell', { name: sender.name, exact: true }).click();
+    await expect(field(page)).toHaveValue('owner.factory');
+    const picker = page.getByRole('combobox', { name: 'Connection Template' });
+    await picker.locator('..').getByRole('button', { name: 'Save', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Save Connection Template', exact: true });
+    await dialog.getByRole('textbox').fill('Shared sender settings');
+    await dialog.getByRole('textbox').press('Enter');
+    await expect(picker).toHaveValue('Shared sender settings');
+
+    expect(writes.map(nameOf)).toEqual(['Shared sender settings']);
+    expect(new URL(writes[0].url()).pathname).toBe(`/api${path}/Shared%20sender%20settings`);
+    expect(writes[0].headers()).toMatchObject({ accept: 'application/xml', 'content-type': 'application/xml' });
+    const stored = await page.evaluate(xml => {
+        const { documentElement: root } = new DOMParser().parseFromString(xml, 'application/xml');
+        const map = root.querySelector(':scope > connectionProperties');
+        return {
+            bean: root.tagName,
+            fields: Object.fromEntries([...root.children].filter(child => child !== map).map(child => [child.tagName, child.textContent])),
+            mapClass: map?.getAttribute('class'),
+            entries: [...(map?.children ?? [])].map(entry => ({
+                tag: entry.tagName, values: [...entry.children].map(child => [child.tagName, child.textContent])
+            }))
+        };
+    }, writes[0].postData()!);
+    expect(stored).toEqual({
+        bean, fields: {
+            useJndi: 'false', jndiProviderUrl: '', jndiInitialContextFactory: '', jndiConnectionFactoryName: '',
+            connectionFactoryClass: 'owner.factory'
+        },
+        mapClass: 'linked-hash-map',
+        entries: [{ tag: 'entry', values: [['string', 'brokerURL'], ['string', 'tcp://owner.example.test:61616']] }]
+    });
+    expect(channelWrites).toHaveLength(0);
 });

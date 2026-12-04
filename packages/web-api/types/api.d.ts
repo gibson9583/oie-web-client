@@ -74,15 +74,15 @@ export interface UsersApi {
 export interface ChannelsApi {
     list(channelIds?: string | string[], pollingOnly?: boolean): Promise<WireChannel[]>;
     /** Returns the raw engine shape, or null when the engine returns no channel. */
-    get(channelId: string): Promise<WireChannel | null>;
+    get(channelId: string, captureXml?: (xml: string) => void): Promise<WireChannel | null>;
     tags(channelId: string): Promise<ChannelTag[]>;
-    create(channel: WireChannel | Channel | OieObject): Promise<Json>;
+    create(channel: WireChannel | Channel | OieObject | string): Promise<Json>;
     /**
      * `override=false` enables the engine's Swing-parity conflict check: the save
      * is rejected (body "false") when the channel changed after `startEdit` (when
      * the user opened it for editing). Callers prompt, then retry override=true.
      */
-    update(channelId: string, channel: WireChannel | Channel | OieObject, override?: boolean, startEdit?: Date | string): Promise<Json>;
+    update(channelId: string, channel: WireChannel | Channel | OieObject | string, override?: boolean, startEdit?: Date | string): Promise<Json>;
     remove(channelId: string): Promise<Json>;
     /** Map of channel id → name. */
     idsAndNames(): Promise<OieObject>;
@@ -90,6 +90,7 @@ export interface ChannelsApi {
     metaDataColumns(channelId: string): Promise<MetaDataColumn[]>;
     portsInUse(): Promise<OieObject[]>;
     setEnabled(channelId: string, enabled: boolean): Promise<Json>;
+    setEnabledMany(channelIds: string[], enabled: boolean): Promise<Json>;
     setInitialState(channelId: string, state: string): Promise<Json>;
 }
 export interface ChannelGroupsApi {
@@ -212,7 +213,7 @@ export interface SystemApi {
 export interface CodeTemplatesApi {
     libraries(includeCodeTemplates?: boolean): Promise<CodeTemplateLibrary[]>;
     list(): Promise<CodeTemplate[]>;
-    get(id: string): Promise<CodeTemplate>;
+    get(id: string): Promise<CodeTemplate | null>;
     /** `override=false` = engine revision check: rejected (body "false") when someone else saved since it was read. */
     update(id: string, codeTemplate: CodeTemplate | OieObject, override?: boolean): Promise<Json>;
     remove(id: string): Promise<Json>;
@@ -236,6 +237,9 @@ export interface DatabaseTasksApi {
 }
 export declare const auth: AuthApi;
 export declare const users: UsersApi;
+export declare function getChannelListXml(ids?: string | string[], params?: QueryParams, opts?: RequestOptions): Promise<string>;
+/** Swing gets the stored Channel, including any InvalidChannel source, from the summary. */
+export declare function getChannelSummaryXml(ids: string[]): Promise<string>;
 export declare const channels: ChannelsApi;
 export declare const channelGroups: ChannelGroupsApi;
 export declare const status: StatusApi;
@@ -246,6 +250,11 @@ export declare const events: EventsApi;
 export declare const alerts: AlertsApi;
 export declare const server: ServerApi;
 export declare const system: SystemApi;
+type TemplatePropertyDefaults = (context: {
+    version: string;
+    template: OieObject;
+}) => OieObject;
+export declare function registerTemplatePropertyDefaults(className: string, create: TemplatePropertyDefaults): void;
 export declare const codeTemplates: CodeTemplatesApi;
 export declare const extensions: ExtensionsApi;
 export declare const databaseTasks: DatabaseTasksApi;

@@ -156,7 +156,7 @@ for (const surface of ['edit', 'guided']) {
         // A different administrator renamed an assigned tag after this editor opened.
         channel.exportData.channelTags.channelTag[1].name = 'renamed-tag';
         await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
-        await page.getByRole('dialog', { name: 'Channel Modified' }).getByRole('button', { name: 'Overwrite' }).click();
+        await page.getByRole('dialog', { name: 'Select an Option' }).getByRole('button', { name: 'Yes' }).click();
         await expect.poll(() => writes.length).toBe(1);
         expect(writes[0].exportData.channelTags.channelTag.map((tag: any) => tag.name)).toEqual(['-0', 'renamed-tag', '1e5']);
     });

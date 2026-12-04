@@ -160,10 +160,10 @@ for (const surface of ['classic', 'wizard']) for (const overwrite of [false, tru
             await page.getByRole('checkbox').first().check();
             await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
         }
-        const conflict = page.getByRole('dialog', { name: 'Code Template Libraries Modified', exact: true });
-        await expect(conflict).toBeVisible();
+        const conflict = page.getByRole('dialog', { name: 'Select an Option', exact: true });
+        await expect(conflict).toContainText('One or more code templates or libraries have been modified since you last refreshed. Do you want to overwrite the changes?');
         libraries = [...libraries, { ...libraries[0], id: 'new', name: 'Added during prompt' }];
-        await conflict.getByRole('button', { name: overwrite ? 'Overwrite' : 'Cancel', exact: true }).click();
+        await conflict.getByRole('button', { name: overwrite ? 'Yes' : 'No', exact: true }).click();
         if (overwrite) {
             await expect(page.locator('.toast-msg', { hasText: surface === 'classic' ? 'Code template libraries saved' : 'Saved' })).toBeVisible();
         } else if (surface === 'classic') {

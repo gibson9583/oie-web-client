@@ -16,11 +16,11 @@
  * attributes and any properties contributed by server-side plugins.
  */
 import * as oie from './oie.js';
-import { channelTagElements, parseChannelXml, parseChannelListXml } from './channel-xml.js';
-import { requiresXStreamCharacterReferences, toXStreamXml } from './xstream-xml.js';
+import { assertReloadableChannelResponseNames, channelScalar, channelTagElements, parseChannelXml, parseChannelListXml, parseChannelGroupListXml } from './channel-xml.js';
+import { needsNativeXStreamXml, toXStreamXml, xstreamValueReader } from './xstream-xml.js';
 import { API_BASE } from './deployment.js';
 import { engineFetch, assertEngineResponse, captureEngineSession } from './engine-fetch.js';
-import { parseMessageDocument, parseMessageXml, parseMessageListXml } from './message-xml.js';
+import { parseMessageDocument, parseMessageXml, parseMessageListXml, readXStreamElement } from './message-xml.js';
 const BASE = API_BASE;
 const listeners = { sessionExpired: [], engineUnknown: [] };
 let sessionExpiredFired = false;
@@ -48,6 +48,13 @@ function stringifyEngineJson(value) {
         ordered.set(node, result);
         return result;
     });
+}
+function engineFormPart(root, body, model) {
+    if (needsNativeXStreamXml(body)) {
+        const xml = toXStreamXml(root, body, model, { allowXStreamCharacterReferences: true });
+        return new Blob([xml], { type: 'application/xml' });
+    }
+    return new Blob([stringifyEngineJson({ [root]: body })], { type: 'application/json' });
 }
 // Returns an unsubscribe. Callers that register from a React effect MUST call it
 // on cleanup: without one, a remount (StrictMode's double-invoke, or any future
@@ -330,11 +337,16 @@ export function put(path, body, { params, contentType = 'application/json', wrap
    same XML the Swing Administrator reads/writes, and its JAX-RS endpoints
    consume raw application/xml bodies. These helpers skip all client-side
    (de)serialization so import/export round-trips are byte-faithful. */
-export async function getXml(path, params, opts) {
+export function getXml(path, params, opts) {
+    return requestXml(path, params, opts);
+}
+async function requestXml(path, params, opts, body) {
     const xml = await send(BASE + path + qs(params), {
-        method: 'GET',
+        method: body === undefined ? 'GET' : 'POST',
+        body,
         headers: {
             'Accept': 'application/xml',
+            ...(body === undefined ? {} : { 'Content-Type': 'application/xml' }),
             'X-Requested-With': 'OpenIntegrationEngine-WebAdmin'
         },
         credentials: 'same-origin'
@@ -480,24 +492,12 @@ export const users = {
 /* ===========================================================================
    Channels                                                       /channels
    ========================================================================== */
-const responseName = (name, parent) => name === 'responseVariable' && parent === 'sourceConnectorProperties'
-    || name === 'variable' && parent === 'com.mirth.connect.plugins.mapper.MapperStep';
-const hasResponseName = (value, test, parent = '') => Array.isArray(value)
-    ? value.some(item => hasResponseName(item, test, parent))
-    : !!value && typeof value === 'object' && Object.entries(value).some(([key, child]) => responseName(key, parent) && test(child) || hasResponseName(child, test, key));
-// Preserve native character references wherever they occur in a channel,
-// including scripts and extension settings carried through an unrelated edit.
-function needsNativeChannelXml(value) {
-    if (typeof value === 'string')
-        return requiresXStreamCharacterReferences(value);
-    return value != null && typeof value === 'object' && Object.values(value).some(needsNativeChannelXml);
-}
 function channelWire(channel) {
+    if (typeof channel === 'string')
+        return { body: channel, options: { contentType: 'application/xml' } };
     const body = oie.encodeChannelTemplates(cloneJson(channel));
-    if (hasResponseName(body, value => typeof value === 'string' && /[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/u.test(value))) {
-        throw new Error('This response name contains a character the engine cannot reload. Choose a different response name.');
-    }
-    if (!needsNativeChannelXml(body))
+    assertReloadableChannelResponseNames(body);
+    if (!needsNativeXStreamXml(body))
         return { body, options: { wrapKey: 'channel' } };
     return { body: toXStreamXml('channel', body, 'channel', { allowXStreamCharacterReferences: true }),
         options: { contentType: 'application/xml' } };
@@ -560,10 +560,23 @@ async function readChannelListInWorker(xml) {
         worker.terminate();
     }
 }
+// The stock Swing client sends larger ID sets in the body to stay within
+// HTTP request-line limits. Both endpoints use the same view permission.
+export function getChannelListXml(ids, params, opts) {
+    if (Array.isArray(ids) && ids.length > 100) {
+        return requestXml('/channels/_getChannels', params, opts, toXStreamXml('set', { string: ids }, 'channel IDs'));
+    }
+    return getXml('/channels', { channelId: ids, ...params }, opts);
+}
+/** Swing gets the stored Channel, including any InvalidChannel source, from the summary. */
+export function getChannelSummaryXml(ids) {
+    const entry = ids.map(id => ({ string: id, channelHeader: { revision: -1, codeTemplatesChanged: false } }));
+    return requestXml('/channels/_getSummary', { ignoreNewChannels: true }, { timeoutMs: null }, toXStreamXml('map', { entry }, 'channel header'));
+}
 export const channels = {
     async list(channelIds, pollingOnly) {
         const assertSession = captureEngineSession();
-        const xml = await getXml('/channels', { channelId: channelIds, pollingOnly });
+        const xml = await getChannelListXml(channelIds, { pollingOnly });
         assertSession();
         if (!xml)
             return [];
@@ -577,11 +590,15 @@ export const channels = {
     // Transformer templates are base64-wrapped on the wire (engine
     // Base64StringConverter); decode on read and re-encode a clone on write so
     // the in-memory channel keeps plain-text templates. See oie.ts.
-    async get(channelId) {
+    async get(channelId, captureXml) {
         const assertSession = captureEngineSession();
         const xml = await getXml(`/channels/${enc(channelId)}`);
         assertSession();
-        return xml ? oie.decodeChannelTemplates(parseChannelXml(xml)) : null;
+        if (!xml)
+            return null;
+        const channel = oie.decodeChannelTemplates(parseChannelXml(xml));
+        captureXml?.(xml);
+        return channel;
     },
     tags: (channelId) => getXml(`/channels/${enc(channelId)}`).then(xml => parseChannelTagsXml(xml, channelId)),
     create: (channel) => {
@@ -604,13 +621,22 @@ export const channels = {
     metaDataColumns: (channelId) => get(`/channels/${enc(channelId)}/metaDataColumns`).then(v => asList(v, 'metaDataColumn')),
     portsInUse: () => get('/channels/portsInUse').then(v => asList(v, 'ports')),
     setEnabled: (channelId, enabled) => post(`/channels/${enc(channelId)}/enabled/${enabled}`),
+    setEnabledMany: (channelIds, enabled) => {
+        // An empty channelId form means *all* channels to the engine.
+        if (!channelIds.length)
+            return Promise.resolve(null);
+        const form = new URLSearchParams({ enabled: String(enabled) });
+        for (const id of channelIds)
+            form.append('channelId', id);
+        return post('/channels/_setEnabled', form.toString(), { contentType: 'application/x-www-form-urlencoded' });
+    },
     setInitialState: (channelId, state) => post(`/channels/${enc(channelId)}/initialState/${state}`)
 };
 export const channelGroups = {
-    list: () => get('/channelgroups').then(v => asList(v, 'channelGroup')),
+    list: () => getXml('/channelgroups').then(parseChannelGroupListXml),
     bulkUpdate: (groups, removedIds = [], override = false) => {
         const form = new FormData();
-        form.append('channelGroups', new Blob([stringifyEngineJson({ set: { channelGroup: groups } })], { type: 'application/json' }));
+        form.append('channelGroups', engineFormPart('set', { channelGroup: groups }, 'channel group'));
         form.append('removedChannelGroupIds', new Blob([stringifyEngineJson({ set: { string: removedIds } })], { type: 'application/json' }));
         return post('/channelgroups/_bulkUpdate', form, { params: { override } });
     }
@@ -826,25 +852,85 @@ export const system = {
     info: () => get('/system/info'),
     stats: () => get('/system/stats')
 };
-/* ===========================================================================
-   Code templates                                /codeTemplateLibraries etc.
-   ========================================================================== */
+const templatePropertyDefaults = new Map();
+export function registerTemplatePropertyDefaults(className, create) {
+    templatePropertyDefaults.set(className, create);
+}
+function applyPropertyTypes(value, defaults) {
+    if (Array.isArray(value))
+        return value.map((item, index) => applyPropertyTypes(item, defaults?.[index] ?? defaults?.[0]));
+    // XStream emits a singleton collection as a single child.
+    if (Array.isArray(defaults))
+        defaults = defaults[0];
+    if (value && typeof value === 'object' && defaults && typeof defaults === 'object') {
+        for (const key of Object.keys(value)) {
+            if (Object.hasOwn(defaults, key))
+                value[key] = applyPropertyTypes(value[key], defaults[key]);
+        }
+    }
+    else if (typeof defaults === 'boolean' && (value === 'true' || value === 'false')) {
+        return value === 'true';
+    }
+    else if (typeof defaults === 'number' && typeof value === 'string') {
+        const number = Number(value);
+        if (Number.isFinite(number) && String(number) === value
+            && (!Number.isInteger(number) || Number.isSafeInteger(number)))
+            return number;
+    }
+    return value;
+}
+// A persisted template containing a field separator prevents the engine's
+// JSON writer from emitting even the surrounding library list.
+function readTemplateModel(element, tag) {
+    if (element.tagName !== tag || !element.children.length)
+        throw new Error('Engine returned invalid code template XML');
+    const model = readXStreamElement(element, channelScalar);
+    const templates = tag === 'codeTemplate' ? [model] : asList(model.codeTemplates, 'codeTemplate');
+    for (const template of templates) {
+        const create = templatePropertyDefaults.get(template.properties?.['@class']);
+        if (create) {
+            try {
+                const defaults = create({ version: template['@version'] || element.getAttribute('version') || '',
+                    template: structuredClone(template) });
+                applyPropertyTypes(template.properties, defaults);
+            }
+            catch { /* An unavailable provider must leave the existing fields readable. */ }
+        }
+    }
+    return model;
+}
+async function getTemplateList(path, tag, params) {
+    const root = parseMessageDocument(await getXml(path, params)).documentElement;
+    if (root.tagName !== 'list')
+        throw new Error('Engine returned invalid code template list XML');
+    const value = xstreamValueReader(root);
+    return Array.from(root.children, element => readTemplateModel(value(element), tag));
+}
 export const codeTemplates = {
-    libraries: (includeCodeTemplates = true) => get('/codeTemplateLibraries', { includeCodeTemplates }).then(v => asList(v, 'codeTemplateLibrary')),
-    list: () => get('/codeTemplates').then(v => asList(v, 'codeTemplate')),
-    get: (id) => get(`/codeTemplates/${enc(id)}`),
+    libraries: (includeCodeTemplates = true) => getTemplateList('/codeTemplateLibraries', 'codeTemplateLibrary', { includeCodeTemplates }),
+    list: () => getTemplateList('/codeTemplates', 'codeTemplate'),
+    get: async (id) => {
+        const xml = await getXml(`/codeTemplates/${enc(id)}`);
+        if (!xml)
+            return null;
+        const root = parseMessageDocument(xml).documentElement;
+        return readTemplateModel(xstreamValueReader(root)(root), 'codeTemplate');
+    },
     // override=false = engine revision check: rejected (body "false") when the sent
     // revision no longer matches the server's (someone else saved since it was read).
-    update: (id, codeTemplate, override = true) => put(`/codeTemplates/${enc(id)}`, codeTemplate, { wrapKey: 'codeTemplate', params: { override } }),
+    update: (id, codeTemplate, override = true) => needsNativeXStreamXml(codeTemplate)
+        ? putXml(`/codeTemplates/${enc(id)}`, toXStreamXml('codeTemplate', codeTemplate, 'code template', { allowXStreamCharacterReferences: true }), { override })
+        : put(`/codeTemplates/${enc(id)}`, codeTemplate, { wrapKey: 'codeTemplate', params: { override } }),
     remove: (id) => del(`/codeTemplates/${enc(id)}`),
-    updateLibraries: (libraries, override = true) => put('/codeTemplateLibraries', { codeTemplateLibrary: libraries }, { wrapKey: 'list', params: { override } }),
+    updateLibraries: (libraries, override = true) => needsNativeXStreamXml(libraries)
+        ? putXml('/codeTemplateLibraries', toXStreamXml('list', { codeTemplateLibrary: libraries }, 'code template library', { allowXStreamCharacterReferences: true }), { override })
+        : put('/codeTemplateLibraries', { codeTemplateLibrary: libraries }, { wrapKey: 'list', params: { override } }),
     bulkUpdate: (libraries, updatedCodeTemplates = [], removedLibraryIds = [], removedCodeTemplateIds = [], override = true) => {
         const form = new FormData();
-        const part = (name, value) => form.append(name, new Blob([stringifyEngineJson(value)], { type: 'application/json' }));
-        part('libraries', { list: { codeTemplateLibrary: libraries } });
-        part('updatedCodeTemplates', { list: { codeTemplate: updatedCodeTemplates } });
-        part('removedLibraryIds', { set: { string: removedLibraryIds } });
-        part('removedCodeTemplateIds', { set: { string: removedCodeTemplateIds } });
+        form.append('libraries', engineFormPart('list', { codeTemplateLibrary: libraries }, 'code template library'));
+        form.append('updatedCodeTemplates', engineFormPart('list', { codeTemplate: updatedCodeTemplates }, 'code template'));
+        form.append('removedLibraryIds', engineFormPart('set', { string: removedLibraryIds }, 'code template library ID'));
+        form.append('removedCodeTemplateIds', engineFormPart('set', { string: removedCodeTemplateIds }, 'code template ID'));
         return post('/codeTemplateLibraries/_bulkUpdate', form, { params: { override } });
     }
 };

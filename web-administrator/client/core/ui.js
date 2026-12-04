@@ -10,6 +10,7 @@ import { icon } from './icons.js';
 import { formatInZone } from './timezone.js';
 import { checkTask } from './authorization.js';
 import { captureEngineSession } from './engine-fetch.js';
+import { pickLocalFiles } from './file-picker.js';
 // columns.js imports h/contextMenu from here; the cycle is safe because both
 // sides only use the imported bindings at call time, never at module load.
 import { createColumnManager, decorateColumns, attachColumnMenu } from './columns.js';
@@ -135,11 +136,12 @@ function domCornerToast(message, type, timeout) {
     const name = (type === 'error' || type === 'warn') ? 'warning' : 'check';
     const el = h(`div.toast.${type}`, icon(name, 15), h('div.toast-msg', String(message)));
     toastHost.appendChild(el);
-    setTimeout(() => {
-        el.style.transition = 'opacity 0.25s';
-        el.style.opacity = '0';
-        setTimeout(() => el.remove(), 260);
-    }, timeout);
+    if (Number.isFinite(timeout))
+        setTimeout(() => {
+            el.style.transition = 'opacity 0.25s';
+            el.style.opacity = '0';
+            setTimeout(() => el.remove(), 260);
+        }, timeout);
     return { el, close: () => el.remove() };
 }
 /*
@@ -202,7 +204,7 @@ export function modal({ signal, ...opts }) {
         signal.addEventListener('abort', onAbort, { once: true });
     return handle;
 }
-function domModal({ title, body, buttons = [], size = '', onClose, label }) {
+function domModal({ title, body, buttons = [], defaultButton, size = '', onClose, label }) {
     const overlay = h('div.modal-overlay');
     // The element to hand focus back to. Captured before the dialog mounts, so
     // dismissing returns the caret to whatever opened it (Swing does the same).
@@ -310,8 +312,10 @@ function domModal({ title, body, buttons = [], size = '', onClose, label }) {
        field wins over the header's Close button — that's where the caret belongs
        in a prompt, and it saves callers a deferred focus() of their own. */
     const ring = focusable(dialog);
+    const preferred = defaultButton && Array.from(dialog.querySelectorAll('.modal-foot button'))
+        .find(button => button.textContent === defaultButton);
     const field = ring.find((el) => /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
-    (field || ring[0] || dialog).focus();
+    (preferred || field || ring[0] || dialog).focus();
     return { close, el: dialog };
 }
 /* Hide the app from assistive tech while a dialog owns the screen — otherwise a
@@ -346,7 +350,7 @@ export function confirmDialog(title, message, { danger = false, okLabel = 'OK', 
         });
     });
 }
-export function promptDialog(title, label, initial = '', { signal, preserveInitialValue = false } = {}) {
+export function promptDialog(title, label, initial = '', { signal, preserveInitialValue = false, okFirst = false } = {}) {
     return new Promise(resolve => {
         const input = h('input', { type: 'text', value: initial });
         let edited = false;
@@ -355,15 +359,14 @@ export function promptDialog(title, label, initial = '', { signal, preserveIniti
         // Single-line inputs remove CR and LF from the DOM value. An untouched
         // prompt can still refer to the exact engine value it was opened with.
         const value = () => preserveInitialValue && !edited ? initial : input.value;
+        const ok = { label: 'OK', primary: true, onClick: () => resolve(value()) };
+        const cancel = { label: 'Cancel', onClick: () => resolve(null) };
         const m = modal({
             title,
             signal,
             body: h('div.field', h('label', { style: { overflowWrap: 'anywhere' } }, label), input),
             onClose: () => resolve(null),
-            buttons: [
-                { label: 'Cancel', onClick: () => { resolve(null); } },
-                { label: 'OK', primary: true, onClick: () => { resolve(value()); } }
-            ]
+            buttons: okFirst ? [ok, cancel] : [cancel, ok]
         });
         input.addEventListener('keydown', (e) => {
             // WebKit can end composition just before the candidate-confirming Enter (key code 229).
@@ -967,7 +970,7 @@ export function downloadFile(filename, content, type = 'application/octet-stream
    `getContent` (which may fetch/await) runs AFTER the picker is chosen. Pass a
    string/Blob value or a (sync/async) function returning one. assertCurrent can
    stop an operation whose dialog or session ended across an awaited stage. */
-export async function saveFile(suggestedName, type, getContent, assertCurrent = () => { }) {
+export async function saveFile(suggestedName, type, getContent, assertCurrent = () => { }, writeFeedback) {
     const assertSession = captureEngineSession();
     const assertActive = () => { assertSession(); assertCurrent(); };
     assertActive();
@@ -994,8 +997,9 @@ export async function saveFile(suggestedName, type, getContent, assertCurrent = 
         if (handle) {
             const blob = await resolve();
             assertActive();
-            const writable = await handle.createWritable();
+            let writable;
             try {
+                writable = await handle.createWritable();
                 assertActive();
                 await writable.write(blob);
                 assertActive();
@@ -1005,10 +1009,18 @@ export async function saveFile(suggestedName, type, getContent, assertCurrent = 
                 // File System Access writes commit on close. Discard an owned
                 // temporary stream if cancellation or failure precedes commit.
                 try {
-                    await writable.abort();
+                    await writable?.abort();
                 }
                 catch { /* retain the original failure */ }
-                throw error;
+                if (!writeFeedback)
+                    throw error;
+                assertActive();
+                writeFeedback.failed();
+                return;
+            }
+            if (writeFeedback) {
+                assertActive();
+                writeFeedback.written(handle.name);
             }
             return;
         }
@@ -1018,37 +1030,22 @@ export async function saveFile(suggestedName, type, getContent, assertCurrent = 
     assertActive();
     downloadFile(suggestedName, blob, type);
 }
-export function pickFile(accept, { binary = false } = {}) {
+export async function pickFile(accept, { binary = false } = {}) {
+    const [file] = await pickLocalFiles(accept, false);
+    if (!file)
+        return null;
     return new Promise((resolve, reject) => {
-        const input = h('input', { type: 'file', accept, class: 'hidden' });
-        // Dismissing the OS dialog fires 'cancel' (no 'change'); without this the
-        // returned promise never settles and the hidden input leaks.
-        input.addEventListener('cancel', () => { input.remove(); resolve(null); });
-        input.addEventListener('change', () => {
-            const file = input.files && input.files[0];
-            input.remove();
-            if (!file)
-                return resolve(null);
-            const reader = new FileReader();
-            // binary: resolve base64 (data URL payload) for non-text files (e.g. DICOM).
-            reader.onload = () => resolve({
-                name: file.name,
-                content: binary ? (String(reader.result).split(',')[1] || '') : reader.result
-            });
-            reader.onerror = () => reject(reader.error || new Error('The selected file could not be read.'));
-            reader.onabort = () => resolve(null);
-            try {
-                if (binary)
-                    reader.readAsDataURL(file);
-                else
-                    reader.readAsText(file);
-            }
-            catch (error) {
-                reject(error);
-            }
+        const reader = new FileReader();
+        reader.onload = () => resolve({
+            name: file.name,
+            content: binary ? (String(reader.result).split(',')[1] || '') : reader.result
         });
-        document.body.appendChild(input);
-        input.click();
+        reader.onerror = () => reject(reader.error || new Error('The selected file could not be read.'));
+        reader.onabort = () => resolve(null);
+        if (binary)
+            reader.readAsDataURL(file);
+        else
+            reader.readAsText(file);
     });
 }
 export function loading(text = 'Loading…') {
