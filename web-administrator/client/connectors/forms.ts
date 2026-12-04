@@ -448,11 +448,11 @@ export function pollSettingsPanel(properties: any, onChange: () => void): HTMLEl
         } else if (p.pollingType === 'TIME') {
             grid.appendChild(field('Hour (0-23)', numberInput(p.pollingHour ?? 0, {
                 min: 0, max: 23,
-                onInput: (e: any) => { p.pollingHour = parseInt(e.target.value, 10) || 0; onChange(); }
+                onInput: (e: any) => { p.pollingHour = e.target.valueAsNumber || 0; onChange(); }
             })));
             grid.appendChild(field('Minute (0-59)', numberInput(p.pollingMinute ?? 0, {
                 min: 0, max: 59,
-                onInput: (e: any) => { p.pollingMinute = parseInt(e.target.value, 10) || 0; onChange(); }
+                onInput: (e: any) => { p.pollingMinute = e.target.valueAsNumber || 0; onChange(); }
             })));
         } else if (p.pollingType === 'CRON') {
             const rows = cronRows().map((job: any) => ({ expression: job.expression ?? '', description: job.description ?? '' }));

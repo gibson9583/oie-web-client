@@ -458,3 +458,54 @@ assert.equal(editorWrites[1].get('override'), 'true');
 assert.equal(editorWrites[1].has('startEdit'), false, 'confirmed overriding saves omit startEdit');
 assert.equal(editorServer.name, 'Editor conflict retry');
 console.log('channel-save: editor timestamp check and confirmed overwrite retry preserved');
+
+const sourceDraft = {
+    ...original(), id: 'source-integers',
+    sourceConnector: { properties: {
+        sourceConnectorProperties: {},
+        pollConnectorProperties: { pollingType: 'TIME' }
+    } }
+};
+channelEditState(sourceDraft, true);
+let persistedSource = null;
+const sourceWrites = [];
+api.channels.get = async () => structuredClone(persistedSource);
+globalThis.fetch = async (_url, init) => {
+    persistedSource = JSON.parse(init.body).channel;
+    sourceWrites.push(persistedSource.sourceConnector.properties);
+    return Response.json(true);
+};
+const { sourceConnectorProperties: threads, pollConnectorProperties: poll } = sourceDraft.sourceConnector.properties;
+for (const value of [1.5, 2147483648, -2147483649, Infinity, NaN, '0x80000000', '019', '5\n', null]) {
+    threads.processingThreads = value;
+    await assert.rejects(saveChannelModel(sourceDraft, allow), /Max Processing Threads/);
+    assert.ok(Object.is(threads.processingThreads, value), 'failed preflight preserves the draft value');
+}
+delete threads.processingThreads;
+poll.pollingFrequency = 2_592_000_000;
+await assert.rejects(saveChannelModel(sourceDraft, allow), /Polling Frequency/);
+assert.deepEqual(sourceWrites, [], 'a hidden invalid frequency must not be written in TIME mode');
+delete poll.pollingFrequency;
+poll.pollingType = 'INTERVAL';
+poll.pollingHour = 1.5;
+await assert.rejects(saveChannelModel(sourceDraft, allow), /Polling Hour/);
+delete poll.pollingHour;
+poll.pollingMinute = 2_147_483_648;
+await assert.rejects(saveChannelModel(sourceDraft, allow), /Polling Minute/);
+delete poll.pollingMinute;
+assert.deepEqual(sourceWrites, [], 'hidden TIME fields must also fit Java integers in INTERVAL mode');
+assert.equal(channelEditState(sourceDraft).isNew, true);
+assert.equal(channelEditState(sourceDraft).creationAttempts, undefined);
+
+threads.processingThreads = 2_147_483_647;
+poll.pollingFrequency = -2_147_483_648;
+assert.equal(await saveChannelModel(sourceDraft, allow), true);
+assert.equal(sourceWrites[0].sourceConnectorProperties.processingThreads, 2_147_483_647);
+assert.equal(sourceWrites[0].pollConnectorProperties.pollingFrequency, -2_147_483_648);
+
+threads.processingThreads = '+010';
+delete poll.pollingFrequency;
+assert.equal(await saveChannelModel(sourceDraft, allow), true);
+assert.equal(sourceWrites[1].sourceConnectorProperties.processingThreads, '+010');
+assert.equal(Object.hasOwn(sourceWrites[1].pollConnectorProperties, 'pollingFrequency'), false);
+console.log('channel-save: rejects unrepresentable source integers and preserves valid boundaries and omitted values');

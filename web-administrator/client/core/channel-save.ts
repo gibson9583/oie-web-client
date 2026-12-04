@@ -336,6 +336,10 @@ export async function saveChannelModel(channel: any, options: {
             conflict = fingerprint(current) !== state.baseline;
             if (conflict && !savedByUser(current, options.userId) && !await confirm(options.confirmConflict(current.exportData?.metadata?.userId))) return false;
         }
+        // Check before JSON cloning, which can silently turn a non-finite
+        // number into null, and before any channel or dependent write.
+        const sourceProblems = sourceIntegerProblems(channel);
+        if (sourceProblems.length) throw new Error(sourceProblems.join('\n'));
         const submitted = clone(channel);
         const workingAtSubmit = fingerprint(channel);
         const credentialRepair = repairFileCredentials(submitted);

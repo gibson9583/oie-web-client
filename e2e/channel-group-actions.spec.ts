@@ -348,6 +348,87 @@ for (const webSupport of [true, false]) {
     });
 }
 
+test('Enable validates source threads and the active polling schedule', async ({ page }) => {
+    const reader = CASES.find(connector => connector.name === 'File Reader')!;
+    const pollChannel = (id: string, poll: Record<string, unknown>) => makeChannel(id, {
+        source: { transportName: reader.name, properties: { ...reader.properties(), pollConnectorProperties: poll } }
+    });
+    const cron = (cronProperty: { expression: string } | { expression: string }[]) =>
+        ({ pollingType: 'CRON', cronJobs: { cronProperty } });
+    const activeTime = (startingHour: number, startingMinute: number, endingHour: number, endingMinute: number) =>
+        ({ allDay: false, startingHour, startingMinute, endingHour, endingMinute });
+    const allDaysExcluded = { weekly: true, inactiveDays: { boolean: [false, true, true, true, true, true, true, true] } };
+    const interval = (advanced: Record<string, unknown>) =>
+        ({ pollingType: 'INTERVAL', pollingFrequency: 5000, pollConnectorPropertiesAdvanced: advanced });
+    const namedCron = { expression: '0 0 12 ? NOV-FEB FRI-MON 2027' };
+    const badCron = { expression: '0 * * * *' };
+    const invalidThreads = makeChannel('invalid-threads');
+    invalidThreads.sourceConnector.properties.sourceConnectorProperties.processingThreads = 0;
+    const defaultThreads = makeChannel('default-threads');
+    delete defaultThreads.sourceConnector.properties.sourceConnectorProperties.processingThreads;
+    defaultThreads.sourceConnector.properties.sourceConnectorProperties.queueBufferSize = 0;
+    const legacyThreads = makeChannel('legacy-threads');
+    legacyThreads.sourceConnector.properties.sourceConnectorProperties.processingThreads = '+0x2';
+    const valid = [
+        pollChannel('interval-first', { pollingType: 'INTERVAL', pollingFrequency: 1 }),
+        pollChannel('interval-last', { pollingType: 'INTERVAL', pollingFrequency: 86_399_999 }),
+        pollChannel('default-poll', { '@version': '4.6.0' }),
+        pollChannel('legacy-poll', { pollingType: 'INTERVAL', pollingFrequency: '#2' }),
+        pollChannel('time-mode', { pollingType: 'TIME', pollingFrequency: 0, cronJobs: { cronProperty: badCron } }),
+        pollChannel('last-time', {
+            pollingType: 'TIME', pollingHour: 23, pollingMinute: 59, pollingFrequency: 86_400_000,
+            pollConnectorPropertiesAdvanced: activeTime(13, 0, 13, 0)
+        }),
+        pollChannel('legacy-time', { pollingType: 'TIME', pollingHour: '#2', pollingMinute: '+0x2' }),
+        pollChannel('same-hour-range', interval(activeTime(13, 0, 13, 30))),
+        pollChannel('overnight-range', interval(activeTime(23, 0, 5, 0))),
+        pollChannel('all-day', interval({ ...activeTime(13, 0, 13, 0), allDay: true })),
+        pollChannel('monthly', interval({ ...allDaysExcluded, weekly: false, dayOfMonth: 2 })),
+        pollChannel('cron-with-inactive-advanced-settings', {
+            ...cron(namedCron), pollConnectorPropertiesAdvanced: { ...allDaysExcluded, ...activeTime(13, 0, 13, 0) }
+        }),
+        pollChannel('named-cron', cron(namedCron)),
+        pollChannel('multiple-cron', cron([namedCron, { expression: '0 0 12 L-2W * ?' }])),
+        defaultThreads, legacyThreads
+    ];
+    const invalid = [
+        pollChannel('interval-zero', { pollingType: 'INTERVAL', pollingFrequency: 0 }),
+        pollChannel('interval-day', { pollingType: 'INTERVAL', pollingFrequency: 86_400_000 }),
+        pollChannel('invalid-hour', { pollingType: 'TIME', pollingHour: 25, pollingMinute: 0 }),
+        pollChannel('invalid-minute', { pollingType: 'TIME', pollingHour: 12, pollingMinute: 60 }),
+        pollChannel('negative-minute', { pollingType: 'TIME', pollingHour: 0, pollingMinute: -1 }),
+        pollChannel('equal-range', interval(activeTime(13, 0, 13, 0))),
+        pollChannel('reversed-range', interval(activeTime(13, 30, 13, 15))),
+        pollChannel('no-interval-days', interval(allDaysExcluded)),
+        pollChannel('no-time-days', { pollingType: 'TIME', pollConnectorPropertiesAdvanced: allDaysExcluded }),
+        pollChannel('empty-cron', { pollingType: 'CRON' }),
+        pollChannel('blank-cron', cron({ expression: '  ' })),
+        pollChannel('invalid-cron', cron([namedCron, badCron])),
+        invalidThreads
+    ];
+    const channels = [...valid, ...invalid];
+    for (const channel of channels) {
+        channel.exportData = { metadata: { enabled: false } };
+        for (const key of ['preprocessingScript', 'postprocessingScript', 'deployScript', 'undeployScript']) channel[key] = '';
+    }
+    const group = { id: 'polls', name: 'Polling Cases', channels: { channel: channels.map(channel => ({ id: channel.id })) } };
+    const writes: string[][] = [];
+    await mockEngine(page, {
+        'GET /channels': { list: { channel: channels } },
+        'GET /channelgroups': { list: { channelGroup: group } },
+        'POST /channels/_setEnabled': (request: any) => {
+            writes.push(new URLSearchParams(request.postData()).getAll('channelId').sort());
+            return '';
+        }
+    });
+    await page.goto('/channels');
+    await page.getByRole('gridcell', { name: '[Polling Cases]', exact: true }).click();
+    await page.getByRole('button', { name: 'Enable Channel', exact: true }).click();
+    await expect.poll(() => writes).toEqual([valid.map(channel => channel.id).sort()]);
+    const errors = page.getByRole('dialog', { name: 'Error', exact: true });
+    for (const channel of invalid) await expect(errors).toContainText(channel.name);
+});
+
 test('Enable validates the current source filter, nested mapper and destination response script before writing', async ({ page }) => {
     let writes = 0;
     const channel = { id: 'rules', name: 'Review forms', exportData: { metadata: { enabled: false } } };

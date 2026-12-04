@@ -2765,7 +2765,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
             await alertWarning('Channel name cannot be empty.');
             return false;
         }
-        const problems = [...oie.validateChannel(channel), ...(forExport ? sourceIntegerProblems(channel) : validateConnectors())];
+        const problems = [...oie.validateChannel(channel), ...sourceIntegerProblems(channel), ...(forExport ? [] : validateConnectors())];
         if (problems.length) {
             highlightInvalidFields();
             modal({

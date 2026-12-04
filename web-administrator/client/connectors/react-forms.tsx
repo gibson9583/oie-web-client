@@ -747,12 +747,12 @@ function PollSettings({ properties, onChange }: { properties: any; onChange: () 
                     <div className="field">
                         <label>Hour (0-23)</label>
                         <input type="number" min={0} max={23} value={p.pollingHour ?? 0}
-                            onChange={(e) => { p.pollingHour = parseInt(e.target.value, 10) || 0; notify(); }} />
+                            onChange={(e) => { p.pollingHour = e.target.valueAsNumber || 0; notify(); }} />
                     </div>
                     <div className="field">
                         <label>Minute (0-59)</label>
                         <input type="number" min={0} max={59} value={p.pollingMinute ?? 0}
-                            onChange={(e) => { p.pollingMinute = parseInt(e.target.value, 10) || 0; notify(); }} />
+                            onChange={(e) => { p.pollingMinute = e.target.valueAsNumber || 0; notify(); }} />
                     </div>
                 </>
             )}
