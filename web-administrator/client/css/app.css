@@ -902,7 +902,7 @@ table.dt tbody tr.group-row td {
     background: color-mix(in srgb, var(--text) 3.5%, transparent);
     border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
 }
-.segpill > :is(button, label) {
+.segpill > button {
     appearance: none;
     border: 0;
     background: transparent;
@@ -917,8 +917,7 @@ table.dt tbody tr.group-row td {
     gap: 4px;
     white-space: nowrap;
 }
-.segpill > button.on,
-.content-view-options > label:has(input:checked) {
+.segpill > button.on {
     /* Same foreground-relative raise as .tabs .tab.active — one pill language. */
     background: color-mix(in srgb, var(--text) 9%, var(--bg2));
     color: var(--text);
@@ -2133,17 +2132,6 @@ input[type=checkbox]:focus-visible, input[type=radio]:focus-visible {
     flex: none;
 }
 .content-toolbar-with-tree { flex-wrap: wrap; }
-.content-view-options > label { position: relative; }
-.content-view-options input {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    margin: 0;
-    opacity: 0;
-    cursor: inherit;
-}
-.content-view-options > label:has(input:focus-visible) { outline: 2px solid var(--accent); }
 .message-content-tree {
     width: min(820px, calc(100vw - 40px));
     height: min(520px, 60vh);

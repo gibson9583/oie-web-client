@@ -13,7 +13,7 @@ function parseContentTree(kind: TreeKind, body: string, serialized: SerializedTe
         const [root] = kind === 'json' ? jsonTree(body.trim(), 'JSON')
             : kind === 'xml' ? xmlTree(body, 'message')
             : xmlTree(serialized?.text ?? '', 'message', serialized?.meta);
-        const rows = messageRows(root, 'message', kind === 'hl7v2');
+        const rows = messageRows(root, 'message', kind === 'hl7v2' || root.name === 'HL7Message');
         const collapsed = branchKeys(rows);
         if (rows[0]?.node === root) collapsed.delete(rows[0].key);
         return { root, rows, collapsed };

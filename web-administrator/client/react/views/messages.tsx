@@ -32,7 +32,7 @@ import { describeTargets } from '../action-targets.js';
  * (which otherwise resets the banner to the static route title).
  */
 
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import * as Collapsible from '@radix-ui/react-collapsible';
@@ -53,7 +53,7 @@ import { platform } from '../../core/platform.js';
 import { ViewTasks, mountReact } from '../mount.jsx';
 import { PluginSlot } from '../plugin-slot.jsx';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
-import { RailPane, TaskButton } from '../ui.jsx';
+import { RailPane, TaskButton, SegPill } from '../ui.jsx';
 import { Icon } from '../bridges.jsx';
 import * as router from '../../core/router.js';
 import { DateTimeField } from '../date-time-field.jsx';
@@ -872,7 +872,6 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
     const treeKind = detected === 'xml' || detected === 'json' ? detected : kind;
     const allowTree = fullScreen && treeEligible && treeKind !== 'text' && body.trim() !== ''
         && (!responseEnvelope || env !== null);
-    const viewGroup = useId();
     const [view, setView] = useState('text');
     const [visitedTree, setVisitedTree] = useState(false);
     const [serialized, setSerialized] = useState<SerializedTemplate | null>();
@@ -907,19 +906,11 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
     return (
         <div className="flex flex-col min-h-0 h-full">
             <div className={'content-toolbar' + (allowTree ? ' content-toolbar-with-tree' : '')}>
-                {allowTree && <fieldset className="flex-none min-w-0 border-0 p-0">
-                    <legend className="sr-only">Message view</legend>
-                    <div className="segpill content-view-options">
-                        {CONTENT_VIEW_OPTIONS.map(option => <label key={option.value}>
-                            <input type="radio" name={viewGroup} checked={view === option.value}
-                                onChange={() => {
-                                    setView(option.value);
-                                    if (option.value === 'tree') setVisitedTree(true);
-                                }} />
-                            {option.label}
-                        </label>)}
-                    </div>
-                </fieldset>}
+                {allowTree && <SegPill options={CONTENT_VIEW_OPTIONS} value={view} label="Message view"
+                    onChange={(value: string) => {
+                        setView(value);
+                        if (value === 'tree') setVisitedTree(true);
+                    }} />}
                 {!showTree && (kind === 'xml' || kind === 'json') && (
                     <label className="check">
                         <input type="checkbox" checked={formatted} onChange={(e: any) => setFormatted(e.target.checked)} />
