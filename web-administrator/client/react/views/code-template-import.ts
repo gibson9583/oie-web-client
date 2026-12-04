@@ -32,7 +32,7 @@ function idOf(model: Model): string {
     return model.id;
 }
 
-function validateImported(libraries: Model[]): void {
+export function validateImported(libraries: Model[]): void {
     const libraryIds = new Set<string>();
     const templateIds = new Set<string>();
     for (const library of libraries) {
@@ -150,7 +150,8 @@ function mergeChannelSets(library: Model, previous?: Model): void {
  * The baseline must include full templates for revision and name checks.
  */
 export async function prepareLibraryImport(
-    currentLibraries: Model[], importedLibraries: Model[], version: string, callbacks: LibraryImportCallbacks
+    currentLibraries: Model[], importedLibraries: Model[], version: string, callbacks: LibraryImportCallbacks,
+    namesValidatedTogether = false
 ): Promise<{ libraries: Model[]; templates: Model[] } | null> {
     validateImported(importedLibraries);
     const current = structuredClone(currentLibraries);
@@ -176,7 +177,9 @@ export async function prepareLibraryImport(
 
     async function uniqueName(kind: ImportKind, proposed: any, occupied: (name: string) => boolean): Promise<string | null> {
         let name = typeof proposed === 'string' ? proposed : '';
-        while (!name.trim() || occupied(name.toLowerCase())) {
+        // The bundled-import table validates all final names together. Checking
+        // intermediate names here would reject a pair of valid renames.
+        while (!name.trim() || (!namesValidatedTogether && occupied(name.toLowerCase()))) {
             const renamed = await callbacks.rename(kind, name);
             if (renamed === null) return null;
             name = renamed.trim();

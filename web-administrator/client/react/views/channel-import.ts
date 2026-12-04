@@ -48,6 +48,10 @@ export function migrateChannelExportFields(channel: Element): void {
             const field = take(properties, key);
             if (field) pruning.appendChild(field);
         }
+        // XStream leaves an absent primitive false. Materialize that value so
+        // the editor does not substitute its defaults for a new channel.
+        if (!child(pruning, 'archiveEnabled')) append(pruning, 'archiveEnabled', 'false');
+        if (!enabled) append(metadata, 'enabled', 'false');
         const tags = take(properties, 'tags');
         if (tags) {
             const migrated = append(data, 'channelTags');
@@ -77,17 +81,20 @@ function list(value: any, key: string): any[] {
 /** Swing consolidates channel exports before presenting the library import dialog.
  * Its Set.add returns whether an ID was new; JavaScript's Set.add does not. */
 export function consolidateBundledLibraries(bundles: { libraries: Model[]; channelId: string }[]): Model[] {
-    const libraries = new Map<string, Model>();
+    const libraries = new Map<string | symbol, Model>();
     const seenTemplates = new Set<string>();
     for (const { libraries: imported, channelId } of bundles) {
         for (const source of imported) {
-            if (!source?.id) continue;
-            const previous = libraries.get(source.id);
+            if (!source || typeof source !== 'object') continue;
+            // Legacy web backups may omit IDs. Only entries with a shared ID
+            // represent the same model across channels.
+            const key = source.id || Symbol();
+            const previous = libraries.get(key);
             const library = previous || { ...structuredClone(source), codeTemplates: null };
             const templates = list(library.codeTemplates, 'codeTemplate');
             for (const template of list(source.codeTemplates, 'codeTemplate')) {
-                if (!template?.id || seenTemplates.has(template.id)) continue;
-                seenTemplates.add(template.id);
+                if (!template || typeof template !== 'object' || (template.id && seenTemplates.has(template.id))) continue;
+                if (template.id) seenTemplates.add(template.id);
                 templates.push(structuredClone(template));
             }
             library.codeTemplates = templates.length ? { codeTemplate: templates } : null;
@@ -96,7 +103,7 @@ export function consolidateBundledLibraries(bundles: { libraries: Model[]; chann
             for (const id of enabled) disabled.delete(id);
             library.enabledChannelIds = enabled.size ? { string: [...enabled] } : '';
             library.disabledChannelIds = disabled.size ? { string: [...disabled] } : '';
-            libraries.set(source.id, library);
+            libraries.set(key, library);
         }
     }
     return [...libraries.values()];
@@ -131,7 +138,7 @@ export async function resolveGroupImport(current: Model[], imported: Model, call
         do {
             name = await callbacks.rename(name);
             if (name == null) return null;
-        } while (!name.trim() || name === '[Default Group]' || current.some(candidate => candidate.name === name));
+        } while (name === '[Default Group]' || current.some(candidate => candidate.name === name));
         group.name = name;
         group.id = freshId();
     } else if (!group.id || current.some(candidate => candidate.id === group.id)) {
@@ -141,17 +148,14 @@ export async function resolveGroupImport(current: Model[], imported: Model, call
     return { group };
 }
 
-/** Apply already-reviewed imports to exactly the group collection that was read.
- * Requiring matching revisions prevents a later read from silently approving an
- * intervening change to a group the user chose to overwrite. */
-export function applyGroupImports(current: Model[], baseline: Model[], imports: { group: Model; replacedId?: string }[]): { groups: Model[]; removedIds: string[] } {
-    if (current.length !== baseline.length || baseline.some(group => {
-        const latest = current.find(candidate => candidate.id === group.id);
-        return !latest || latest.revision !== group.revision || JSON.stringify(latest) !== JSON.stringify(group);
-    })) throw new Error('Channel groups changed during import. Import again to review the latest groups. Channels already imported have been kept.');
+/** Preserve unrelated groups while applying the identities reviewed during import. */
+export function applyGroupImports(current: Model[], imports: { group: Model; replacedId?: string }[]): { groups: Model[]; removedIds: string[] } {
     let groups = structuredClone(current);
     const removedIds = new Set<string>();
     for (const { group, replacedId } of imports) {
+        if (groups.some(candidate => candidate.id !== replacedId && (candidate.id === group.id || candidate.name === group.name))) {
+            throw new Error('A group with this name or ID was created or renamed during import. Import again to review the latest groups.');
+        }
         if (replacedId && replacedId !== group.id) removedIds.add(replacedId);
         const members = new Set(list(group.channels, 'channel').map(channel => channel.id));
         groups = groups.filter(candidate => candidate.id !== group.id && candidate.id !== replacedId).map(candidate => {
@@ -164,13 +168,27 @@ export function applyGroupImports(current: Model[], baseline: Model[], imports: 
     return { groups, removedIds: [...removedIds] };
 }
 
-export function bundledLibrarySaveError(result: any): string {
-    if (String(result?.overrideNeeded) === 'true') return 'Libraries or code templates changed during import. Import again to review the latest server versions.';
-    if (String(result?.librariesSuccess) !== 'true') return result?.librariesCause?.detailMessage || 'The library set could not be saved';
-    const scan = (value: any): string => {
-        if (!value || typeof value !== 'object') return '';
-        if (String(value.success) === 'false') return value.cause?.detailMessage || 'A code template could not be saved';
-        return Object.values(value).map(scan).find(Boolean) || '';
-    };
-    return scan(result.codeTemplateResults);
+export function bundledLibrarySaveError(result: any): { message: string; cause?: string } | null {
+    if (String(result?.overrideNeeded) === 'true') return { message: 'Unable to save code templates or libraries.' };
+    if (String(result?.librariesSuccess) !== 'true') {
+        const cause = result?.librariesCause?.detailMessage;
+        return cause ? { message: 'Unable to save code template libraries: ' + cause, cause } : { message: 'Unable to save code template libraries.' };
+    }
+    let failed = 0;
+    let firstCause: string | undefined;
+    function countFailures(value: any) {
+        if (!value || typeof value !== 'object') return;
+        if (value.success != null) {
+            if (String(value.success) === 'false') {
+                failed++;
+                firstCause ||= value.cause?.detailMessage;
+            }
+        } else {
+            for (const child of Object.values(value)) countFailures(child);
+        }
+    }
+    countFailures(result.codeTemplateResults);
+    if (!failed) return null;
+    const message = failed + ' code templates failed to be updated or removed.';
+    return firstCause ? { message: message + ' First cause: ' + firstCause, cause: firstCause } : { message };
 }

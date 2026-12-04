@@ -91,7 +91,7 @@ export async function mockEngine(page: any, overrides = {}) {
             return route.fulfill({ status: fx.__status, contentType: 'application/json', body: JSON.stringify(fx.body ?? {}) });
         }
         if (wantsXml
-            && (path === '/server/globalScripts' || path === '/server/channelTags'
+            && (path === '/server/globalScripts' || path === '/server/channelTags' || path === '/server/resources'
                 || /^\/(?:channels|codeTemplateLibraries|codeTemplates)\/[^/]+$/.test(path) || /^\/channels\/[^/]+\/status$/.test(path) || /^\/channels\/[^/]+\/messages(?:\/[^/]+)?$/.test(path))) {
             if (/^\/channels\/[^/]+\/messages\/maxMessageId$/.test(path)) {
                 return route.fulfill({ status: 200, contentType: 'application/xml', body: fixtureXml('long', fx.long ?? fx) });

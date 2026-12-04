@@ -1,0 +1,273 @@
+import { readFile } from 'node:fs/promises';
+import { test, expect } from './base.js';
+import { mockEngine } from './mock.js';
+import * as zipjs from '../web-administrator/client/vendor/zipjs.min.js';
+
+zipjs.configure({ useWebWorkers: false });
+
+test('filtered group actions target only matching channels and group export keeps hidden members', async ({ page }) => {
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    const groups = [
+        { id: 'a', name: 'Group A', channels: { channel: [{ id: 'c-started' }, { id: 'hidden' }] } },
+        { id: 'b', name: 'Group B', channels: { channel: { id: 'c-stopped' } } }
+    ];
+    let enabled = true;
+    const channels = () => ['c-started', 'c-stopped', 'hidden'].map((id, i) => ({
+        id, name: ['Demo Started', 'Demo Stopped', 'Unmatched'][i],
+        revision: 1, exportData: { metadata: { enabled: id === 'hidden' || enabled } }
+    }));
+    const writes: string[][] = [];
+    await mockEngine(page, {
+        'GET /channelgroups': { list: { channelGroup: groups } },
+        'GET /channels': () => ({ list: { channel: channels() } }),
+        'GET /channels/idsAndNames': { map: { entry: channels().map(c => ({ string: [c.id, c.name] })) } },
+        'GET /codeTemplateLibraries': { list: null },
+        'POST /channels/_deploy': '',
+        'POST /channels/_setEnabled': (req: any) => {
+            const form = new URLSearchParams(req.postData());
+            writes.push([form.get('enabled')!, ...form.getAll('channelId').sort()]);
+            return '';
+        }
+    });
+    await page.goto('/channels');
+    const first = page.getByRole('gridcell', { name: '[Group A]', exact: true });
+    const second = page.getByRole('gridcell', { name: '[Group B]', exact: true });
+    await first.click();
+    await second.click({ modifiers: ['ControlOrMeta'] });
+    await page.getByPlaceholder('Enter channel tag or name').fill('Demo');
+    await expect(page.getByRole('gridcell', { name: 'Unmatched', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Delete Group', exact: true })).toHaveCount(0);
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export Group', exact: true }).click();
+    const reader = new zipjs.ZipReader(new zipjs.Uint8ArrayReader(await readFile((await (await download).path())!)));
+    try {
+        const entries: any[] = await reader.getEntries();
+        const xml = await entries.find(entry => entry.filename === 'Group A.xml').getData(new zipjs.TextWriter());
+        expect(xml).toContain('<id>hidden</id>');
+    } finally { await reader.close(); }
+    const refresh = () => page.waitForResponse(response => new URL(response.url()).pathname === '/api/channelgroups');
+    enabled = false;
+    const disabled = refresh();
+    await page.getByRole('button', { name: 'Disable Channel', exact: true }).click();
+    await disabled;
+    expect(writes).toEqual([['false', 'c-started', 'c-stopped']]);
+    await expect(page.getByRole('button', { name: 'Deploy Channel', exact: true })).toHaveCount(0);
+    await page.getByRole('gridcell', { name: 'Demo Started', exact: true }).click({ modifiers: ['ControlOrMeta'] });
+    enabled = true;
+    const reenabled = refresh();
+    await page.getByRole('button', { name: 'Enable Channel', exact: true }).click();
+    await reenabled;
+    expect(writes[1]).toEqual(['true', 'c-started', 'c-stopped']);
+    const deployed = page.waitForRequest(request => new URL(request.url()).pathname === '/api/channels/_deploy');
+    await page.getByRole('button', { name: 'Deploy Channel', exact: true }).click();
+    expect((await deployed).postDataJSON().set.string.sort()).toEqual(['c-started', 'c-stopped']);
+});
+
+test('multi-group deletion stages member moves and saves both removals once after a retry', async ({ page }) => {
+    let groups: any[] = [
+        { id: 'a', name: 'Group A', revision: 1, channels: { channel: { id: 'c-started' } } },
+        { id: 'b', name: 'Group B', revision: 1, channels: { channel: { id: 'c-stopped' } } }
+    ];
+    let writes = 0;
+    // Playwright's WebKit request body omits Blob parts. Read those same parts
+    // in the page before fetch transmits the original, unchanged FormData.
+    await page.addInitScript(() => {
+        const send = window.fetch;
+        window.fetch = async (...args: Parameters<typeof fetch>) => {
+            const form = args[1]?.body;
+            if (String(args[0]).includes('/channelgroups/_bulkUpdate') && form instanceof FormData) {
+                const read = async (key: string) => JSON.parse(await (form.get(key) as Blob).text()).set;
+                (window as any).__submittedGroupChanges = { kept: (await read('channelGroups')).channelGroup,
+                    removed: (await read('removedChannelGroupIds')).string };
+            }
+            return send(...args);
+        };
+    });
+    await mockEngine(page, {
+        'GET /channelgroups': () => ({ list: { channelGroup: groups } }),
+        'POST /channelgroups/_bulkUpdate': async (request: any) => {
+            writes++;
+            expect(new URL(request.url()).searchParams.get('override')).toBe('false');
+            const { kept, removed } = await page.evaluate(() => (window as any).__submittedGroupChanges);
+            expect(removed.sort()).toEqual(['a', 'b']);
+            expect(kept.map((group: any) => group.id)).toEqual(['new']);
+            if (writes === 1) return false;
+            groups = kept;
+            return true;
+        }
+    });
+    await page.goto('/channels');
+    const first = page.getByRole('gridcell', { name: '[Group A]', exact: true });
+    const second = page.getByRole('gridcell', { name: '[Group B]', exact: true });
+    const def = page.getByRole('gridcell', { name: '[Default Group]', exact: true });
+    const del = page.getByRole('button', { name: 'Delete Group', exact: true });
+    await first.click();
+    await def.click({ modifiers: ['ControlOrMeta'] });
+    await expect(del).toHaveCount(0);
+    await def.click({ button: 'right' });
+    await expect(page.getByRole('menuitem', { name: 'Delete Group', exact: true })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await first.click();
+    await page.getByText('Demo Started', { exact: true }).click({ modifiers: ['ControlOrMeta'] });
+    await expect(del).toHaveCount(0);
+    await first.click();
+    await second.click({ modifiers: ['ControlOrMeta'] });
+    await expect(del).toBeVisible();
+    await second.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Delete Group', exact: true }).click();
+    await expect(first).toHaveCount(0);
+    await expect(second).toHaveCount(0);
+    await expect(def).toBeVisible();
+    await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
+    await expect(page.getByText('Demo Stopped', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Export All Groups', exact: true })).toHaveCount(0);
+    expect(writes).toBe(0);
+    const save = page.getByRole('button', { name: 'Save Group Changes', exact: true });
+    const unsaved = page.getByRole('dialog', { name: 'Select an Option', exact: true });
+    await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
+    await expect(unsaved.getByText('Would you like to save the channel groups?', { exact: true })).toBeVisible();
+    await expect(unsaved.getByRole('button', { name: 'Yes', exact: true })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page).toHaveURL(/\/channels$/);
+    groups.push({ id: 'new', name: 'Added elsewhere', revision: 1 });
+    await save.click();
+    await expect(unsaved.getByText(/One or more channel groups have been modified/)).toHaveText(
+        'One or more channel groups have been modified since you last refreshed.\nDo you want to overwrite the changes?');
+    await unsaved.getByRole('button', { name: 'No', exact: true }).click();
+    await expect(save).toBeVisible();
+    expect(writes).toBe(1);
+    await save.click();
+    await expect(save).toHaveCount(0);
+    await expect(page.getByRole('gridcell', { name: '[Added elsewhere]', exact: true })).toBeVisible();
+    expect(writes).toBe(2);
+    await page.getByRole('gridcell', { name: '[Added elsewhere]', exact: true }).click();
+    await del.click();
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await unsaved.getByRole('button', { name: 'No', exact: true }).click();
+    await expect(page.getByRole('gridcell', { name: '[Added elsewhere]', exact: true })).toBeVisible();
+    await expect(save).toHaveCount(0);
+    expect(writes).toBe(2);
+});
+
+test('Enable reports a bad connector form and enables only valid members of the group', async ({ page }) => {
+    const writes: string[][] = [];
+    let forbidden = true;
+    const channels = [
+        { id: 'valid', name: 'Valid', sourceConnector: { transportName: 'Channel Reader', properties: {} } },
+        { id: 'invalid', name: 'Invalid', sourceConnector: { transportName: 'Database Reader', properties: { driver: '', url: '', select: '' } } }
+    ].map(channel => ({ ...channel, revision: 1, exportData: { metadata: { enabled: false } } }));
+    await mockEngine(page, {
+        'GET /channels': { list: { channel: channels } },
+        'GET /channelgroups': { list: { channelGroup: { id: 'both', name: 'Both', channels: { channel: channels.map(({ id }) => ({ id })) } } } },
+        'POST /channels/_setEnabled': (request: any) => {
+            writes.push(new URLSearchParams(request.postData()).getAll('channelId'));
+            return forbidden ? { __status: 403, body: 'Forbidden' } : '';
+        }
+    });
+    await page.goto('/channels');
+    await page.getByRole('gridcell', { name: '[Both]', exact: true }).click();
+    await page.getByRole('button', { name: 'Enable Channel', exact: true }).click();
+    const error = page.getByRole('dialog', { name: 'Error(s)', exact: true });
+    await expect(error).toContainText('The channel was not configured properly.');
+    await expect(error).toContainText('Error in the form for connector "Database Reader".');
+    expect(writes).toEqual([['valid']]);
+    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    const writeError = page.getByRole('dialog', { name: 'Error', exact: true });
+    await expect(writeError).toContainText('You are not authorized to perform this action.');
+    await writeError.getByRole('button', { name: 'Close', exact: true }).last().click();
+    forbidden = false;
+    await page.getByRole('button', { name: 'Enable Channel', exact: true }).click();
+    await expect(error).toContainText('Error in the form for connector "Database Reader".');
+    expect(writes).toEqual([['valid'], ['valid']]);
+    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+});
+
+test('group delete and its pending save respect live task permissions', async ({ page }) => {
+    let writes = 0;
+    await mockEngine(page, {
+        'GET /channelgroups': { list: { channelGroup: { id: 'group', name: 'Restricted', revision: 1 } } },
+        'POST /channelgroups/_bulkUpdate': () => { writes++; return true; }
+    });
+    await page.goto('/channels');
+    const group = page.getByRole('gridcell', { name: '[Restricted]', exact: true });
+    await expect(group).toBeVisible();
+    await page.evaluate(async () => {
+        const { platform } = await import(String('@oie/web-shell'));
+        (window as any).deniedGroupTask = 'doDeleteGroup';
+        platform.setAuthorizationController({ checkTask: (scope: string, task: string) =>
+            scope !== 'channelGroup' || task !== (window as any).deniedGroupTask });
+    });
+    await group.click();
+    await expect(page.getByRole('button', { name: 'Delete Group', exact: true })).toHaveCount(0);
+    await group.click({ button: 'right' });
+    await expect(page.getByRole('menuitem', { name: 'Delete Group', exact: true })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => { (window as any).deniedGroupTask = ''; });
+    await group.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Delete Group', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Save Group Changes', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
+    const prompt = page.getByRole('dialog', { name: 'Select an Option' });
+    await expect(prompt.getByRole('button', { name: 'Yes', exact: true })).toBeFocused();
+    await page.evaluate(() => { (window as any).deniedGroupTask = 'doSaveGroups'; });
+    await prompt.getByRole('button', { name: 'Yes', exact: true }).click();
+    const denied = page.getByRole('dialog', { name: 'Error', exact: true });
+    await expect(denied).toContainText('You are not authorized to perform this action.');
+    await expect(denied).toContainText('Unable to save channel groups: Forbidden');
+    await denied.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(page).toHaveURL(/\/channels$/);
+    await expect(group).toHaveCount(0);
+    expect(writes).toBe(0);
+    await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
+    await prompt.getByRole('button', { name: 'No' }).click();
+    await expect(page).toHaveURL(/\/dashboard$/);
+    expect(writes).toBe(0);
+});
+
+test('refused group overwrite shows Swing’s error and preserves the staged removal', async ({ page }) => {
+    let writes = 0;
+    await mockEngine(page, {
+        'GET /channelgroups': { list: { channelGroup: { id: 'one', name: 'One group', revision: 1 } } },
+        'POST /channelgroups/_bulkUpdate': () => { writes++; return false; }
+    });
+    await page.goto('/channels');
+    await page.getByRole('gridcell', { name: '[One group]', exact: true }).click();
+    await page.getByRole('button', { name: 'Delete Group', exact: true }).click();
+    const save = page.getByRole('button', { name: 'Save Group Changes', exact: true });
+    await save.click();
+    const conflict = page.getByRole('dialog', { name: 'Select an Option', exact: true });
+    await expect(conflict.getByRole('button', { name: 'Yes', exact: true })).toBeFocused();
+    await page.keyboard.press('Enter');
+    const error = page.getByRole('dialog', { name: 'Error', exact: true });
+    await expect(error.getByText('Unable to save channel groups.', { exact: true })).toBeVisible();
+    await error.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(save).toBeVisible();
+    expect(writes).toBe(2);
+});
+
+test('a pending removal is saved before switching to the flat channel view', async ({ page }) => {
+    let saved = false;
+    await mockEngine(page, {
+        'GET /channelgroups': () => ({ list: { channelGroup: saved ? [] : [{ id: 'one', name: 'One group', revision: 1 }] } }),
+        'POST /channelgroups/_bulkUpdate': () => { saved = true; return true; }
+    });
+    await page.goto('/channels');
+    await page.getByRole('gridcell', { name: '[One group]', exact: true }).click();
+    await page.getByRole('button', { name: 'Delete Group', exact: true }).click();
+    const flat = page.getByRole('radio', { name: 'Channel view' });
+    await flat.click();
+    const dialog = page.getByRole('dialog', { name: 'Select an Option' });
+    await expect(dialog.getByText('You must save the channel group changes before continuing. Would you like to save now?', { exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'No', exact: true }).click();
+    await expect(flat).not.toBeChecked();
+    expect(saved).toBe(false);
+    await flat.click();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    expect(saved).toBe(false);
+    await expect(page.getByRole('button', { name: 'Save Group Changes', exact: true })).toBeVisible();
+    await flat.click();
+    await expect(dialog.getByRole('button', { name: 'Yes', exact: true })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(flat).toBeChecked();
+    expect(saved).toBe(true);
+});

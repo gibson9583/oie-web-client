@@ -74,7 +74,7 @@ export interface UsersApi {
 export interface ChannelsApi {
     list(channelIds?: string | string[], pollingOnly?: boolean): Promise<WireChannel[]>;
     /** Returns the raw engine shape, or null when the engine returns no channel. */
-    get(channelId: string): Promise<WireChannel | null>;
+    get(channelId: string, captureXml?: (xml: string) => void): Promise<WireChannel | null>;
     tags(channelId: string): Promise<ChannelTag[]>;
     create(channel: WireChannel | Channel | OieObject | string): Promise<Json>;
     /**
@@ -90,6 +90,7 @@ export interface ChannelsApi {
     metaDataColumns(channelId: string): Promise<MetaDataColumn[]>;
     portsInUse(): Promise<OieObject[]>;
     setEnabled(channelId: string, enabled: boolean): Promise<Json>;
+    setEnabledMany(channelIds: string[], enabled: boolean): Promise<Json>;
     setInitialState(channelId: string, state: string): Promise<Json>;
 }
 export interface ChannelGroupsApi {

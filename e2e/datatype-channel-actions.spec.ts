@@ -1,3 +1,4 @@
+import { reviewBundledLibraries } from './bundled-library-review.js';
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
 import { makeChannel } from './connector-fixtures.js';
@@ -92,7 +93,7 @@ for (const wrapped of [false, true]) {
         const channel = legacyChannel();
         if (!wrapped) channel.destinationConnectors.connector = channel.destinationConnectors.connector[0];
         await importFile(page, channel, wrapped);
-        await expect(page.getByText('Opened delimited.json for editing', { exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeVisible();
         expect(writes).toHaveLength(0);
         await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
         await expect.poll(() => writes.length).toBe(1);
@@ -114,8 +115,9 @@ test('invalid JSON response arrays prevent library writes; corrected import can 
     await error.getByRole('button', { name: 'Close', exact: true }).last().click();
     channel.destinationConnectors.connector[0].responseTransformer.outboundProperties.deserializationProperties.columnWidths = null;
     await importFile(page, channel);
-    await page.getByRole('dialog', { name: 'Import Channel', exact: true }).getByRole('button', { name: 'Yes', exact: true }).click();
-    await expect(page.getByText('Opened delimited.json for editing', { exact: true })).toBeVisible();
+    await page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'Yes', exact: true }).click();
+    await reviewBundledLibraries(page);
+    await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeVisible();
     expect(events).toEqual(['library']);
     await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
     await expect.poll(() => events).toEqual(['library', 'create']);
@@ -128,7 +130,7 @@ test('JSON import remains session-bound while awaiting bundled-library choice', 
     const channel = legacyChannel();
     channel.exportData.codeTemplateLibraries = { codeTemplateLibrary: [bundledLibrary] };
     await importFile(page, channel);
-    await expect(page.getByRole('dialog', { name: 'Import Channel', exact: true })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'Select an Option', exact: true })).toBeVisible();
     await page.evaluate(async () => {
         const api = await import(String('/core/api.js'));
         await api.get('/session-expiry-probe').catch(() => {});

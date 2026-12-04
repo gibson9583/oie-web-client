@@ -10,7 +10,7 @@
  *
  * Parity details that matter:
  *   - Version source is the ROOT element's `version` attribute
- *     (MigrationUtil.getSerializedObjectVersion / XStream VERSION_ATTRIBUTE_NAME).
+ *     or pre-3.0 direct version child (MigrationUtil.getSerializedObjectVersion).
  *   - Compare normalizes BOTH versions to exactly 3 components
  *     (MigrationUtil.compareVersions(v1, v2, 3)) — so 4.6.0.x == 4.6.0.
  *   - Message strings are verbatim from Frame.promptObjectMigration with the
@@ -52,6 +52,7 @@ export function checkImportVersion(exportVersion, objectName = 'file') {
     if (!server)
         return { action: 'ok' }; // server version unknown: engine stays the authority
     if (exportVersion) {
+        exportVersion = (exportVersion + '.0.0').split('.').slice(0, 3).join('.');
         const comparison = compareVersions(exportVersion, server);
         if (comparison === 0)
             return { action: 'ok' };
@@ -79,8 +80,9 @@ export function checkImportVersion(exportVersion, objectName = 'file') {
             + `Would you like to automatically convert the ${objectName} to the ${server} format?`
     };
 }
-/** Verdict from parsed export XML: the ROOT element's version attribute, Swing-style. */
+/** MigrationUtil also recognizes the direct version child used before 3.0. */
 export function checkImportVersionFromDoc(doc, objectName) {
-    const version = doc?.documentElement?.getAttribute('version');
+    const root = doc?.documentElement;
+    const version = root?.getAttribute('version') || root?.querySelector(':scope > version')?.textContent;
     return checkImportVersion(version, objectName);
 }

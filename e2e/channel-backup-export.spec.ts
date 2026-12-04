@@ -21,31 +21,72 @@ test('selected channel backups include default-enabled libraries and current res
             if (full) catalogReads.push(req.url());
             return '<list>' + library + (full ? '<codeTemplates><codeTemplate><id>t</id><properties><code>a&#31;b&#13;&#10;c</code></properties></codeTemplate></codeTemplates>' : '') + '</codeTemplateLibrary></list>';
         },
-        'GET /server/resources': { list: { resourceProperties: [{ id: 'r1', name: 'Current label' }] } }
+        'GET /server/resources': (req: any) => req.headers().accept.includes('application/xml')
+            ? '<list><com.mirth.connect.plugins.directoryresource.DirectoryResourceProperties><id>r1</id><name>1.00</name></com.mirth.connect.plugins.directoryresource.DirectoryResourceProperties></list>'
+            : { list: { 'com.mirth.connect.plugins.directoryresource.DirectoryResourceProperties': { id: 'r1', name: 1 } } }
     });
     await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
     await page.goto('/channels');
     await page.getByRole('gridcell', { name: 'Alpha', exact: true }).click();
+    await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Select an Option', exact: true });
+    await expect(dialog).toContainText('The following code template libraries are linked to this channel:');
+    await expect(dialog.getByRole('listitem')).toHaveText(['Default library']);
+    await expect(dialog).toContainText('Do you wish to include these libraries in the channel export?');
+    await expect(dialog.getByRole('button', { name: 'Yes', exact: true })).toBeFocused();
+    const remember = dialog.getByRole('checkbox', { name: 'Always choose this option by default in the future (may be changed in the Administrator settings)' });
+    await remember.check();
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await page.getByRole('gridcell', { name: 'Beta', exact: true }).click({ modifiers: ['ControlOrMeta'] });
     await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: 'Export Channel' });
-    await expect(dialog).toContainText('Default library');
+    await expect(dialog).toContainText('One or more channels has code template libraries linked to them.');
+    await expect(dialog).toContainText('Do you wish to include these libraries in each respective channel export?');
+    await expect(dialog.getByRole('listitem')).toHaveCount(0);
+    await expect(remember).not.toBeChecked();
     const downloaded = page.waitForEvent('download');
     await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
     const file = await downloaded;
+    await expect(page.getByRole('dialog', { name: 'Information' })).toHaveCount(0);
     const zip = new zipjs.ZipReader(new zipjs.Uint8ArrayReader(await readFile((await file.path())!)));
     try {
         const entries = await zip.getEntries();
         expect(entries.map((e: any) => e.filename).sort()).toEqual(['Alpha.xml', 'Beta.xml']);
         for (const entry of entries) {
             const xml = await entry.getData(new zipjs.TextWriter());
-            expect(xml).toContain('Current label');
+            expect(xml).toContain('<string>1.00</string>');
             expect(xml).not.toContain('Old label');
             if (entry.filename === 'Alpha.xml') expect(xml).toMatch(/<code>a&#31;b&#13;\nc<\/code>/);
             else expect(xml).not.toContain('Default library');
         }
         expect(catalogReads).toHaveLength(1);
     } finally { await zip.close(); }
+});
+
+test('always include libraries retries discovery and definitions before downloading', async ({ page }) => {
+    const reads = { discovery: 0, definitions: 0 };
+    const library = '<codeTemplateLibrary><id>lib</id><name>Retry library</name><includeNewChannels>true</includeNewChannels>';
+    await mockEngine(page, {
+        'GET /codeTemplateLibraries': (req: any) => {
+            const full = new URL(req.url()).searchParams.get('includeCodeTemplates') === 'true';
+            if (++reads[full ? 'definitions' : 'discovery'] === 1) return { __status: 503, body: { error: full ? 'definitions offline' : 'catalog offline' } };
+            return '<list>' + library + (full ? '<codeTemplates><codeTemplate><id>retry-template</id></codeTemplate></codeTemplates>' : '') + '</codeTemplateLibrary></list>';
+        },
+        'GET /channels/c-started': '<channel><id>c-started</id><name>Demo Started</name></channel>'
+    });
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    await page.goto('/channels');
+    await page.getByRole('gridcell', { name: 'Demo Started', exact: true }).click();
+    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'yes' }));
+    await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Code template libraries unavailable' });
+    await expect(dialog).toContainText('catalog offline');
+    await dialog.getByRole('button', { name: 'Retry' }).click();
+    await expect(dialog).toContainText('definitions offline');
+    const download = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: 'Retry' }).click();
+    const xml = await readFile((await (await download).path())!, 'utf8');
+    expect(xml).toContain('<id>retry-template</id>');
+    expect(reads).toEqual({ discovery: 2, definitions: 2 });
 });
 
 for (const entry of ['picker', 'drop']) {
@@ -154,8 +195,8 @@ test('Export All keeps the roster the user selected while the library dialog is 
     await page.goto('/channels');
     await page.getByRole('gridcell', { name: 'Alpha', exact: true }).click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Export All Channels', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: 'Export Channel' });
-    await expect(dialog).toContainText('Alpha helpers');
+    const dialog = page.getByRole('dialog', { name: 'Select an Option', exact: true });
+    await expect(dialog).toContainText('Do you wish to include these libraries in each respective channel export?');
     roster.push({ id: 'b', name: 'Later' });
     const download = page.waitForEvent('download');
     await dialog.getByRole('button', { name: 'No', exact: true }).click();

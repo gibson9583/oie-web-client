@@ -1,0 +1,25 @@
+<channel>
+  <id>17329855-5f03-4df8-a94c-b4b1817fb79b</id>
+  <name>Legacy Channel</name>
+  <description>VM sample channel</description>
+  <enabled>true</enabled>
+  <version>2.2.3</version>
+  <revision>1</revision>
+  <sourceConnector>
+    <name>Source</name>
+    <properties><property name="responseValue">Destination 1</property></properties>
+    <transformer><steps/><inboundProtocol>HL7V2</inboundProtocol><outboundProtocol>HL7V2</outboundProtocol></transformer>
+    <filter><rules/></filter><transportName>Channel Reader</transportName><mode>SOURCE</mode><enabled>true</enabled><version>2.2.3</version>
+  </sourceConnector>
+  <destinationConnectors>
+    <connector>
+      <name>Destination 1</name>
+      <properties><property name="host">sink</property></properties>
+      <transformer><steps/><inboundProtocol>HL7V2</inboundProtocol><outboundProtocol>HL7V2</outboundProtocol></transformer>
+      <filter><rules/></filter><transportName>Channel Writer</transportName><mode>DESTINATION</mode><enabled>true</enabled><version>2.2.3</version>
+    </connector>
+  </destinationConnectors>
+  <properties><property name="max_message_age">30</property></properties>
+  <preprocessingScript>return message;</preprocessingScript><postprocessingScript>return;</postprocessingScript>
+  <deployScript/><shutdownScript/>
+</channel>

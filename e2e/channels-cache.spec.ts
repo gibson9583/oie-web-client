@@ -654,7 +654,12 @@ test('a group remains selected during refresh and actions use its refreshed memb
         'GET /channels/idsAndNames': { map: { entry: [
             { string: ['c-started', 'Demo Started'] }, { string: ['c-stopped', 'Demo Stopped'] },
         ] } },
-        'POST /channels/*/enabled/false': (request: Request) => { writes.push(new URL(request.url()).pathname); return ''; },
+        'POST /channels/_setEnabled': (request: Request) => {
+            const form = new URLSearchParams(request.postData() ?? '');
+            expect(form.get('enabled')).toBe('false');
+            writes.push(...form.getAll('channelId'));
+            return '';
+        },
     });
     try {
         await page.goto('/channels');
@@ -681,7 +686,7 @@ test('a group remains selected during refresh and actions use its refreshed memb
         await page.keyboard.press('Escape');
         await page.getByRole('button', { name: 'Disable Channel', exact: true }).click();
         await expect.poll(() => writes.length).toBe(1);
-        expect(writes).toEqual(['/api/channels/c-stopped/enabled/false']);
+        expect(writes).toEqual(['c-stopped']);
     } finally { held.release(); }
 });
 

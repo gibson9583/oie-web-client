@@ -3,6 +3,7 @@ import api from './api.js';
 import { encodeChannelTemplates } from './oie.js';
 import { captureEngineSession } from './engine-fetch.js';
 import { normalizeChannelDataTypeArrays } from './datatype-arrays.js';
+import { toXStreamXml } from './xstream-xml.js';
 /** Stock GET exposes a diagnostic clone when it cannot deserialize a saved
  * definition. Editing that clone would replace the original XML. */
 export class InvalidImportedChannelError extends Error {
@@ -85,11 +86,12 @@ function fingerprint(channel) {
         ? Object.fromEntries(Object.keys(node).sort().map(key => [key, node[key]])) : node);
 }
 export async function loadChannelForEdit(id) {
-    const channel = await api.channels.get(id);
+    let savedSnapshot;
+    const channel = await api.channels.get(id, xml => { savedSnapshot = xml; });
     if (!channel || channel.id !== id)
         throw new Error(`Channel ${id} was not found.`);
     const baseline = fingerprint(channel);
-    sessions.set(channel, { isNew: false, baseline, workingBaseline: baseline, saving: false });
+    sessions.set(channel, { isNew: false, baseline, workingBaseline: baseline, saving: false, savedSnapshot });
     return channel;
 }
 /** Identity follows the working model through classic, wizard and subeditors.
@@ -104,9 +106,19 @@ export function channelEditState(channel, isNew = false) {
 }
 /** The persisted model has been read back after an overwrite. A new import
  * carries its source XML through the editor until the operator chooses Save. */
-export function beginImportedChannelEdit(channel, isNew, imported) {
+export function beginImportedChannelEdit(channel, isNew, imported, savedSnapshot) {
     const baseline = isNew ? null : fingerprint(channel);
-    sessions.set(channel, { isNew, baseline, workingBaseline: baseline, saving: false, imported });
+    sessions.set(channel, { isNew, baseline, workingBaseline: baseline, saving: false, imported, savedSnapshot });
+}
+/** Swing exports the editor's saved model. Retain its native XML, including
+ * plugin field order and object references. An accepted write without a matching
+ * readback can still export the exact configuration we submitted. */
+export function savedChannelXml(channel) {
+    const snapshot = sessions.get(channel)?.savedSnapshot;
+    if (!snapshot)
+        throw new Error('Reopen the saved channel before exporting it.');
+    return typeof snapshot === 'string' ? snapshot
+        : toXStreamXml('channel', encodeChannelTemplates(clone(snapshot)), 'channel', { allowXStreamCharacterReferences: true });
 }
 /** Read draft provenance without letting a route/query initialize a session. */
 export function isNewChannelDraft(channel) {
@@ -133,7 +145,7 @@ export async function updateChannelWithConflict(channelId, update, options) {
         if (!latest || latest.id !== channelId)
             throw new Error('The channel was removed. Reopen the channel list before saving.');
         if (!savedByUser(latest, options.userId)) {
-            const confirmed = await options.confirmConflict();
+            const confirmed = await options.confirmConflict(latest.exportData?.metadata?.userId);
             assertSession();
             if (!confirmed)
                 return false;
@@ -199,7 +211,12 @@ export async function saveChannelModel(channel, options) {
     if (state.saving)
         return false;
     state.saving = true;
-    const readPersisted = state.imported?.read ?? (() => api.channels.get(channel.id));
+    let lastReadXml;
+    const readPersisted = () => {
+        lastReadXml = undefined;
+        const capture = (xml) => { lastReadXml = xml; };
+        return state.imported ? state.imported.read(capture) : api.channels.get(channel.id, capture);
+    };
     try {
         let current = null;
         // An imported ID comes from another server. Another user may create it
@@ -238,6 +255,7 @@ export async function saveChannelModel(channel, options) {
                 // Keep any edits made since then, but never POST another create.
                 state.isNew = false;
                 state.baseline = fingerprint(current);
+                state.savedSnapshot = lastReadXml ?? current;
                 const acknowledged = clone(attempt);
                 acknowledged.revision = current.revision;
                 state.workingBaseline = fingerprint(acknowledged);
@@ -266,7 +284,7 @@ export async function saveChannelModel(channel, options) {
             if (!current || current.id !== channel.id)
                 throw new Error('The channel was removed. Reopen the channel list before saving.');
             conflict = fingerprint(current) !== state.baseline;
-            if (conflict && !savedByUser(current, options.userId) && !await confirm(options.confirmConflict()))
+            if (conflict && !savedByUser(current, options.userId) && !await confirm(options.confirmConflict(current.exportData?.metadata?.userId)))
                 return false;
         }
         const submitted = clone(channel);
@@ -299,6 +317,7 @@ export async function saveChannelModel(channel, options) {
         let accepted;
         const body = state.imported?.serialize ? state.imported.serialize(submitted) : submitted;
         if (state.isNew) {
+            options.assertCanSave?.();
             state.creationAttempts = [...(state.creationAttempts || []), submitted];
             accepted = await api.channels.create(body);
             assertSession();
@@ -307,7 +326,10 @@ export async function saveChannelModel(channel, options) {
         }
         else {
             const startEdit = new Date(Math.ceil((Number.isFinite(previousTime) ? previousTime : Date.now()) / 1000) * 1000);
-            accepted = await updateChannelWithConflict(channel.id, override => api.channels.update(channel.id, body, override, override ? undefined : startEdit), { ...options, assertSession });
+            accepted = await updateChannelWithConflict(channel.id, override => {
+                options.assertCanSave?.();
+                return api.channels.update(channel.id, body, override, override ? undefined : startEdit);
+            }, { ...options, assertSession });
             if (!accepted)
                 return false;
         }
@@ -322,6 +344,7 @@ export async function saveChannelModel(channel, options) {
         if (credentialRepair && unchangedDuringWrite)
             repairFileCredentials(channel);
         state.baseline = fingerprint({ ...submitted, revision: channel.revision });
+        state.savedSnapshot = body;
         // The engine can retain the old revision for a metadata-only save and
         // normalize model fields. Rebase only a receipt carrying our save stamp;
         // a newer writer's model must never become this draft's clean baseline.
@@ -332,6 +355,7 @@ export async function saveChannelModel(channel, options) {
                 && (persisted.revision === channel.revision || persisted.revision === current?.revision)) {
                 channel.revision = persisted.revision;
                 state.baseline = fingerprint(persisted);
+                state.savedSnapshot = lastReadXml ?? persisted;
             }
         }
         catch (e) {

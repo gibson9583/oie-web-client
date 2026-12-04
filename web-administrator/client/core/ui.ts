@@ -43,6 +43,8 @@ export interface ModalOptions {
     title?: string | Node;
     body: Node | string;
     buttons?: ModalButton[];
+    /** Footer button to focus when the dialog opens. */
+    defaultButton?: string;
     /** Extra size class, e.g. `'wide'`. */
     size?: string;
     onClose?: () => void;
@@ -230,7 +232,7 @@ function domCornerToast(message: string, type: ToastType, timeout: number): UiHa
     const name = (type === 'error' || type === 'warn') ? 'warning' : 'check';
     const el = h(`div.toast.${type}`, icon(name, 15), h('div.toast-msg', String(message)));
     toastHost.appendChild(el);
-    setTimeout(() => {
+    if (Number.isFinite(timeout)) setTimeout(() => {
         el.style.transition = 'opacity 0.25s';
         el.style.opacity = '0';
         setTimeout(() => el.remove(), 260);
@@ -303,7 +305,7 @@ export function modal({ signal, ...opts }: ModalOptions): ModalHandle {
     return handle;
 }
 
-function domModal({ title, body, buttons = [], size = '', onClose, label }: ModalOptions): ModalHandle {
+function domModal({ title, body, buttons = [], defaultButton, size = '', onClose, label }: ModalOptions): ModalHandle {
     const overlay = h('div.modal-overlay');
     // The element to hand focus back to. Captured before the dialog mounts, so
     // dismissing returns the caret to whatever opened it (Swing does the same).
@@ -397,8 +399,10 @@ function domModal({ title, body, buttons = [], size = '', onClose, label }: Moda
        field wins over the header's Close button — that's where the caret belongs
        in a prompt, and it saves callers a deferred focus() of their own. */
     const ring = focusable(dialog);
+    const preferred = defaultButton && Array.from(dialog.querySelectorAll<HTMLButtonElement>('.modal-foot button'))
+        .find(button => button.textContent === defaultButton);
     const field = ring.find((el) => /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
-    (field || ring[0] || dialog).focus();
+    (preferred || field || ring[0] || dialog).focus();
 
     return { close, el: dialog };
 }
@@ -436,7 +440,7 @@ export function confirmDialog(title: string, message: unknown,
 }
 
 export function promptDialog(title: string, label: string, initial = '',
-    { signal, preserveInitialValue = false }: { signal?: AbortSignal; preserveInitialValue?: boolean } = {}): Promise<string | null> {
+    { signal, preserveInitialValue = false, okFirst = false }: { signal?: AbortSignal; preserveInitialValue?: boolean; okFirst?: boolean } = {}): Promise<string | null> {
     return new Promise<string | null>(resolve => {
         const input = h('input', { type: 'text', value: initial }) as HTMLInputElement;
         let edited = false;
@@ -444,15 +448,14 @@ export function promptDialog(title: string, label: string, initial = '',
         // Single-line inputs remove CR and LF from the DOM value. An untouched
         // prompt can still refer to the exact engine value it was opened with.
         const value = () => preserveInitialValue && !edited ? initial : input.value;
+        const ok = { label: 'OK', primary: true, onClick: () => resolve(value()) };
+        const cancel = { label: 'Cancel', onClick: () => resolve(null) };
         const m = modal({
             title,
             signal,
             body: h('div.field', h('label', { style: { overflowWrap: 'anywhere' } }, label), input),
             onClose: () => resolve(null),
-            buttons: [
-                { label: 'Cancel', onClick: () => { resolve(null); } },
-                { label: 'OK', primary: true, onClick: () => { resolve(value()); } }
-            ]
+            buttons: okFirst ? [ok, cancel] : [cancel, ok]
         });
         input.addEventListener('keydown', (e: KeyboardEvent) => {
             // WebKit can end composition just before the candidate-confirming Enter (key code 229).
@@ -1056,7 +1059,8 @@ export function downloadFile(filename: string, content: Blob | string | BlobPart
    `getContent` (which may fetch/await) runs AFTER the picker is chosen. Pass a
    string/Blob value or a (sync/async) function returning one. assertCurrent can
    stop an operation whose dialog or session ended across an awaited stage. */
-export async function saveFile(suggestedName: string, type: string, getContent: string | Blob | (() => string | Blob | Promise<string | Blob>), assertCurrent: () => void = () => {}): Promise<void> {
+export async function saveFile(suggestedName: string, type: string, getContent: string | Blob | (() => string | Blob | Promise<string | Blob>),
+    assertCurrent: () => void = () => {}, writeFeedback?: { written(name: string): void; failed(): void }): Promise<void> {
     const assertSession = captureEngineSession();
     const assertActive = () => { assertSession(); assertCurrent(); };
     assertActive();
@@ -1081,8 +1085,9 @@ export async function saveFile(suggestedName: string, type: string, getContent: 
         if (handle) {
             const blob = await resolve();
             assertActive();
-            const writable = await handle.createWritable();
+            let writable: FileSystemWritableFileStream | undefined;
             try {
+                writable = await handle.createWritable() as FileSystemWritableFileStream;
                 assertActive();
                 await writable.write(blob);
                 assertActive();
@@ -1090,8 +1095,15 @@ export async function saveFile(suggestedName: string, type: string, getContent: 
             } catch (error) {
                 // File System Access writes commit on close. Discard an owned
                 // temporary stream if cancellation or failure precedes commit.
-                try { await writable.abort(); } catch { /* retain the original failure */ }
-                throw error;
+                try { await writable?.abort(); } catch { /* retain the original failure */ }
+                if (!writeFeedback) throw error;
+                assertActive();
+                writeFeedback.failed();
+                return;
+            }
+            if (writeFeedback) {
+                assertActive();
+                writeFeedback.written(handle.name);
             }
             return;
         }

@@ -201,7 +201,7 @@ publish it. This notification does not automatically reroute the current view.
 - `doNewGroup` — New Group · `doEditGroupDetails` — Edit Group Details
 - `doImportGroup` — Import Group
 - `doExportAllGroups` — Export All Groups · `doExportGroup` — Export Group
-- `doDeleteGroup` — Delete Group
+- `doDeleteGroup` — Delete Group · `doSaveGroups` — Save Group Changes
 
 ### `channelEdit` — channel editor
 - `doSaveChannel` — Save Changes · `doValidate` — Validate Connector

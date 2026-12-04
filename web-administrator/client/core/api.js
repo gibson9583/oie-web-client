@@ -597,11 +597,15 @@ export const channels = {
     // Transformer templates are base64-wrapped on the wire (engine
     // Base64StringConverter); decode on read and re-encode a clone on write so
     // the in-memory channel keeps plain-text templates. See oie.ts.
-    async get(channelId) {
+    async get(channelId, captureXml) {
         const assertSession = captureEngineSession();
         const xml = await getXml(`/channels/${enc(channelId)}`);
         assertSession();
-        return xml ? oie.decodeChannelTemplates(parseChannelXml(xml)) : null;
+        if (!xml)
+            return null;
+        const channel = oie.decodeChannelTemplates(parseChannelXml(xml));
+        captureXml?.(xml);
+        return channel;
     },
     tags: (channelId) => getXml(`/channels/${enc(channelId)}`).then(xml => parseChannelTagsXml(xml, channelId)),
     create: (channel) => {
@@ -624,6 +628,15 @@ export const channels = {
     metaDataColumns: (channelId) => get(`/channels/${enc(channelId)}/metaDataColumns`).then(v => asList(v, 'metaDataColumn')),
     portsInUse: () => get('/channels/portsInUse').then(v => asList(v, 'ports')),
     setEnabled: (channelId, enabled) => post(`/channels/${enc(channelId)}/enabled/${enabled}`),
+    setEnabledMany: (channelIds, enabled) => {
+        // An empty channelId form means *all* channels to the engine.
+        if (!channelIds.length)
+            return Promise.resolve(null);
+        const form = new URLSearchParams({ enabled: String(enabled) });
+        for (const id of channelIds)
+            form.append('channelId', id);
+        return post('/channels/_setEnabled', form.toString(), { contentType: 'application/x-www-form-urlencoded' });
+    },
     setInitialState: (channelId, state) => post(`/channels/${enc(channelId)}/initialState/${state}`)
 };
 export const channelGroups = {

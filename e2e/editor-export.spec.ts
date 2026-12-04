@@ -1,6 +1,7 @@
+import { readFile } from 'node:fs/promises';
 import { test, expect } from './base.js';
 import { fixtureXml, mockEngine } from './mock.js';
-import { makeChannel } from './connector-fixtures.js';
+import { CASES, makeChannel } from './connector-fixtures.js';
 import { DEFAULT_FIXTURES } from './fixtures.js';
 
 const surfaces = [
@@ -11,11 +12,11 @@ const surfaces = [
     { name: 'code template', path: '/code-templates', select: 'Trim Whitespace', task: 'Export Code Template' },
     { name: 'library', path: '/code-templates', select: 'Demo Library', task: 'Export Library' },
     { name: 'all libraries', path: '/code-templates', select: 'Demo Library', task: 'Export All Libraries', menu: true },
-    { name: 'channel list', path: '/channels', select: 'Demo Started', task: 'Export Channel' },
-    { name: 'all channels', path: '/channels', select: 'Demo Started', task: 'Export All Channels', menu: true },
-    { name: 'group', path: '/channels', select: '[Demo Group]', task: 'Export Group' },
-    { name: 'all groups', path: '/channels', select: '[Demo Group]', task: 'Export All Groups' },
-    { name: 'classic channel XML', path: '/channels/c-started/edit', task: 'Export Channel', xml: 'channel' },
+    { name: 'channel list', path: '/channels', select: 'Demo Started', task: 'Export Channel', written: 'Channel was written to chosen.xml.' },
+    { name: 'all channels', path: '/channels', select: 'Demo Started', task: 'Export All Channels', menu: true, written: '2 files were written successfully to chosen.zip.' },
+    { name: 'group', path: '/channels', select: '[Demo Group]', task: 'Export Group', written: 'Channel group was written to chosen.xml.' },
+    { name: 'all groups', path: '/channels', select: '[Demo Group]', task: 'Export All Groups', written: '2 files were written successfully to chosen.zip.' },
+    { name: 'classic channel XML', path: '/channels/c-started/edit', task: 'Export Channel', xml: 'channel', written: 'Channel was written to chosen.xml.' },
     { name: 'connector JSON', path: '/channels/c-started/edit', task: 'Export Connector', json: 'connector', destination: true },
     { name: 'transformer JSON', path: '/channels/c-started/transformer/0', task: 'Export Transformer', json: 'elements' },
 ];
@@ -26,10 +27,10 @@ for (const surface of surfaces) for (const outcome of ['success', 'failure', 'ex
         page.on('pageerror', error => errors.push(error.message));
         await page.addInitScript(outcome => {
             const probe: any = (window as any).editorExportProbe = { pickers: 0, writes: 0, closes: 0 };
-            (window as any).showSaveFilePicker = async () => {
+            (window as any).showSaveFilePicker = async ({ suggestedName }: { suggestedName: string }) => {
                 probe.pickers++;
                 await new Promise<void>(resolve => { probe.release = resolve; });
-                return { createWritable: async () => {
+                return { name: 'chosen.' + suggestedName.split('.').at(-1), createWritable: async () => {
                     if (outcome === 'failure') throw new Error('synthetic file failure');
                     return {
                         write: async (blob: Blob) => { probe.writes++; probe.bytes = blob.size; probe.text = await blob.text(); },
@@ -87,8 +88,15 @@ for (const surface of surfaces) for (const outcome of ['success', 'failure', 'ex
             expect(saved.bytes).toBeGreaterThan(0);
             if (surface.json) expect(JSON.parse(saved.text)).toHaveProperty(surface.json);
             if (surface.xml) expect(saved.text).toContain('<channel');
+            if (surface.written) {
+                const information = page.getByRole('dialog', { name: 'Information', exact: true });
+                await expect(information.getByText(surface.written, { exact: true })).toBeVisible();
+                await information.getByRole('button', { name: 'OK', exact: true }).click();
+            }
         } else if (outcome === 'failure') {
-            await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText('synthetic file failure');
+            const error = page.getByRole('dialog', { name: 'Error', exact: true });
+            await expect(error).toContainText(surface.written ? 'File could not be written.' : 'synthetic file failure');
+            if (surface.written) await error.getByRole('button', { name: 'OK', exact: true }).click();
         } else {
             await page.waitForTimeout(150);
             expect(xmlReads).toBe(readsBefore);
@@ -101,7 +109,7 @@ for (const surface of surfaces) for (const outcome of ['success', 'failure', 'ex
 }
 
 for (const expired of [false, true]) {
-    test(`channel export library lookup ${expired ? 'cannot start a picker after logout' : 'still permits export when unavailable'}`, async ({ page }) => {
+    test(`channel export library lookup ${expired ? 'cannot start a picker after logout' : 'waits for explicit consent to omit libraries'}`, async ({ page }) => {
         await page.addInitScript(() => {
             const probe: any = (window as any).libraryExportProbe = { pickers: 0, writes: 0 };
             (window as any).showSaveFilePicker = async () => {
@@ -142,33 +150,40 @@ for (const expired of [false, true]) {
                 expect(reads).toBe(0);
                 await expect(page.getByRole('dialog')).toHaveCount(0);
             } else {
+                const dialog = page.getByRole('dialog', { name: 'Code template libraries unavailable' });
+                await expect(dialog).toContainText(/HTTP 503\. "?linked libraries unavailable/);
+                expect(await page.evaluate(() => (window as any).libraryExportProbe.pickers)).toBe(0);
+                expect(reads).toBe(0);
+                await dialog.getByRole('button', { name: 'Export without libraries' }).click();
                 await expect.poll(() => page.evaluate(() => (window as any).libraryExportProbe.writes)).toBe(1);
                 expect(reads).toBe(1);
-                await expect(page.getByText(/Could not check linked code template libraries\. Exporting without them\.\s+HTTP 503\. "?linked libraries unavailable/)).toBeVisible();
             }
         } finally { release(); }
     });
 }
 
-test('classic editor exports the saved XML only after a successful save', async ({ page }) => {
+test('classic editor exports its saved XML when another admin edits during the file chooser', async ({ page }) => {
     const writes: string[] = [];
     const saved = makeChannel('edited');
     let fail = true;
     await page.addInitScript(() => {
         const files: { name: string; text: string }[] = (window as any).exportedFiles = [];
-        (window as any).showSaveFilePicker = async ({ suggestedName }: { suggestedName: string }) => ({
-            createWritable: async () => ({
-                write: async (blob: Blob) => files.push({ name: suggestedName, text: await blob.text() }),
-                close: async () => {}
-            })
-        });
+        (window as any).showSaveFilePicker = async ({ suggestedName }: { suggestedName: string }) => {
+            await new Promise<void>(resolve => { (window as any).finishPicker = resolve; });
+            return {
+                createWritable: async () => ({
+                    write: async (blob: Blob) => files.push({ name: suggestedName, text: await blob.text() }),
+                    close: async () => {}
+                })
+            };
+        };
     });
     await mockEngine(page, {
         'GET /channels/edited': () => fixtureXml('channel', saved),
         'PUT /channels/edited': (request: any) => {
             writes.push(request.postData());
             if (fail) return { __status: 503, body: 'temporary save failure' };
-            saved.name = 'New Name';
+            Object.assign(saved, request.postDataJSON().channel);
             saved.description = 'Persisted channel XML';
             return true;
         }
@@ -178,25 +193,142 @@ test('classic editor exports the saved XML only after a successful save', async 
     const name = page.locator('.view-body input[type=text]').first();
     await name.fill('New Name');
     const exportChannel = page.getByRole('button', { name: 'Export Channel', exact: true });
-    const confirmation = page.getByRole('dialog', { name: 'Export Channel', exact: true });
+    const confirmation = page.getByRole('dialog', { name: 'Select an Option', exact: true });
     const files = () => page.evaluate(() => (window as any).exportedFiles);
     await exportChannel.click();
-    await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(confirmation).toContainText('This channel has been modified. You must save the channel changes before you can export. Would you like to save them now?');
+    await confirmation.getByRole('button', { name: 'No', exact: true }).click();
     expect(writes).toHaveLength(0);
     expect(await files()).toHaveLength(0);
     await exportChannel.click();
-    await confirmation.getByRole('button', { name: 'Save and Export', exact: true }).click();
+    await confirmation.getByRole('button', { name: 'Yes', exact: true }).click();
     const error = page.getByRole('dialog', { name: 'Error', exact: true });
     await expect(error).toContainText('temporary save failure');
     await error.getByRole('button', { name: 'Close', exact: true }).last().click();
     expect(await files()).toHaveLength(0);
     fail = false;
     await exportChannel.click();
-    await confirmation.getByRole('button', { name: 'Save and Export', exact: true }).click();
+    await confirmation.getByRole('button', { name: 'Yes', exact: true }).click();
+    await page.waitForFunction(() => typeof (window as any).finishPicker === 'function');
+    saved.name = 'Other Admin';
+    saved.description = 'Later changes';
+    saved.revision++;
+    await page.evaluate(() => (window as any).finishPicker());
     await expect.poll(files).toHaveLength(1);
     const [result] = await files();
     expect(result.name).toBe('New Name.xml');
     expect(result.text).toContain('<name>New Name</name>');
     expect(result.text).toContain('<description>Persisted channel XML</description>');
+    expect(result.text).toContain('<revision>4</revision>');
+    expect(result.text).not.toContain('Later changes');
     expect(writes).toHaveLength(2);
+});
+
+test('a different save receipt cannot replace the configuration the editor submitted', async ({ page }) => {
+    const saved = makeChannel('overlap');
+    await mockEngine(page, {
+        'GET /channels/overlap': () => fixtureXml('channel', saved),
+        'PUT /channels/overlap': () => {
+            saved.name = 'Another save';
+            saved.revision = 5;
+            saved.exportData = { metadata: { userId: 8, lastModified: { time: 1 } } };
+            return true;
+        }
+    });
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    await page.goto('/channels/overlap/edit');
+    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
+    await page.locator('.view-body input[type=text]').first().fill('My save');
+    await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
+    const file = page.waitForEvent('download');
+    await page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'Yes', exact: true }).click();
+    const downloaded = await file;
+    expect(downloaded.suggestedFilename()).toBe('My save.xml');
+    const xml = await readFile((await downloaded.path())!, 'utf8');
+    expect(xml).toContain('<name>My save</name>');
+    expect(xml).toContain('<revision>4</revision>');
+    expect(xml).not.toContain('Another save');
+});
+
+test('export saves an invalid connector configuration disabled before reporting it', async ({ page }) => {
+    const reader = CASES.find(connector => connector.name === 'Database Reader')!;
+    const saved = makeChannel('invalid-form', {
+        source: { transportName: reader.name, properties: { ...reader.properties(), url: '' } }
+    });
+    let reject = true;
+    const enabledWrites: boolean[] = [];
+    await mockEngine(page, {
+        'GET /channels/invalid-form': () => fixtureXml('channel', saved),
+        'PUT /channels/invalid-form': (request: any) => {
+            const submitted = request.postDataJSON().channel;
+            enabledWrites.push(submitted.exportData.metadata.enabled);
+            if (reject) return { __status: 503, body: 'write failed' };
+            Object.assign(saved, submitted);
+            return true;
+        }
+    });
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    await page.goto('/channels/invalid-form/edit');
+    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
+    await page.locator('.view-body input[type=text]').first().fill('Needs repair');
+    const exportButton = page.getByRole('button', { name: 'Export Channel', exact: true });
+    const yes = page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'Yes', exact: true });
+    const validation = page.getByRole('dialog', { name: 'Error(s)', exact: true });
+    await exportButton.click();
+    await expect(yes).toBeVisible();
+    await page.evaluate(async () => {
+        const { platform } = await import(String('@oie/web-shell'));
+        platform.setAuthorizationController({ checkTask: (group: string, task: string) => group !== 'channelEdit' || task !== 'doSaveChannel' });
+    });
+    await yes.click();
+    const denied = page.getByRole('dialog', { name: 'Error', exact: true });
+    await expect(denied).toContainText('You are not authorized to perform this action.');
+    expect(enabledWrites).toEqual([]);
+    await denied.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await page.evaluate(async () => (await import(String('@oie/web-shell'))).platform.setAuthorizationController(null));
+    await exportButton.click();
+    await yes.click();
+    const failure = page.getByRole('dialog', { name: 'Error', exact: true });
+    await expect(failure).toContainText('write failed');
+    await expect(validation).toHaveCount(0);
+    await failure.getByRole('button', { name: 'Close', exact: true }).last().click();
+    reject = false;
+    await exportButton.click();
+    await yes.click();
+    await expect(validation.getByText('There was an error in the validation of your channel.  It has been DISABLED and saved.  Before you can deploy you must fix the following error(s):', { exact: true })).toBeVisible();
+    await expect(validation).toContainText('Error in the form for connector "Database Reader".');
+    expect(enabledWrites).toEqual([false, false]);
+    const download = page.waitForEvent('download');
+    await validation.getByRole('button', { name: 'Close', exact: true }).last().click();
+    const xml = await readFile((await (await download).path())!, 'utf8');
+    expect(xml).toMatch(/<metadata>[^]*?<enabled>false<\/enabled>[^]*?<\/metadata>/);
+});
+
+test('a clean editor exports its opened channel with the chosen library definitions', async ({ page }) => {
+    const opened = makeChannel('opened');
+    opened.exportData = { dependencyIds: { string: 'upstream' } };
+    let catalogBodies = 0;
+    const lib = { id: 'lib', name: 'Explicit library', enabledChannelIds: { string: 'opened' } };
+    await mockEngine(page, {
+        'GET /channels/opened': () => fixtureXml('channel', opened),
+        'GET /codeTemplateLibraries': (request: any) => {
+            if (new URL(request.url()).searchParams.get('includeCodeTemplates') !== 'true') return { list: { codeTemplateLibrary: lib } };
+            catalogBodies++;
+            return { list: { codeTemplateLibrary: { ...lib, codeTemplates: { codeTemplate: { id: 't', properties: { code: 'return 17;' } } } } } };
+        }
+    });
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    await page.goto('/channels/opened/edit');
+    await expect(page.getByRole('button', { name: 'Export Channel', exact: true })).toBeVisible();
+    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'yes' }));
+    opened.name = 'Subsequently renamed';
+    const file = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
+    const downloaded = await file;
+    expect(downloaded.suggestedFilename()).toBe('RT opened.xml');
+    const xml = await readFile((await downloaded.path())!, 'utf8');
+    expect(xml).toContain('<name>RT opened</name>');
+    expect(xml).toContain('<dependencyIds><string>upstream</string></dependencyIds>');
+    expect(xml).toContain('<code>return 17;</code>');
+    expect(catalogBodies).toBe(1);
 });

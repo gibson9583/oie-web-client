@@ -39,9 +39,9 @@ test('F01: concurrent additions are preserved and rejected writes never report s
     const dialog = page.getByRole('dialog', { name: 'New Group', exact: true });
     await dialog.locator('input').fill('New group');
     await dialog.getByRole('button', { name: 'OK', exact: true }).click();
-    const conflict = page.getByRole('dialog', { name: 'Channel Groups Modified', exact: true });
+    const conflict = page.getByRole('dialog', { name: 'Select an Option', exact: true });
     await expect(conflict).toBeVisible();
-    await conflict.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await conflict.getByRole('button', { name: 'No', exact: true }).click();
     expect(body).toContain('Added elsewhere');
     expect(body).toContain('New group');
     await expect(page.getByText('Created group New group', { exact: true })).toHaveCount(0);
@@ -64,10 +64,10 @@ test('F01: Swing overwrite choice preserves additions made while its prompt is o
     const dialog = page.getByRole('dialog', { name: 'New Group', exact: true });
     await dialog.locator('input').fill('New group');
     await dialog.getByRole('button', { name: 'OK', exact: true }).click();
-    const conflict = page.getByRole('dialog', { name: 'Channel Groups Modified', exact: true });
+    const conflict = page.getByRole('dialog', { name: 'Select an Option', exact: true });
     await expect(conflict).toBeVisible();
     groups = [{ id: 'concurrent', name: 'Added during prompt', revision: 1 }];
-    await conflict.getByRole('button', { name: 'Overwrite', exact: true }).click();
+    await conflict.getByRole('button', { name: 'Yes', exact: true }).click();
     await expect(page.getByText('Created group New group', { exact: true })).toBeVisible();
     expect(writes).toBe(2);
 });
@@ -98,7 +98,7 @@ test('a Swing group with separators in its description can be imported, reloaded
     const chooser = page.waitForEvent('filechooser');
     await page.getByRole('button', { name: 'Import Group', exact: true }).click();
     await (await chooser).setFiles({ name: 'separators.xml', mimeType: 'application/xml', buffer: Buffer.from(group) });
-    await expect(page.getByText('Imported 1 group(s) from separators.xml', { exact: true })).toBeVisible();
+    await expect.poll(() => written).toContain('<description>');
     expect(written).toContain('<description>A&#31;B&#13;&#10;C&amp;#31;</description>');
     await page.reload();
     await page.getByRole('gridcell', { name: '[0011]', exact: true }).click();
@@ -201,8 +201,8 @@ test('a group export uses one action-time membership for the library choice and 
     const initialReads = groupReads;
     members = ['c-started', 'c-stopped'];
     await page.getByRole('button', { name: 'Export Group', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: 'Export Channel' });
-    await expect(dialog).toContainText('Result mapping');
+    const dialog = page.getByRole('dialog', { name: 'Select an Option', exact: true });
+    await expect(dialog).toContainText('Do you wish to include these libraries in each respective channel export?');
     members = ['c-started'];
     const download = page.waitForEvent('download');
     await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
@@ -254,9 +254,9 @@ test('overwriting a named group keeps membership for a skipped channel that exis
         + '</channels></channelGroup>'
     ) });
     await page.getByRole('dialog', { name: 'Warning', exact: true }).getByRole('button', { name: 'OK', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Import Channel', exact: true }).getByRole('button', { name: 'No', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Import Channel', exact: true }).getByRole('button', { name: 'Cancel', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Import Group', exact: true }).getByRole('button', { name: 'Yes', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'No', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Input', exact: true }).getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'Yes', exact: true }).click();
     await expect.poll(() => savedGroups.length).toBe(2);
     expect(savedGroups.find(group => group.id === 'g').channels.channel).toEqual([{ id: 'c-started' }]);
     expect(savedGroups.find(group => group.id === 'old').channels).toBeNull();

@@ -1,3 +1,4 @@
+import { reviewBundledLibraries } from './bundled-library-review.js';
 import { test, expect } from './base.js';
 import { readFile } from 'node:fs/promises';
 import { fixtureXml, mockEngine } from './mock.js';
@@ -177,7 +178,6 @@ test.describe('Channels React view', () => {
         const importedGroup = await groupRequest;
         expect(importedGroup.postData()).toContain('g-imported');
         expect(importedGroup.postData()).toContain('c-imported');
-        await expect(page.getByText('Imported 1 group(s) from imported-group.xml', { exact: true })).toBeVisible();
     });
 
     test('consolidates a group\'s bundled libraries before importing any channel like Swing', async ({ page }) => {
@@ -230,10 +230,11 @@ test.describe('Channels React view', () => {
             </channelGroup>`)
         });
 
-        const dialog = page.getByRole('dialog', { name: 'Import Group' });
+        const dialog = page.getByRole('dialog', { name: 'Select an Option' });
         await expect(dialog).toContainText('Group With Libraries');
         await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
-        await expect(page.getByText('Imported 1 group(s) from libraries-group.xml', { exact: true })).toBeVisible();
+        await reviewBundledLibraries(page);
+        await expect.poll(() => order).toEqual(['libraries', 'channel', 'channel']);
 
         expect(bulkBodies).toHaveLength(1);
         expect(order).toEqual(['libraries', 'channel', 'channel']);
@@ -279,8 +280,9 @@ test.describe('Channels React view', () => {
                 </channel></channels></channelGroup>`)
         });
 
-        const dialog = page.getByRole('dialog', { name: 'Import Group' });
+        const dialog = page.getByRole('dialog', { name: 'Select an Option' });
         await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+        await reviewBundledLibraries(page);
         await expect(page.getByRole('dialog', { name: 'Error' })).toContainText('library set rejected');
         expect(channelWrites).toBe(0);
         expect(groupWrites).toBe(0);
@@ -461,8 +463,10 @@ test.describe('Channels React view', () => {
         await page.getByRole('gridcell', { name: '[Demo Group]', exact: true }).click();
         await page.getByRole('button', { name: 'Export Group', exact: true }).click();
 
-        const dialog = page.getByRole('dialog', { name: 'Export Channel' });
-        await expect(dialog.getByText('Linked Library', { exact: true })).toBeVisible();
+        const dialog = page.getByRole('dialog', { name: 'Select an Option', exact: true });
+        await expect(dialog).toContainText('One or more channels has code template libraries linked to them.');
+        await expect(dialog).toContainText('Do you wish to include these libraries in each respective channel export?');
+        await expect(dialog.getByRole('listitem')).toHaveCount(0);
         const channelRequest = page.waitForRequest(request => {
             const url = new URL(request.url());
             return request.method() === 'GET' && url.pathname === '/api/channels'
@@ -474,7 +478,7 @@ test.describe('Channels React view', () => {
         await download;
     });
 
-    test('exports without libraries when linked-library discovery is forbidden', async ({ page }) => {
+    test('asks before exporting without libraries when discovery is forbidden', async ({ page }) => {
         await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
         await mockEngine(page, {
             ...GROUPS_FIXTURE,
@@ -484,15 +488,25 @@ test.describe('Channels React view', () => {
         await gotoChannels(page);
         await page.getByText('Demo Stopped', { exact: true }).click();
 
+        await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'yes' }));
+        const task = page.getByRole('button', { name: 'Export Channel', exact: true });
+        const dialog = page.getByRole('dialog', { name: 'Code template libraries unavailable' });
+        const downloads: string[] = [];
+        page.on('download', file => downloads.push(file.suggestedFilename()));
+        await task.click();
+        await expect(dialog).toContainText('HTTP 403. library view forbidden');
+        await dialog.getByRole('button', { name: 'Cancel' }).click();
+        expect(downloads).toEqual([]);
+
+        await task.click();
+        await expect(dialog).toBeVisible();
         const channelRequest = page.waitForRequest(request =>
             request.method() === 'GET' && new URL(request.url()).pathname === '/api/channels/c-stopped');
         const download = page.waitForEvent('download');
-        await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
-        const request = await channelRequest;
+        await dialog.getByRole('button', { name: 'Export without libraries' }).click();
+        expect(new URL((await channelRequest).url()).searchParams.has('includeCodeTemplateLibraries')).toBe(false);
         await download;
-
-        expect(new URL(request.url()).searchParams.has('includeCodeTemplateLibraries')).toBe(false);
-        await expect(page.getByText(/Could not check linked code template libraries\. Exporting without them\.\s+HTTP 403\. library view forbidden/)).toBeVisible();
+        expect(await page.evaluate(async () => (await import(String('/core/prefs.js'))).getPref('exportLibrariesWithChannels'))).toBe('yes');
     });
 
     test('imports Swing Default Group channels without persisting the reserved group', async ({ page }) => {
@@ -515,7 +529,6 @@ test.describe('Channels React view', () => {
         });
 
         expect((await channelRequest).postData() || '').toContain('<id>default-import</id>');
-        await expect(page.getByText('Imported 1 group(s) from default-group.xml', { exact: true })).toBeVisible();
         expect(groupUpdate).toBe(false);
     });
 
@@ -525,10 +538,10 @@ test.describe('Channels React view', () => {
             ...GROUPS_FIXTURE,
             'GET /server/channelDependencies': () => ({ set: { channelDependency: graph } }),
             'PUT /server/channelDependencies': (req: any) => { graph = req.postDataJSON().set.channelDependency; return ''; },
-            'GET /server/resources': { list: { directoryResourceProperties: [
-                { id: 'resource-new', name: 'Shared Resource', type: 'Directory' },
+            'GET /server/resources': (request: any) => ({ list: { directoryResourceProperties: [
+                { id: 'resource-new', name: request.headers().accept.includes('application/xml') ? '1.00' : 1, type: 'Directory' },
                 { id: 'resource-existing', name: 'Current Resource Name', type: 'Directory' }
-            ] } }
+            ] } })
         });
         await gotoChannels(page);
 
@@ -541,9 +554,9 @@ test.describe('Channels React view', () => {
             mimeType: 'application/xml',
             buffer: Buffer.from(`<channel version="4.6.0">
                 <id>imported-channel</id><name>Imported Dependency Channel</name><revision>4</revision>
-                <properties><resourceIds class="linked-hash-map"><entry><string>resource-old</string><string>Shared Resource</string></entry></resourceIds></properties>
+                <properties><resourceIds class="linked-hash-map"><entry><string>resource-old</string><string>1.00</string></entry></resourceIds></properties>
                 <sourceConnector><properties><sourceConnectorProperties><resourceIds class="linked-hash-map"><entry><string>resource-existing</string><string>Stale Resource Name</string></entry></resourceIds></sourceConnectorProperties></properties></sourceConnector>
-                <destinationConnectors><connector><properties><destinationConnectorProperties><resourceIds class="linked-hash-map"><entry><string>destination-resource-old</string><string>Shared Resource</string></entry></resourceIds></destinationConnectorProperties></properties></connector></destinationConnectors>
+                <destinationConnectors><connector><properties><destinationConnectorProperties><resourceIds class="linked-hash-map"><entry><string>destination-resource-old</string><string>1.00</string></entry></resourceIds></destinationConnectorProperties></properties></connector></destinationConnectors>
                 <exportData><dependentIds><string>downstream</string></dependentIds><dependencyIds><string>upstream</string></dependencyIds></exportData>
             </channel>`)
         });
@@ -557,9 +570,9 @@ test.describe('Channels React view', () => {
         });
         await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeVisible();
         const draft = await page.evaluate(async () => (await import(String('/core/store.js'))).getState('editingChannel'));
-        expect(draft.properties.resourceIds.entry.string).toEqual(['resource-new', 'Shared Resource']);
+        expect(draft.properties.resourceIds.entry.string).toEqual(['resource-new', '1.00']);
         expect(draft.sourceConnector.properties.sourceConnectorProperties.resourceIds.entry.string).toEqual(['resource-existing', 'Current Resource Name']);
-        expect(draft.destinationConnectors.connector.properties.destinationConnectorProperties.resourceIds.entry.string).toEqual(['resource-new', 'Shared Resource']);
+        expect(draft.destinationConnectors.connector.properties.destinationConnectorProperties.resourceIds.entry.string).toEqual(['resource-new', '1.00']);
         expect(draft.exportData.dependentIds).toBeUndefined();
         expect(draft.exportData.dependencyIds).toBeUndefined();
     });
@@ -584,6 +597,7 @@ test.describe('Channels React view', () => {
         });
 
         const error = page.getByRole('dialog', { name: 'Error' });
+        await expect(error).toContainText('Unable to save channel dependencies.');
         await expect(error).toContainText('dependency write failed');
         await error.locator('.modal-foot').getByRole('button', { name: 'Close' }).click();
         await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeVisible();
@@ -625,11 +639,12 @@ test.describe('Channels React view', () => {
             }))
         });
 
-        const dialog = page.getByRole('dialog', { name: 'Import Channel' });
+        const dialog = page.getByRole('dialog', { name: 'Select an Option' });
         await expect(dialog.getByRole('button', { name: 'Yes', exact: true })).toBeVisible();
         const bulkRequest = page.waitForRequest(request =>
             request.method() === 'POST' && new URL(request.url()).pathname === '/api/codeTemplateLibraries/_bulkUpdate');
         await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+        await reviewBundledLibraries(page);
         const body = (await bulkRequest).postData() || '';
         await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeVisible();
         expect(body).toContain('name="libraries"');
@@ -664,12 +679,11 @@ test.describe('Channels React view', () => {
             </channel>`)
         });
 
-        const dialog = page.getByRole('dialog', { name: 'Import Channel' });
+        const dialog = page.getByRole('dialog', { name: 'Select an Option' });
         const bulkRequest = page.waitForRequest(request =>
             request.method() === 'POST' && new URL(request.url()).pathname === '/api/codeTemplateLibraries/_bulkUpdate');
         await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
-        await page.getByRole('dialog', { name: 'Import Library Conflict' })
-            .getByRole('button', { name: 'Overwrite', exact: true }).click();
+        await reviewBundledLibraries(page, 'libraries');
 
         const body = (await bulkRequest).postData() || '';
         await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeVisible();
@@ -711,7 +725,10 @@ test.describe('Channels React view', () => {
             request.method() === 'POST' && new URL(request.url()).pathname === '/api/channels/_deploy');
         await page.getByRole('button', { name: 'Deploy Channel', exact: true }).click();
 
-        await expect(page.getByText('Disabled channels will not be deployed.', { exact: true })).toBeVisible();
+        const warning = page.getByRole('dialog', { name: 'Warning', exact: true });
+        await expect(warning.getByText('Disabled channels will not be deployed.', { exact: true })).toBeVisible();
+        await expect(warning.getByRole('button', { name: 'OK', exact: true })).toBeFocused();
+        await page.keyboard.press('Enter');
         const ids = (await deployRequest).postDataJSON()?.set?.string;
         expect(Array.isArray(ids) ? ids : [ids]).toEqual(['c-started']);
     });
@@ -824,16 +841,20 @@ test.describe('Channels React view', () => {
         await page.getByText('Demo Stopped', { exact: true }).click();
         await page.getByRole('button', { name: 'Deploy Channel', exact: true }).click();
 
-        const dialog = page.getByRole('dialog', { name: 'Channel dependencies' });
+        const dialog = page.getByRole('dialog', { name: 'Select An Option', exact: true });
         await expect(dialog.getByText('Demo Started', { exact: true })).toBeVisible();
+        await expect(dialog.getByText('Demo Stopped', { exact: true })).toBeVisible();
+        const include = dialog.getByRole('checkbox', { name: 'Deploy 1 additional channel' });
+        await expect(include).not.toBeChecked();
+        await include.check();
         const deployRequest = page.waitForRequest(request =>
             request.method() === 'POST' && new URL(request.url()).pathname === '/api/channels/_deploy');
-        await dialog.getByRole('button', { name: 'Include and deploy', exact: true }).click();
+        await dialog.getByRole('button', { name: 'OK', exact: true }).click();
         const ids = ((await deployRequest).postDataJSON()?.set?.string || []).sort();
         expect(ids).toEqual(['c-started', 'c-stopped']);
     });
 
-    test('a deploy failure shows the error detail modal and stays on Channels', async ({ page }) => {
+    test('a deploy failure opens the Swing error dialog on the Dashboard', async ({ page }) => {
         await mockEngine(page, {
             ...GROUPS_FIXTURE,
             'POST /channels/_deploy?returnErrors=true': { __status: 500, body: { error: 'compile failed' } },
@@ -842,8 +863,9 @@ test.describe('Channels React view', () => {
         await page.getByText('Demo Stopped', { exact: true }).click();
         await page.getByRole('button', { name: 'Deploy Channel', exact: true }).click();
 
-        await expect(page.getByText('Channel Deployment Failed', { exact: true })).toBeVisible();
-        await expect(page).toHaveURL(/\/channels/);
+        const error = page.getByRole('dialog', { name: 'Error', exact: true });
+        await expect(error).toContainText('compile failed');
+        await expect(page).toHaveURL(/\/dashboard/);
     });
 
     test('clicking empty space clears the selection and hides contextual tasks', async ({ page }) => {
