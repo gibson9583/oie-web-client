@@ -547,3 +547,64 @@ test('Export → Save blocks polling intervals that the engine cannot reload', a
     expect(writes).toEqual([{ enabled: true, frequency: 3_600_000 }]);
     expect(xml).toContain('<pollingFrequency>3600000</pollingFrequency>');
 });
+
+for (const settings of [
+    { label: 'active', readerScript: true, updateMode: 3, writerScript: true, compiled: ['readRows(', 'afterUpdate(', 'writeRows('] },
+    { label: 'inactive update and SQL', readerScript: true, updateMode: 1, writerScript: false, compiled: ['return [];'] },
+    { label: 'inactive reader and writer SQL', readerScript: false, updateMode: 3, writerScript: false, compiled: [] }
+]) {
+    test(`Export → Save validates JDBC transport fields in ${settings.label} mode`, async ({ page }) => {
+        const reader = CASES.find(connector => connector.name === 'Database Reader')!;
+        const writer = CASES.find(connector => connector.name === 'Database Writer')!;
+        const invalid = settings.label === 'active';
+        const saved = makeChannel('jdbc-scripts', {
+            source: { transportName: reader.name, properties: {
+                ...reader.properties(), useScript: settings.readerScript, updateMode: settings.updateMode,
+                select: invalid ? 'readRows(' : settings.readerScript ? 'return [];' : 'SELECT id FROM inbound',
+                update: settings.readerScript ? 'afterUpdate(' : 'UPDATE inbound SET processed = 1'
+            } },
+            destination: { transportName: writer.name, properties: {
+                ...writer.properties(), useScript: settings.writerScript,
+                query: settings.writerScript ? 'writeRows(' : 'INSERT INTO outbound VALUES (1)'
+            } }
+        });
+        saved.exportData = { metadata: { enabled: true } };
+        for (const key of ['preprocessingScript', 'postprocessingScript', 'deployScript', 'undeployScript']) saved[key] = '';
+        const scripts: string[] = [];
+        const writes: boolean[] = [];
+        await mockEngine(page, {
+            'GET /channels/jdbc-scripts': () => fixtureXml('channel', saved),
+            'POST /javascript/_validate': (request: any) => {
+                const script = request.postData();
+                scripts.push(script);
+                return { error: script === 'return [];' ? null : `Invalid script: ${script}` };
+            },
+            'PUT /channels/jdbc-scripts': (request: any) => {
+                const channel = request.postDataJSON().channel;
+                writes.push(channel.exportData.metadata.enabled);
+                Object.assign(saved, channel);
+                return true;
+            }
+        });
+        await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+        await page.goto('/channels/jdbc-scripts/edit');
+        await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
+        await page.getByPlaceholder('Describe what this channel does…').fill('Edited description');
+        await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
+        const download = page.waitForEvent('download');
+        await page.getByRole('dialog', { name: 'Select an Option' }).getByRole('button', { name: 'Yes', exact: true }).click();
+        await expect.poll(() => writes).toEqual([!invalid]);
+        expect(scripts).toEqual(settings.compiled);
+        const validation = page.getByRole('dialog', { name: 'Error(s)', exact: true });
+        if (invalid) {
+            await expect(validation).toContainText(/Database Reader[^]*Invalid script: readRows\(/);
+            await expect(validation).toContainText(/On-Update JavaScript[^]*Invalid script: afterUpdate\(/);
+            await expect(validation).toContainText(/Database Writer[^]*Invalid script: writeRows\(/);
+            await validation.getByRole('button', { name: 'Close', exact: true }).last().click();
+        } else {
+            await expect(validation).toHaveCount(0);
+        }
+        const xml = await readFile((await (await download).path())!, 'utf8');
+        expect(xml).toMatch(new RegExp(`<metadata>[^]*?<enabled>${!invalid}</enabled>[^]*?</metadata>`));
+    });
+}
