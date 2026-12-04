@@ -15,6 +15,160 @@ const fixtures = {
     'GET /channels/c-started/messages/*/attachments': { list: [] },
 };
 
+// OIE 4.6.0's shipped ER7 serializer with default properties.
+const SERIALIZED_HL7 = '<?xml version="1.0" encoding="UTF-8"?><HL7Message>'
+    + '<MSH><MSH.1>|</MSH.1><MSH.2>^~\\&amp;</MSH.2><MSH.3><MSH.3.1>TEST</MSH.3.1></MSH.3>'
+    + '<MSH.4><MSH.4.1>SENDER</MSH.4.1></MSH.4><MSH.5><MSH.5.1>RECV</MSH.5.1></MSH.5>'
+    + '<MSH.6><MSH.6.1>FAC</MSH.6.1></MSH.6><MSH.7><MSH.7.1>20261116</MSH.7.1></MSH.7><MSH.8></MSH.8>'
+    + '<MSH.9><MSH.9.1>ADT</MSH.9.1><MSH.9.2>A01</MSH.9.2></MSH.9><MSH.10><MSH.10.1>TREE001</MSH.10.1></MSH.10>'
+    + '<MSH.11><MSH.11.1>P</MSH.11.1></MSH.11><MSH.12><MSH.12.1>2.5.1</MSH.12.1></MSH.12></MSH>'
+    + '<PID><PID.1><PID.1.1>1</PID.1.1></PID.1><PID.2></PID.2><PID.3></PID.3><PID.4></PID.4>'
+    + '<PID.5><PID.5.1>SAMPLE</PID.5.1><PID.5.2>PERSON</PID.5.2></PID.5></PID></HL7Message>';
+
+function withRawStage(payload: string, dataType: string) {
+    const escaped = payload.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('\r', '&#xd;');
+    return XML.replace(/<raw>[\s\S]*?<\/raw>/, () =>
+        `<raw><content>${escaped}</content><dataType>${dataType}</dataType></raw>`);
+}
+
+test('the full-screen message tree filters XML fields and keeps the text view available', async ({ page }) => {
+    const payload = '<order id="123"><items><item>alpha</item><item>beta</item></items><constructor>kept</constructor></order>';
+    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(payload, 'XML') });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await expect(page.getByRole('radio', { name: 'Tree View' })).toHaveCount(0);
+    const open = page.getByRole('button', { name: 'Full Screen' });
+    await open.press('Enter');
+
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    const textView = dialog.getByRole('radio', { name: 'Text', exact: true });
+    const treeView = dialog.getByRole('radio', { name: 'Tree View' });
+    await expect(textView).toBeChecked();
+    await textView.focus();
+    await page.keyboard.down('ArrowRight');
+    await page.waitForTimeout(50);
+    await page.keyboard.up('ArrowRight');
+    await expect(treeView).toBeChecked();
+    await expect(dialog.locator('pre')).toBeHidden();
+    const tree = dialog.getByRole('region', { name: 'Message tree' });
+    await expect(tree.getByRole('gridcell', { name: '@id' })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'constructor' })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'beta', exact: true })).toHaveCount(0);
+    const filter = tree.getByRole('searchbox', { name: 'Filter fields' });
+    await filter.fill('beta');
+    await expect(tree.getByRole('gridcell', { name: 'beta', exact: true })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'alpha', exact: true })).toHaveCount(0);
+    await filter.fill('missing');
+    await expect(tree.getByText('No matching fields')).toBeVisible();
+    await filter.fill('');
+    await expect(tree.getByRole('gridcell', { name: 'beta', exact: true })).toHaveCount(0);
+    await tree.getByRole('button', { name: 'Expand all' }).click();
+    await expect(tree.getByRole('gridcell', { name: 'beta', exact: true })).toBeVisible();
+
+    await textView.click();
+    await expect(dialog.locator('pre')).toContainText('beta');
+    await expect(tree).toBeHidden();
+    await page.setViewportSize({ width: 375, height: 720 });
+    await treeView.click();
+    await expect(tree.getByRole('gridcell', { name: 'beta', exact: true })).toBeVisible();
+    const bounds = (await dialog.boundingBox())!;
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(375);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(open).toBeFocused();
+});
+
+test('the full-screen message tree inspects a JSON response body and falls back for malformed XML', async ({ page }) => {
+    const response = '<response><status>SENT</status><statusMessage>Complete</statusMessage>'
+        + '<message>{"items":[{"state":"accepted","count":9223372036854775807}]}</message></response>';
+    const message = withRawStage('<broken>', 'XML').replace('</connectorMessage>',
+        `<response><content>${response.replaceAll('<', '&lt;').replaceAll('>', '&gt;')}</content></response></connectorMessage>`);
+    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': message });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    let dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await expect(dialog.getByText('This payload could not be parsed as XML.')).toBeVisible();
+    await dialog.getByRole('radio', { name: 'Text', exact: true }).click();
+    await expect(dialog.locator('pre')).toContainText('<broken>');
+    await dialog.getByRole('button', { name: 'Close' }).last().click();
+
+    await page.getByRole('tab', { name: 'Response', exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Response' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await expect(dialog.getByText('Complete')).toBeVisible();
+    const tree = dialog.getByRole('region', { name: 'Message tree' });
+    await tree.getByRole('searchbox', { name: 'Filter fields' }).fill('accepted');
+    await expect(tree.getByRole('gridcell', { name: 'accepted', exact: true })).toBeVisible();
+    await tree.getByRole('searchbox', { name: 'Filter fields' }).fill('count');
+    await expect(tree.getByRole('gridcell', { name: '9223372036854775807', exact: true })).toBeVisible();
+    await expect(tree.getByText('statusMessage')).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Close' }).last().click();
+
+    await page.getByRole('tab', { name: 'Processed Raw', exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Processed Raw' });
+    await expect(dialog.locator('pre')).toHaveText('null');
+    await expect(dialog.getByRole('radio', { name: 'Tree View' })).toHaveCount(0);
+});
+
+test('the full-screen HL7v2 tree reuses serialization and retries through Web Support', async ({ page }) => {
+    const hl7 = 'MSH|^~\\&|TEST|SENDER|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1\rPID|1||||SAMPLE^PERSON';
+    const payloads: string[] = [];
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': withRawStage(hl7, 'HL7V2'),
+        'GET /webplugins': { __status: 404 },
+        'GET /extensions/websupport/webplugins': [],
+        'POST /extensions/websupport/datatypes/_serialize?dataType=HL7V2': async (req: { postData: () => string }) => {
+            payloads.push(req.postData());
+            if (payloads.length === 1) {
+                await pending;
+                return { __status: 503 };
+            }
+            return { format: 'xml', data: SERIALIZED_HL7, meta: { root: 'ADT-A01 (2.5.1)', descriptions: { 'PID.5': 'Patient Name' } } };
+        }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    try {
+        await dialog.getByRole('radio', { name: 'Tree View' }).click();
+        await expect(dialog.getByRole('status')).toHaveText('Building message tree…');
+        await expect.poll(() => payloads).toEqual([hl7]);
+    } finally {
+        release();
+    }
+    await expect(dialog.getByRole('status')).toContainText('The engine could not build this HL7v2 tree.');
+    await dialog.getByRole('radio', { name: 'Text', exact: true }).click();
+    await expect(dialog.locator('pre')).toContainText('SAMPLE^PERSON');
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await dialog.getByRole('button', { name: 'Retry', exact: true }).click();
+    const tree = dialog.getByRole('region', { name: 'Message tree' });
+    await tree.getByRole('searchbox', { name: 'Filter fields' }).fill('Patient Name');
+    await expect(tree.getByRole('gridcell', { name: 'SAMPLE^PERSON', exact: true })).toBeVisible();
+    expect(payloads).toEqual([hl7, hl7]);
+});
+
+test('the full-screen tree reads an XML-typed HL7v2 stage as HL7v2 fields', async ({ page }) => {
+    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(SERIALIZED_HL7, 'XML') });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    const tree = dialog.getByRole('region', { name: 'Message tree' });
+    await tree.getByRole('searchbox', { name: 'Filter fields' }).fill('PID.');
+    await expect(tree.getByRole('gridcell', { name: 'SAMPLE^PERSON', exact: true })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'PID.1.1', exact: true })).toHaveCount(0);
+});
+
 test('message XML preserves the real engine fixture and nested map contract', async ({ page }) => {
     await mockEngine(page, fixtures);
     await page.goto('/channels');
