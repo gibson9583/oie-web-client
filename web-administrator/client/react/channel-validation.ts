@@ -1,4 +1,5 @@
 import { platform } from '@oie/web-shell';
+import { asBool } from '../connectors/forms.js';
 import { destinationsOf, elementsToArray } from '../core/oie.js';
 import { validateScript } from '../core/serialize.js';
 import { generateElementScript } from '../core/step-script.js';
@@ -44,13 +45,45 @@ export async function validateChannelForms(channel: any, assertSession: () => vo
         }
         return errors.join('');
     }
+    async function checkConnectorScripts(connector: any): Promise<string> {
+        const properties = connector?.properties;
+        if (!properties) return '';
+        const scripts: [script: unknown, label: string][] = [];
+        // Swing compiles only the active JavaScript fields of these transports.
+        switch (connector.transportName) {
+            case 'JavaScript Reader':
+            case 'JavaScript Writer':
+                scripts.push([properties.script, 'JavaScript']);
+                break;
+            case 'Database Reader':
+                if (asBool(properties.useScript)) {
+                    scripts.push([properties.select, 'JavaScript']);
+                    if (Number(properties.updateMode) !== 1) scripts.push([properties.update, 'On-Update JavaScript']);
+                }
+                break;
+            case 'Database Writer':
+                if (asBool(properties.useScript)) scripts.push([properties.query, 'JavaScript']);
+                break;
+        }
+        const name = connector.name ? `${connector.name} (${connector.transportName})` : connector.transportName;
+        let errors = '';
+        for (const [script, label] of scripts) {
+            if (typeof script !== 'string' || !script.trim()) continue;
+            const result = await validateScript(script);
+            assertSession();
+            if (result.ok === false) errors += `Error in connector "${name}" at ${label}:\n${result.message || 'Invalid script.'}\n\n`;
+        }
+        return errors;
+    }
     errors += await checkElements(channel.sourceConnector, 'filter');
     errors += await checkElements(channel.sourceConnector, 'transformer');
+    errors += await checkConnectorScripts(channel.sourceConnector);
     for (const destination of destinationsOf(channel)) {
         if (!destination || String(destination.enabled) === 'false') continue;
         errors += await checkElements(destination, 'filter');
         errors += await checkElements(destination, 'transformer');
         errors += await checkElements(destination, 'responseTransformer');
+        errors += await checkConnectorScripts(destination);
     }
     // Web Support, when installed, exposes the same Rhino validation as ScriptPanel.
     for (const [key, label] of [['deployScript', 'Deploy'], ['preprocessingScript', 'Preprocessor'],

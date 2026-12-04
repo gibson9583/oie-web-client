@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
+import { CASES, makeChannel } from './connector-fixtures.js';
 import * as zipjs from '../web-administrator/client/vendor/zipjs.min.js';
 
 zipjs.configure({ useWebWorkers: false });
@@ -294,6 +295,58 @@ test('Enable resolves shared JMS settings and ignores a disabled destination’s
     await page.getByRole('button', { name: 'Enable Channel', exact: true }).click();
     await expect.poll(() => saved).toEqual([['shared']]);
 });
+
+for (const webSupport of [true, false]) {
+    test(`Enable ${webSupport ? 'rejects malformed active transport scripts' : 'continues when transport script validation is unavailable'}`, async ({ page }) => {
+        const reader = CASES.find(connector => connector.name === 'JavaScript Reader')!;
+        const writer = CASES.find(connector => connector.name === 'JavaScript Writer')!;
+        const channel = makeChannel('script-enable', {
+            source: { transportName: reader.name, properties: { ...reader.properties(), script: 'readSomething(' } },
+            destination: { transportName: writer.name, properties: { ...writer.properties(), script: 'writeSomething(' } }
+        });
+        const [first] = channel.destinationConnectors.connector;
+        channel.destinationConnectors.connector.push({
+            ...structuredClone(first), name: 'Disabled Writer', metaDataId: 2, enabled: false,
+            properties: { ...structuredClone(first.properties), script: 'disabledWriter(' }
+        });
+        channel.nextMetaDataId = 3;
+        channel.exportData = { metadata: { enabled: false } };
+        for (const key of ['preprocessingScript', 'postprocessingScript', 'deployScript', 'undeployScript']) channel[key] = '';
+        const scripts: string[] = [];
+        const writes: string[][] = [];
+        await mockEngine(page, {
+            'GET /webplugins': { __status: 404 },
+            'GET /extensions/websupport/webplugins': webSupport ? [] : { __status: 404 },
+            'GET /channels': { list: { channel } },
+            'POST /extensions/websupport/javascript/_validate': (request: any) => {
+                const script = request.postData();
+                scripts.push(script);
+                return { error: `Invalid script: ${script}` };
+            },
+            'POST /channels/_setEnabled': (request: any) => {
+                writes.push(new URLSearchParams(request.postData()).getAll('channelId'));
+                return '';
+            }
+        });
+        await page.goto('/channels');
+        if (!webSupport) {
+            const warning = page.getByRole('dialog').filter({ hasText: 'The Web Support plugin is not installed' });
+            await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+        }
+        await page.getByRole('gridcell', { name: channel.name, exact: true }).click();
+        await page.getByRole('button', { name: 'Enable Channel', exact: true }).click();
+        const errors = page.getByRole('dialog', { name: 'Error(s)', exact: true });
+        if (webSupport) {
+            await expect.poll(() => ({ scripts, writes })).toEqual({ scripts: ['readSomething(', 'writeSomething('], writes: [] });
+            await expect(errors).toContainText(/JavaScript Reader[^]*Invalid script: readSomething\(/);
+            await expect(errors).toContainText(/JavaScript Writer[^]*Invalid script: writeSomething\(/);
+        } else {
+            await expect.poll(() => writes).toEqual([[channel.id]]);
+            expect(scripts).toEqual([]);
+            await expect(errors).toHaveCount(0);
+        }
+    });
+}
 
 test('Enable validates the current source filter, nested mapper and destination response script before writing', async ({ page }) => {
     let writes = 0;
