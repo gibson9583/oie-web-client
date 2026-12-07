@@ -352,9 +352,12 @@ function hasResourceAssignments(channel: Element) {
     return [...channel.querySelectorAll('resourceIds > entry')].some(entry => !entry.closest('exportData'));
 }
 
-async function refreshBackupResources(channels: Element[], assertSession: () => void) {
+async function refreshBackupResources(channels: Element[], assertSession: () => void, { bestEffort = false } = {}) {
     if (!channels.some(hasResourceAssignments)) return;
-    const resources = await readResourceNames().catch(() => null);
+    const resources = await readResourceNames().catch(error => {
+        if (bestEffort) return null;
+        throw new Error(`Could not verify resource assignments. ${loadErrorMessage(error, 'server resources', 'resources')}`, { cause: error });
+    });
     assertSession();
     if (resources) for (const channel of channels) remapResourceIds(channel, resources);
 }
@@ -412,7 +415,7 @@ async function readBackupChannels(xml: string, libraries: Element[] | false, ass
         // libraries enabled for new channels unless the channel is explicitly excluded.
         includeExportLibraries(channels, libraries);
     }
-    await refreshBackupResources(channels, assertSession);
+    await refreshBackupResources(channels, assertSession, { bestEffort: true });
     return entries.map(channel => originals.get(channel) ?? channel);
 }
 
@@ -486,7 +489,10 @@ function migrateDraftSmbSettings(channel: Element) {
 // user cancelled. `existing` is the current channel list (for collision). Group
 // imports already perform migration confirmation for the enclosing document, so
 // they can disable the otherwise-standard per-channel version check.
-async function importChannelElement(channelEl: Element, existing: any, { allowDraft = false, checkVersion = true, importLibraries = true, assertSession = captureEngineSession(), importIds = new Map<string, string>(), resolvedIdentity }: any = {}) {
+async function importChannelElement(channelEl: Element, existing: any, {
+    allowDraft = false, checkVersion = true, importLibraries = true, assertSession = captureEngineSession(),
+    importIds = new Map<string, string>(), resolvedIdentity, prepareResources
+}: any = {}) {
     assertSession();
     if (channelEl.tagName !== 'channel') {
         throw new Error('Not a valid channel XML file');
@@ -531,6 +537,8 @@ async function importChannelElement(channelEl: Element, existing: any, { allowDr
         assertSession();
         if (!confirmed) return false;
     }
+    if (prepareResources && !await prepareResources()) return false;
+    assertSession();
 
     // Before 3.5 the same collections were direct children of the channel.
     const exportData = legacy && checkVersion ? channelEl : directChild('exportData');
@@ -592,11 +600,6 @@ async function importChannelElement(channelEl: Element, existing: any, { allowDr
     dependentIdsEl?.remove();
     dependencyIdsEl?.remove();
 
-    // Resource IDs are server-specific. Swing first refreshes names for IDs that
-    // still exist, then falls back to a same-name resource when an ID is stale.
-    // Do not make an unrelated resource API failure block channels that have no
-    // resource assignments to remap.
-    await refreshBackupResources([channelEl], assertSession);
     assertSession();
 
     if (openEditor && !saveAndOpen) {
@@ -1296,7 +1299,13 @@ export function ChannelsView() {
             if (root) {
                 const allowDraft = root.tagName === 'channel' && !root.getAttribute('class')?.endsWith('.InvalidChannel');
                 const [channel] = standaloneChannelReader(root, true)(root);
-                const imported = await importChannelElement(channel, existingChannels, { allowDraft, assertSession, importIds });
+                const imported = await importChannelElement(channel, existingChannels, {
+                    allowDraft, assertSession, importIds,
+                    prepareResources: async () => {
+                        await refreshBackupResources([channel], assertSession);
+                        return mountedRef.current;
+                    }
+                });
                 if (!imported) return;
                 draft = imported.draft;
                 if (imported.openSaved) openSavedId = imported.id;
@@ -1671,6 +1680,7 @@ export function ChannelsView() {
             // leave those bindings on the old channel. All writes still happen
             // library-first; only the conflict decisions happen beforehand.
             const preparedChannels = new Map<string, any>();
+            const preparedChannelElements: Element[] = [];
             const reservedChannels = structuredClone(knownChannels);
             for (const { embeddedChannels } of parsed) {
                 for (const embedded of embeddedChannels) {
@@ -1680,11 +1690,16 @@ export function ChannelsView() {
                     assertSession();
                     if (!resolved) { failedChannelIds.add(embedded.id); failedChannelCount++; continue; }
                     preparedChannels.set(embedded.id, resolved);
+                    preparedChannelElements.push(embedded.element);
                     const previous = reservedChannels.find(channel => channel.id === resolved.id);
                     if (previous) Object.assign(previous, resolved);
                     else reservedChannels.push(resolved);
                 }
             }
+            // Resolve resources for the whole group before any write can leave a partial restore.
+            await refreshBackupResources(preparedChannelElements, assertSession);
+            assertSession();
+            if (!mountedRef.current) return;
             const imported: { group: any; replacedId?: string }[] = [];
             let plannedGroups: any[] = structuredClone(baselineGroups);
 

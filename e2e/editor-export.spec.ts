@@ -151,6 +151,24 @@ for (const expired of [false, true]) {
     });
 }
 
+test('a channel export keeps resource assignments when the catalog is unavailable', async ({ page }) => {
+    const opened = makeChannel('resource-export');
+    let resourceReads = 0;
+    await mockEngine(page, {
+        'GET /channels/resource-export': fixtureXml('channel', opened),
+        'GET /codeTemplateLibraries': { list: {} },
+        'GET /server/resources': () => { resourceReads++; return { __status: 503 }; }
+    });
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    await page.goto('/channels/resource-export/edit');
+
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
+    const xml = await readFile((await (await download).path())!, 'utf8');
+    expect(resourceReads).toBe(1);
+    expect(xml).toContain('<string>Default Resource</string><string>[Default Resource]</string>');
+});
+
 test('a clean editor exports its opened channel with the chosen library definitions', async ({ page }) => {
     const opened = makeChannel('opened');
     opened.exportData = { dependencyIds: { string: 'upstream' } };

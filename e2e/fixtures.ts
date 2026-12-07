@@ -61,6 +61,9 @@ export const DEFAULT_FIXTURES = {
     'GET /server/channelTags': { set: {} },
     'GET /server/channelDependencies': '',
     'GET /server/channelMetadata': {},
+    'GET /server/resources': { list: { 'com.mirth.connect.plugins.directoryresource.DirectoryResourceProperties': {
+        id: 'Default Resource', name: '[Default Resource]', type: 'Directory', pluginPointName: 'Directory Resource', directory: 'custom-lib'
+    } } },
 
     // Dashboard + channels.
     'GET /channels/statuses': { list: { dashboardStatus: SAMPLE_STATUSES } },

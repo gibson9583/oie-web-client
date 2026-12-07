@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Page, Request } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { test, expect } from './base.js';
 import { fixtureXml, mockEngine } from './mock.js';
@@ -411,6 +411,76 @@ test('an unreadable group baseline prevents library and channel writes', async (
     expect(writes).toHaveLength(0);
     expect(channelWrites).toBe(0);
 });
+
+for (const scope of ['Channel', 'Group'] as const) {
+    test(`${scope} import waits for the resource catalog before writing and remaps on retry`, async ({ page }) => {
+        let failResourceRead = true;
+        let resourceReads = 0;
+        let dependencyWrites = 0;
+        let dependencies: { dependentId: string; dependencyId: string }[] = [];
+        const channelBodies: string[] = [];
+        const saveChannel = (request: Request) => {
+            channelBodies.push(request.postData() || '');
+            return true;
+        };
+        const writes = await setup(page, {
+            'GET /server/resources': () => {
+                resourceReads++;
+                return failResourceRead ? { __status: 503 } : { list: { directoryResourceProperties: {
+                    id: 'target-resource', name: 'Shared Resource'
+                } } };
+            },
+            'GET /server/channelDependencies': () => ({ set: { channelDependency: dependencies } }),
+            'PUT /server/channelDependencies': (request: Request) => {
+                dependencyWrites++;
+                dependencies = request.postDataJSON().set.channelDependency;
+                return '';
+            },
+            'POST /channels': saveChannel,
+            'PUT /channels/*': saveChannel
+        });
+        const channel = makeChannel('resource-import');
+        channel.properties.resourceIds = { '@class': 'linked-hash-map', entry: { string: ['source-resource', 'Shared Resource'] } };
+        channel.exportData = {
+            codeTemplateLibraries: { codeTemplateLibrary: library('lib', [template('tpl')]) },
+            dependencyIds: { string: 'c-started' }
+        };
+        const channelBackup = fixtureXml('channel', channel);
+        const groupMember = fixtureXml('channel', { ...channel, id: 'resource-second', name: 'Second Resource Channel', exportData: null });
+        const backup = scope === 'Channel' ? channelBackup : groupXml('resource-group', 'Resource Group', channelBackup + groupMember);
+
+        await importFile(page, backup, `Import ${scope}`);
+        const error = page.getByRole('dialog', { name: 'Error', exact: true });
+        await expect(error).toContainText('Could not verify resource assignments. HTTP 503.');
+        await expect(page).toHaveURL(/\/channels$/);
+        expect(resourceReads).toBe(1);
+        expect(writes).toHaveLength(0);
+        expect(dependencyWrites).toBe(0);
+        expect(channelBodies).toHaveLength(0);
+        await error.locator('.modal-foot').getByRole('button', { name: 'Close', exact: true }).click();
+
+        failResourceRead = false;
+        await importFile(page, backup, `Import ${scope}`);
+        await page.getByRole('dialog', { name: `Import ${scope}`, exact: true }).getByRole('button', { name: 'Yes', exact: true }).click();
+        if (scope === 'Channel') {
+            await expect(page).toHaveURL(/\/channels\/resource-import\/edit/);
+            await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+            await expect(page.getByText(`Saved ${channel.name}`, { exact: true })).toBeVisible();
+        } else {
+            await expect(page.getByText('Imported 1 group(s) from parity.xml', { exact: true })).toBeVisible();
+        }
+        expect(resourceReads).toBe(2);
+        expect(dependencyWrites).toBe(1);
+        expect(writes.map(write => write.path)).toEqual(scope === 'Channel'
+            ? ['/api/codeTemplateLibraries/_bulkUpdate']
+            : ['/api/codeTemplateLibraries/_bulkUpdate', '/api/channelgroups/_bulkUpdate']);
+        expect(channelBodies).toHaveLength(scope === 'Channel' ? 1 : 2);
+        for (const body of channelBodies) {
+            expect(body).toContain('<string>target-resource</string><string>Shared Resource</string>');
+            expect(body).not.toContain('source-resource');
+        }
+    });
+}
 
 test('cancelling a group rename keeps completed channels and sends no group write', async ({ page }) => {
     let channelWrites = 0;
