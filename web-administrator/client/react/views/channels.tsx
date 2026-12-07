@@ -410,7 +410,7 @@ async function readBackupChannels(xml: string, libraries: Element[] | false, ass
     if (libraries) {
         // The channel endpoint bundles explicit memberships only. Swing also includes
         // libraries enabled for new channels unless the channel is explicitly excluded.
-        includeExportLibraries(channels, libraries, editor);
+        includeExportLibraries(channels, libraries);
     }
     await refreshBackupResources(channels, assertSession);
     return entries.map(channel => originals.get(channel) ?? channel);

@@ -84,8 +84,13 @@ export function readLibraryDefinitions(xml: string): Element[] {
     });
 }
 
-export function includeExportLibraries(channels: Element[], libraries: Element[], includeExplicit: boolean) {
+export function includeExportLibraries(channels: Element[], libraries: Element[]) {
     const definitions = new Map(libraries.map(lib => [lib.querySelector(':scope > id')?.textContent, lib]));
+    // The engine omits this field if it could not load libraries. An empty
+    // element means it loaded them and found no explicit memberships. Use the
+    // catalog we already read as Swing uses its cache when the field is absent.
+    const useCatalogMembership = new Set(channels.filter(channel =>
+        !channel.querySelector(':scope > exportData > codeTemplateLibraries')));
     // Prefer the copy from the channel snapshot when another member needs the same library.
     for (const channel of channels) {
         let targets: Map<Element, Element> | undefined;
@@ -102,7 +107,7 @@ export function includeExportLibraries(channels: Element[], libraries: Element[]
         const disabled = new Set([...definition.querySelectorAll(':scope > disabledChannelIds > string')].map(node => node.textContent));
         for (const channel of channels) {
             const channelId = channel.querySelector(':scope > id')?.textContent;
-            if (!channelId || !(includeExplicit && enabled.has(channelId) || includeNew && !disabled.has(channelId))) continue;
+            if (!channelId || !(useCatalogMembership.has(channel) && enabled.has(channelId) || includeNew && !disabled.has(channelId))) continue;
             const doc = channel.ownerDocument;
             let data = channel.querySelector(':scope > exportData');
             if (!data) channel.appendChild(data = doc.createElement('exportData'));

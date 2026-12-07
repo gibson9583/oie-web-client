@@ -439,13 +439,18 @@ test.describe('Channels React view', () => {
         expect(invalidXml).toContain('<missingExtension>custom-connector</missingExtension>');
     });
 
-    test('group export offers and includes linked code-template libraries like Swing', async ({ page }) => {
+    for (const { libraryField, title } of [
+        { libraryField: 'omitted', title: 'group export falls back to the catalog when the engine omits libraries' },
+        { libraryField: 'empty', title: 'group export honors an empty membership list from the engine' },
+    ]) test(title, async ({ page }) => {
         await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+        const template = { id: 'linked-template', name: 'Linked Template', properties: { code: 'return 17;' } };
         await mockEngine(page, {
             ...GROUPS_FIXTURE,
             'GET /codeTemplateLibraries': { list: { codeTemplateLibrary: [{
                 id: 'linked-library', name: 'Linked Library', includeNewChannels: false,
-                enabledChannelIds: { string: ['c-started'] }, disabledChannelIds: ''
+                enabledChannelIds: { string: ['c-started'] }, disabledChannelIds: '',
+                codeTemplates: { codeTemplate: template }
             }] } },
             'GET /channelgroups': (request: any) => request.headers()['accept']?.includes('application/xml')
                 ? '<list><channelGroup version="4.6.0"><id>g-1</id><name>Demo Group</name><channels><channel><id>c-started</id></channel></channels></channelGroup></list>'
@@ -455,7 +460,8 @@ test.describe('Channels React view', () => {
                 { id: 'c-stopped', name: 'Demo Stopped' }
             ] } },
             'GET /channels?channelId=c-started&includeCodeTemplateLibraries=true':
-                '<list><channel version="4.6.0"><id>c-started</id><name>Demo Started</name><exportData><codeTemplateLibraries/></exportData></channel></list>'
+                '<list><channel version="4.6.0"><id>c-started</id><name>Demo Started</name>'
+                + `<exportData><channelTags/>${libraryField === 'empty' ? '<codeTemplateLibraries/>' : ''}</exportData></channel></list>`
         });
         await gotoChannels(page);
         await page.getByRole('gridcell', { name: '[Demo Group]', exact: true }).click();
@@ -471,7 +477,14 @@ test.describe('Channels React view', () => {
         const download = page.waitForEvent('download');
         await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
         await channelRequest;
-        await download;
+        const xml = await readFile(await (await download).path(), 'utf8');
+        if (libraryField === 'omitted') {
+            expect(xml).toContain('<name>Linked Library</name>');
+            expect(xml).toContain('<code>return 17;</code>');
+        } else {
+            expect(xml).toContain('<codeTemplateLibraries/>');
+            expect(xml).not.toContain('Linked Library');
+        }
     });
 
     test('exports without libraries when linked-library discovery is forbidden', async ({ page }) => {
