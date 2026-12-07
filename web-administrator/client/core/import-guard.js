@@ -23,7 +23,7 @@
 import * as store from './store.js';
 const PRODUCT = 'Open Integration Engine';
 // MigrationUtil.compareVersions(v1, v2, 3): pad/truncate both to 3 components.
-function compareVersions(v1, v2) {
+export function compareVersions(v1, v2) {
     const norm = (v) => {
         const parts = String(v).split('.');
         while (parts.length < 3)

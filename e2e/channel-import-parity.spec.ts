@@ -73,6 +73,45 @@ async function acceptChannelOverwrite(page: Page) {
     await page.getByRole('dialog', { name: 'Import Channel', exact: true }).getByRole('button', { name: 'Yes', exact: true }).click();
 }
 
+const legacyChannel = '<channel version="3.4.2"><id>legacy-backup</id><name>Legacy backup</name><revision>0</revision>'
+    + '<enabled>false</enabled><properties/><sourceConnector version="3.4.2">'
+    + '<properties class="com.mirth.connect.connectors.vm.VmReceiverProperties" version="3.4.2"/>'
+    + '<transportName>Channel Reader</transportName><transformer version="3.4.2"><steps/></transformer>'
+    + '</sourceConnector><destinationConnectors/></channel>';
+
+for (const choice of ['Cancel', 'Save and Open']) {
+    test(`legacy channel conversion requires explicit persistence consent (${choice})`, async ({ page }) => {
+        const posted: ChannelWrite[] = [];
+        const converted = { channel: { ...makeChannel('legacy-backup'), name: 'Legacy backup', revision: 1,
+            exportData: { metadata: { enabled: false } } } };
+        await setup(page, {
+            'POST /channels': (request: any) => { posted.push(channelWrite(request)); return true; },
+            'GET /channels/legacy-backup': () => posted.length ? converted : null
+        });
+        await importFile(page, legacyChannel, 'Import Channel');
+        await page.getByRole('dialog', { name: 'Select an Option', exact: true })
+            .getByRole('button', { name: 'Yes', exact: true }).click();
+        const conversion = page.getByRole('dialog', { name: 'Convert Legacy Channel', exact: true });
+        await expect(conversion).toContainText('Save "Legacy backup"');
+        expect(posted).toHaveLength(0);
+        await conversion.getByRole('button', { name: choice, exact: true }).click();
+        if (choice === 'Cancel') {
+            await expect(conversion).toHaveCount(0);
+            await expect(page).toHaveURL(/\/channels$/);
+            expect(posted).toHaveLength(0);
+        } else {
+            await expect(page).toHaveURL(/\/channels\/legacy-backup\/edit$/);
+            await expect(page.getByRole('tab', { name: 'Summary', exact: true })).toBeVisible();
+            await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toHaveCount(0);
+            expect(posted).toHaveLength(1);
+            expect(posted[0].body).toContain('<channel version="3.4.2">');
+            expect(posted[0].body).toContain('<enabled>false</enabled>');
+            expect(posted[0].body).toContain('<steps/>');
+            expect(posted[0].body).not.toContain('<exportData');
+        }
+    });
+}
+
 test('group import remaps same-ID different-name groups and preserves unrelated groups', async ({ page }) => {
     const writes = await setup(page);
     await importFile(page, groupXml('g-1', 'Imported Group'));

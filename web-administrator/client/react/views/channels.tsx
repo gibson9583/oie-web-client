@@ -36,7 +36,7 @@ import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
 import { confirmChannelOverwrite } from '../channel-persistence.js';
 import * as router from '../../core/router.js';
 import { getPref, setPrefs } from '../../core/prefs.js';
-import { checkImportVersion, checkImportVersionFromDoc } from '../../core/import-guard.js';
+import { checkImportVersion, checkImportVersionFromDoc, compareVersions } from '../../core/import-guard.js';
 import { parseMessageDocument } from '../../core/message-xml.js';
 import { toXStreamXml } from '../../core/xstream-xml.js';
 import { createZip } from '../../core/zip.js';
@@ -186,7 +186,7 @@ function promptExportLibraries(names: any) {
     });
 }
 
-async function chooseExportLibraries(channelIds: any[], assertSession: () => void) {
+async function wantsExportLibraries(channelIds: string[], assertSession: () => void) {
     assertSession();
     const pref = getPref('exportLibrariesWithChannels');
     if (pref === 'yes' || pref === 'no') return pref === 'yes';
@@ -206,6 +206,36 @@ async function chooseExportLibraries(channelIds: any[], assertSession: () => voi
     const choice = await promptExportLibraries(names);
     assertSession();
     return choice === 'cancel' ? null : choice === 'yes';
+}
+
+async function chooseExportLibraries(channelIds: string[], assertSession: () => void): Promise<Element[] | false | null> {
+    const include = await wantsExportLibraries(channelIds, assertSession);
+    assertSession();
+    if (!include) return include;
+
+    // Swing can export from its local cache when a catalog refresh fails.
+    // Let Web users retry or finish their backup without libraries.
+    for (;;) {
+        try {
+            const xml = await api.getXml('/codeTemplateLibraries', { includeCodeTemplates: true });
+            assertSession();
+            return readLibraryDefinitions(xml);
+        } catch (error) {
+            assertSession();
+            const choice = await new Promise<'retry' | false | null>(resolve => modal({
+                title: 'Could Not Load Code Template Libraries',
+                body: h('div', loadErrorMessage(error, 'code template libraries', 'code templates')),
+                onClose: () => resolve(null),
+                buttons: [
+                    { label: 'Cancel', onClick: () => resolve(null) },
+                    { label: 'Export without libraries', onClick: () => resolve(false) },
+                    { label: 'Retry', primary: true, onClick: () => resolve('retry') }
+                ]
+            }));
+            assertSession();
+            if (choice !== 'retry') return choice;
+        }
+    }
 }
 
 function exportFileName(name: any, fallback: string, used: Set<string>) {
@@ -370,18 +400,16 @@ async function originalInvalidChannels(placeholders: Element[], assertSession: (
     return matches;
 }
 
-async function readBackupChannels(xml: string, includeLibraries: boolean, assertSession: () => void, editor = false) {
+async function readBackupChannels(xml: string, libraries: Element[] | false, assertSession: () => void, editor = false) {
     assertSession();
     const entries = readExportChannels(xml);
     const originals = await originalInvalidChannels(entries.filter(isInvalidChannelPlaceholder), assertSession);
     assertSession();
     const channels = entries.filter(channel => !originals.has(channel));
     if (editor) for (const channel of channels) channel.querySelector(':scope > exportData > codeTemplateLibraries')?.remove();
-    if (channels.length && includeLibraries) {
+    if (libraries) {
         // The channel endpoint bundles explicit memberships only. Swing also includes
         // libraries enabled for new channels unless the channel is explicitly excluded.
-        const libraries = await api.getXml('/codeTemplateLibraries', { includeCodeTemplates: true }, { timeoutMs: null });
-        assertSession();
         includeExportLibraries(channels, libraries, editor);
     }
     await refreshBackupResources(channels, assertSession);
@@ -389,11 +417,11 @@ async function readBackupChannels(xml: string, includeLibraries: boolean, assert
 }
 
 export async function exportSavedChannel(channel: { id: string; name?: string; revision?: number }, assertSession: () => void, editorXml?: string) {
-    const include = await chooseExportLibraries([channel.id], assertSession);
+    const libraries = await chooseExportLibraries([channel.id], assertSession);
     assertSession();
-    if (include == null) return;
-    const xml = editorXml ?? await api.getXml(`/channels/${encodeURIComponent(channel.id)}`, include ? { includeCodeTemplateLibraries: true } : undefined);
-    const [saved] = await readBackupChannels(xml, include, assertSession, editorXml !== undefined);
+    if (libraries == null) return;
+    const xml = editorXml ?? await api.getXml(`/channels/${encodeURIComponent(channel.id)}`, libraries ? { includeCodeTemplateLibraries: true } : undefined);
+    const [saved] = await readBackupChannels(xml, libraries, assertSession, editorXml !== undefined);
     if (!saved || saved.querySelector(':scope > id')?.textContent !== channel.id) throw new Error('The selected channel was not returned by the engine.');
     if (editorXml !== undefined) {
         const revision = saved.querySelector(':scope > revision');
@@ -442,8 +470,9 @@ async function importChannelElement(channelEl: Element, existing: any, { allowDr
     // Swing promptObjectMigration: block newer-than-server exports (alertInformation),
     // confirm the automatic conversion for older/unknown ones (Yes/No "Select an
     // Option"), import same-version silently.
+    const version = channelEl.getAttribute('version');
     if (checkVersion) {
-        const verdict = checkImportVersion(channelEl.getAttribute('version'), 'channel');
+        const verdict = checkImportVersion(version, 'channel');
         if (verdict.action === 'block') {
             await alertInformation(verdict.message);
             return false;
@@ -467,9 +496,23 @@ async function importChannelElement(channelEl: Element, existing: any, { allowDr
     assertSession();
     if (!resolved) return false;
 
+    const legacy = !version || compareVersions(version, '3.5.0') < 0;
+    const openEditor = allowDraft && !resolved.overwrite && !isInvalidChannelPlaceholder(channelEl);
+    const saveAndOpen = openEditor && legacy;
+    if (saveAndOpen) {
+        // Stock OIE only exposes migration through the channel write API.
+        const confirmed = await confirmDialog('Convert Legacy Channel',
+            `Save "${resolved.name}" to let the engine convert it, then open the saved channel?`, { okLabel: 'Save and Open' });
+        assertSession();
+        if (!confirmed) return false;
+    }
+
+    // Before 3.5 the same collections were direct children of the channel.
+    const exportData = legacy && checkVersion ? channelEl : directChild('exportData');
+    const libsContainer = exportData?.querySelector(':scope > codeTemplateLibraries');
     if (resolved.id !== id) {
         // Re-point bundled libraries from the old channel id to the new one.
-        for (const enabled of channelEl.querySelectorAll('exportData > codeTemplateLibraries > codeTemplateLibrary > enabledChannelIds')) {
+        for (const enabled of libsContainer?.querySelectorAll(':scope > codeTemplateLibrary > enabledChannelIds') ?? []) {
             [...enabled.children].forEach(s => { if (s.tagName === 'string' && s.textContent === id) s.remove(); });
             const s = doc.createElement('string'); s.textContent = resolved.id; enabled.appendChild(s);
         }
@@ -478,7 +521,6 @@ async function importChannelElement(channelEl: Element, existing: any, { allowDr
     if (resolved.name !== name) setChild('name', resolved.name);
     setChild('revision', String(resolved.revision));
 
-    const libsContainer = channelEl.querySelector('exportData > codeTemplateLibraries');
     const bundled = libsContainer ? [...libsContainer.children].filter(c => c.tagName === 'codeTemplateLibrary') : [];
     if (bundled.length && importLibraries) {
         const choice = await promptImportLibraries(resolved.name, bundled.length);
@@ -490,9 +532,8 @@ async function importChannelElement(channelEl: Element, existing: any, { allowDr
     // The engine ignores bundled libraries on create; strip them from the channel.
     if (libsContainer && libsContainer.parentNode) libsContainer.parentNode.removeChild(libsContainer);
 
-    const exportData = directChild('exportData');
-    const dependentIdsEl = exportData && [...exportData.children].find(c => c.tagName === 'dependentIds');
-    const dependencyIdsEl = exportData && [...exportData.children].find(c => c.tagName === 'dependencyIds');
+    const dependentIdsEl = exportData?.querySelector(':scope > dependentIds');
+    const dependencyIdsEl = exportData?.querySelector(':scope > dependencyIds');
     const strings = (el: any) => el ? [...el.children]
         .filter(c => c.tagName === 'string')
         .map(c => String(c.textContent || '').trim())
@@ -533,10 +574,30 @@ async function importChannelElement(channelEl: Element, existing: any, { allowDr
     await refreshBackupResources([channelEl], assertSession);
     assertSession();
 
-    if (allowDraft && !resolved.overwrite && !isInvalidChannelPlaceholder(channelEl)) {
-        return { ...resolved, draft: channelDraftFromXml(channelEl) };
-    }
+    if (openEditor && !saveAndOpen) return { ...resolved, draft: channelDraftFromXml(channelEl) };
     const body = serializeChannelExport(channelEl);
+    if (saveAndOpen) {
+        const path = `/channels/${encodeURIComponent(resolved.id)}`;
+        const current = await api.getXml(path).catch((error: any) => {
+            if (error.status !== 404) throw error;
+            return '';
+        });
+        assertSession();
+        if (current) throw new Error('A channel with this ID now exists. Import again to review it before saving.');
+        const accepted = await api.channels.create(body);
+        assertSession();
+        if (String(accepted) !== 'true') throw new Error('The engine did not confirm the conversion. Check Channels before retrying.');
+        const savedXml = await api.getXml(path);
+        assertSession();
+        if (!savedXml) throw new Error('The channel was saved, but the engine could not return it for editing.');
+        const savedChannel = parseImportDocument(savedXml, 'Engine returned invalid channel XML').documentElement;
+        if (savedChannel.tagName !== 'channel' || savedChannel.querySelector(':scope > id')?.textContent !== resolved.id) {
+            throw new Error('The channel was saved, but the engine returned a different channel for editing.');
+        }
+        if (savedChannel.getAttribute('class')?.endsWith('.InvalidChannel')
+            || isInvalidChannelPlaceholder(savedChannel)) throw new Error(`The engine saved "${resolved.name}" as an invalid channel. Verify that the required extensions are installed.`);
+        return { ...resolved, openSaved: true };
+    }
     // Omit startEdit so the engine supplies its own clock. PUT also accepts
     // new IDs; a reported conflict follows the editor's Swing-style choices.
     const saved = await updateChannelWithConflict(resolved.id,
@@ -1196,6 +1257,7 @@ export function ChannelsView() {
             const content = String(file.content || '').trim();
             const importIds = importIdsFor(content);
             let draft: { model: any; serialize?: (submitted: any) => string } | undefined;
+            let openSavedId: string | undefined;
             const existingChannels = await api.channels.list();
             assertSession();
             if (content.startsWith('<')) {
@@ -1207,6 +1269,7 @@ export function ChannelsView() {
                 const imported = await importChannelElement(channel, existingChannels, { allowDraft, assertSession, importIds });
                 if (!imported) return;
                 draft = imported.draft;
+                if (imported.openSaved) openSavedId = imported.id;
             } else {
                 let obj = JSON.parse(content);
                 if (obj && typeof obj === 'object' && obj.channel) obj = obj.channel;
@@ -1258,7 +1321,8 @@ export function ChannelsView() {
                 return;
             }
             toast(`Imported ${file.name}`);
-            await refresh();
+            if (openSavedId && mountedRef.current) router.navigate(`/channels/${encodeURIComponent(openSavedId)}/edit`);
+            else await refresh();
         } catch (e: any) {
             try { assertSession(); } catch { return; }
             toast(e.message, 'error');
@@ -1289,12 +1353,12 @@ export function ChannelsView() {
         try { assertSession = captureEngineSession(); } catch { return; }
         if (!channels.length) { toast('No channels to export', 'warn'); return; }
         try {
-            const includeLibs = await chooseExportLibraries(channels.map(channel => channel.id), assertSession);
+            const libraries = await chooseExportLibraries(channels.map(channel => channel.id), assertSession);
             assertSession();
-            if (includeLibs == null) return;
+            if (libraries == null) return;
             await saveFile('channels.zip', 'application/zip', async () => {
-                const xml = await api.getXml('/channels', includeLibs ? { includeCodeTemplateLibraries: true } : undefined, { timeoutMs: null });
-                const elements = await readBackupChannels(xml, includeLibs, assertSession);
+                const xml = await api.getXml('/channels', libraries ? { includeCodeTemplateLibraries: true } : undefined, { timeoutMs: null });
+                const elements = await readBackupChannels(xml, libraries, assertSession);
                 const returnedIds = new Set(elements.map(element =>
                     [...element.children].find(c => c.tagName === 'id')?.textContent).filter(Boolean));
                 const missing = channels.filter(channel => !returnedIds.has(String(channel.id)));
@@ -1712,7 +1776,7 @@ export function ChannelsView() {
        ChannelGroup contains complete Channel objects. Hydrate those references
        from GET /channels before serializing so this file can recreate both the
        group and its channels when imported on another server. */
-    async function channelGroupExportElements(groupId: any, includeCodeTemplateLibraries: boolean, assertSession: () => void) {
+    async function channelGroupExportElements(groupId: any, libraries: Element[] | false, assertSession: () => void) {
         assertSession();
         const groupsXml = await api.getXml('/channelgroups', undefined, { timeoutMs: null });
         assertSession();
@@ -1757,14 +1821,14 @@ export function ChannelsView() {
         const channelById = new Map<string, Element>();
         if (channelIds.size || wantsDefault) {
             const channelParams = wantsDefault
-                ? (includeCodeTemplateLibraries ? { includeCodeTemplateLibraries: true } : undefined)
+                ? (libraries ? { includeCodeTemplateLibraries: true } : undefined)
                 : {
                     channelId: [...channelIds],
-                    ...(includeCodeTemplateLibraries ? { includeCodeTemplateLibraries: true } : {})
+                    ...(libraries ? { includeCodeTemplateLibraries: true } : {})
                 };
             const channelsXml = await api.getXml('/channels', channelParams, { timeoutMs: null });
             assertSession();
-            const fullChannels = await readBackupChannels(channelsXml, includeCodeTemplateLibraries, assertSession);
+            const fullChannels = await readBackupChannels(channelsXml, libraries, assertSession);
             for (const channelEl of fullChannels) {
                 const id = [...channelEl.children].find(c => c.tagName === 'id')?.textContent;
                 if (id) channelById.set(id, channelEl);
@@ -1821,11 +1885,11 @@ export function ChannelsView() {
         if (!group) return;
         try {
             const ids = api.asList(group.channels, 'channel').map((channel: any) => channel && channel.id).filter(Boolean);
-            const includeLibs = await chooseExportLibraries(ids, assertSession);
+            const libraries = await chooseExportLibraries(ids, assertSession);
             assertSession();
-            if (includeLibs == null) return;
+            if (libraries == null) return;
             await saveFile(`${group.name || group.id}.xml`, 'application/xml', async () => {
-                const [element] = await channelGroupExportElements(group.id, includeLibs, assertSession);
+                const [element] = await channelGroupExportElements(group.id, libraries, assertSession);
                 return serializeChannelExport(element);
             }, assertSession);
             assertSession();
@@ -1840,11 +1904,11 @@ export function ChannelsView() {
         let assertSession: () => void;
         try { assertSession = captureEngineSession(); } catch { return; }
         try {
-            const includeLibs = await chooseExportLibraries(channels.map(channel => channel.id), assertSession);
+            const libraries = await chooseExportLibraries(channels.map(channel => channel.id), assertSession);
             assertSession();
-            if (includeLibs == null) return;
+            if (libraries == null) return;
             await saveFile('channel-groups.zip', 'application/zip', async () => {
-                const elements = await channelGroupExportElements(undefined, includeLibs, assertSession);
+                const elements = await channelGroupExportElements(undefined, libraries, assertSession);
                 const zip = createZip();
                 const used = new Set<string>();
                 for (const element of elements) {

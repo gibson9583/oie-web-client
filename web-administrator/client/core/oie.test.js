@@ -61,6 +61,12 @@ const roundTrip = decodeChannelTemplates(encodeChannelTemplates({
     destinationConnectors: { connector: [] }
 }));
 eq('round-trip is byte-identical (CR intact)', roundTrip.sourceConnector.transformer.inboundTemplate, HL7);
+const bomTemplate = '\uFEFF' + HL7;
+const bomBase64 = Buffer.from(bomTemplate, 'utf8').toString('base64');
+const bomChannel = { sourceConnector: { transformer: { inboundTemplate: { '@encoding': 'base64', '$': bomBase64 } } } };
+const bomDecoded = decodeChannelTemplates(bomChannel);
+eq('decode keeps leading U+FEFF', bomDecoded.sourceConnector.transformer.inboundTemplate, bomTemplate);
+eq('save preserves the original UTF-8 bytes', encodeChannelTemplates(bomDecoded).sourceConnector.transformer.inboundTemplate.$, bomBase64);
 
 // ---- safety: empty / malformed channels don't throw ----
 eq('null channel ok', JSON.stringify(decodeChannelTemplates(null) ?? null), 'null');

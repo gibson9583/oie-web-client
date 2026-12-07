@@ -23,7 +23,8 @@ function copyObject(source: Element, targets: Map<Element, Element>, owners: Set
     const expanding = new Set<Element>();
     function copy(field: Element, path: string[], expand = false): Element {
         // These fields are removed before the channel is written and consumed as values.
-        if (importing && path.length === 3 && path[1] === 'exportData'
+        if (importing && (path.length === 2 && source === source.ownerDocument.documentElement
+            || path.length === 3 && path[1] === 'exportData')
             && ['codeTemplateLibraries', 'dependentIds', 'dependencyIds'].includes(field.tagName)) expand = true;
         const owner = targets.get(field) ?? field;
         const output = field.ownerDocument.createElementNS(field.namespaceURI, field.tagName);
@@ -83,8 +84,8 @@ export function readLibraryDefinitions(xml: string): Element[] {
     });
 }
 
-export function includeExportLibraries(channels: Element[], xml: string, includeExplicit: boolean) {
-    const definitions = new Map(readLibraryDefinitions(xml).map(lib => [lib.querySelector(':scope > id')?.textContent, lib]));
+export function includeExportLibraries(channels: Element[], libraries: Element[], includeExplicit: boolean) {
+    const definitions = new Map(libraries.map(lib => [lib.querySelector(':scope > id')?.textContent, lib]));
     // Prefer the copy from the channel snapshot when another member needs the same library.
     for (const channel of channels) {
         let targets: Map<Element, Element> | undefined;

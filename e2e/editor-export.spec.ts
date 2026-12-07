@@ -183,6 +183,45 @@ test('a clean editor exports its opened channel with the chosen library definiti
     expect(detailReads).toBe(1);
 });
 
+for (const choice of ['Retry', 'Export without libraries', 'Cancel']) {
+    test(`channel export lets the operator choose ${choice} after a library lookup failure`, async ({ page }) => {
+        const channel = makeChannel('opened');
+        const library = { id: 'lib', name: 'Explicit library', enabledChannelIds: { string: 'opened' } };
+        let failed = false;
+        let catalogReads = 0;
+        await mockEngine(page, {
+            'GET /channels/opened': () => fixtureXml('channel', channel),
+            'GET /codeTemplateLibraries': (request: any) => {
+                if (failed && request.headers().accept?.includes('application/xml') && ++catalogReads === 1) {
+                    return { __status: 503, body: 'Catalog unavailable' };
+                }
+                return { list: { codeTemplateLibrary: library } };
+            }
+        });
+        await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+        await page.goto('/channels/opened/edit');
+        const exportButton = page.getByRole('button', { name: 'Export Channel', exact: true });
+        await expect(exportButton).toBeVisible();
+        await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'yes' }));
+        failed = true;
+        await exportButton.click();
+        const dialog = page.getByRole('dialog', { name: 'Could Not Load Code Template Libraries' });
+        const downloads: string[] = [];
+        page.on('download', file => downloads.push(file.suggestedFilename()));
+        const download = choice === 'Cancel' ? undefined : page.waitForEvent('download');
+        await dialog.getByRole('button', { name: choice, exact: true }).click();
+        if (download) {
+            const xml = await readFile((await (await download).path())!, 'utf8');
+            expect(xml.includes('Explicit library')).toBe(choice === 'Retry');
+        } else {
+            await expect(dialog).toHaveCount(0);
+            expect(downloads).toEqual([]);
+        }
+        expect(catalogReads).toBe(choice === 'Retry' ? 2 : 1);
+        expect(await page.evaluate(async () => (await import(String('/core/prefs.js'))).getPref('exportLibrariesWithChannels'))).toBe('yes');
+    });
+}
+
 test('a different save receipt cannot replace the configuration the editor submitted', async ({ page }) => {
     const saved = makeChannel('overlap');
     await mockEngine(page, {
