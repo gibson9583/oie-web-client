@@ -1,89 +1,115 @@
+import { invalidReference, referenceTargets, relativeReference } from '../../core/channel-draft-xml.js';
+export { serializeXStreamNode as serializeChannelExport } from '../../core/channel-draft-xml.js';
 import { parseMessageDocument } from '../../core/message-xml.js';
-import { copyObjectField, copyXStreamValue, referenceTargets, relativeReference, xstreamValueReader } from '../../core/xstream-xml.js';
-export { serializeXStreamNode as serializeChannelExport } from '../../core/xstream-xml.js';
 
 const isChannel = (element: Element) => element.tagName === 'channel' || element.tagName.endsWith('.InvalidChannel');
 
-function channelsIn(root: Element): Element[] {
-    return isChannel(root) ? [root] : [...root.children].filter(isChannel);
-}
-
 // InvalidChannel may be named for its concrete class when it appears in a list.
-function normalizeChannel(element: Element): Element {
-    if (element.tagName === 'channel') return element;
-    const channel = element.ownerDocument.createElement('channel');
-    for (const attribute of element.attributes) channel.setAttribute(attribute.name, attribute.value);
-    for (const child of element.childNodes) channel.appendChild(child.cloneNode(true));
-    return channel;
-}
-
 export function channelXmlElements(root: Element): Element[] {
-    return channelsIn(root).map(normalizeChannel);
-}
-
-const extractedFields = new Set(['codeTemplateLibraries', 'dependentIds', 'dependencyIds']);
-
-export function hasLegacyExportFields(channel: Element): boolean {
-    return /^3\.[0-4](?:\.|$)/.test(channel.getAttribute('version') ?? '');
+    return (isChannel(root) ? [root] : [...root.children].filter(isChannel)).map(element => {
+        if (element.tagName === 'channel') return element;
+        const channel = element.ownerDocument.createElement('channel');
+        for (const attribute of element.attributes) channel.setAttribute(attribute.name, attribute.value);
+        for (const child of element.childNodes) channel.appendChild(child.cloneNode(true));
+        return channel;
+    });
 }
 
 // Re-emit each channel independently, retaining the identity of any repeated
-// object in the XML sent to XStream. The first use of shared data gets its
-// settings from the original list or Swing group.
-function copyChannel(source: Element, targets: Map<Element, Element>, owners: Set<Element>, importing: boolean): Element {
+// object in that channel. The first use of shared data gets its settings from
+// the original list, even when the owning channel belongs to another group.
+function copyObject(source: Element, targets: Map<Element, Element>, owners: Set<Element>, importing: boolean, expandValue = false): Element {
     const written = new Map<Element, string[]>();
-    const legacy = importing && hasLegacyExportFields(targets.get(source) ?? source);
-    function copy(field: Element, path: string[]): Element {
-        const exported = path.length === 3 && path[1] === 'exportData' && extractedFields.has(field.tagName);
-        const migrated = legacy && ((path.length === 2 && (extractedFields.has(field.tagName) || field.tagName === 'lastModified'))
-            || (path.length === 3 && path[1] === 'properties' && field.tagName === 'tags'));
-        if (importing && (exported || migrated)) {
-            return copyXStreamValue(field, targets, new Set());
-        }
+    const expanding = new Set<Element>();
+    function copy(field: Element, path: string[], expand = false): Element {
+        // These fields are removed before the channel is written and consumed as values.
+        if (importing && path.length === 3 && path[1] === 'exportData'
+            && ['codeTemplateLibraries', 'dependentIds', 'dependencyIds'].includes(field.tagName)) expand = true;
         const owner = targets.get(field) ?? field;
-        const previous = written.get(owner);
+        const output = field.ownerDocument.createElementNS(field.namespaceURI, field.tagName);
+        const previous = expand ? undefined : written.get(owner);
         if (previous) {
-            const output = field.ownerDocument.createElementNS(field.namespaceURI, field.tagName);
             if (field.hasAttribute('class')) output.setAttribute('class', field.getAttribute('class')!);
             output.setAttribute('reference', relativeReference(path, previous));
             return output;
         }
-        if (owners.has(owner)) written.set(owner, path);
-        const output = copyObjectField(field, owner);
+        if (expand) {
+            if (expanding.has(owner)) throw invalidReference();
+            expanding.add(owner);
+        } else if (owners.has(owner)) written.set(owner, path);
+        for (const attribute of owner.attributes) output.setAttributeNS(attribute.namespaceURI, attribute.name, attribute.value);
+        if (field.hasAttribute('class')) output.setAttribute('class', field.getAttribute('class')!);
         const counts = new Map<string, number>();
         for (const node of owner.childNodes) {
             if (node.nodeType === Node.ELEMENT_NODE) {
                 const child = node as Element;
                 const index = (counts.get(child.tagName) ?? 0) + 1;
                 counts.set(child.tagName, index);
-                output.appendChild(copy(child, [...path, index === 1 ? child.tagName : `${child.tagName}[${index}]`]));
+                output.appendChild(copy(child, [...path, index === 1 ? child.tagName : `${child.tagName}[${index}]`], expand));
             } else output.appendChild(node.cloneNode(true));
         }
+        if (expand) expanding.delete(owner);
         return output;
     }
-    return copy(source, ['channel']);
+    return copy(source, [source.tagName], expandValue);
 }
 
-export function standaloneChannelReader(root: Element, mode: 'export' | 'import'): (container: Element) => Element[] {
+export function standaloneChannelReader(root: Element, importing = false) {
     const targets = referenceTargets(root);
     if (!targets.size) return channelXmlElements;
     const owners = new Set(targets.values());
-    return container => channelsIn(container).map(channel => {
-        const hasReferences = channel.hasAttribute('reference') || channel.querySelector('[reference]');
-        return normalizeChannel(hasReferences ? copyChannel(channel, targets, owners, mode === 'import') : channel);
-    });
-}
-
-export function readLibraryExportElements(root: Element): Element[] {
-    const libraryTag = 'codeTemplateLibrary';
-    if (root.tagName !== 'list' && root.tagName !== libraryTag) throw new Error('Engine returned invalid library XML');
-    const elements = root.tagName === libraryTag ? [root] : [...root.children];
-    if (elements.some(element => element.tagName !== libraryTag)) throw new Error('Engine returned invalid library XML');
-    return elements.map(xstreamValueReader(root));
+    return (container: Element) => {
+        const channels = isChannel(container) ? [container] : [...container.children].filter(isChannel);
+        return channels.map(channel => {
+            const hasReferences = channel.hasAttribute('reference') || channel.querySelector('[reference]');
+            return channelXmlElements(hasReferences ? copyObject(channel, targets, owners, importing) : channel)[0];
+        });
+    };
 }
 
 export function readExportChannels(xml: string): Element[] {
     const root = parseMessageDocument(xml).documentElement;
     if (root.tagName !== 'list' && !isChannel(root)) throw new Error('Engine returned invalid channel XML');
-    return standaloneChannelReader(root, 'export')(root);
+    return standaloneChannelReader(root)(root);
+}
+
+export function readLibraryDefinitions(xml: string): Element[] {
+    const root = parseMessageDocument(xml).documentElement;
+    if (root.tagName !== 'list') throw new Error('Engine returned invalid code template library XML');
+    const targets = referenceTargets(root);
+    return [...root.children].map(library => {
+        if (library.tagName !== 'codeTemplateLibrary') throw new Error('Engine returned invalid code template library XML');
+        return targets.size ? copyObject(library, targets, new Set(), false, true) : library;
+    });
+}
+
+export function includeExportLibraries(channels: Element[], xml: string, includeExplicit: boolean) {
+    const definitions = new Map(readLibraryDefinitions(xml).map(lib => [lib.querySelector(':scope > id')?.textContent, lib]));
+    // Prefer the copy from the channel snapshot when another member needs the same library.
+    for (const channel of channels) {
+        let targets: Map<Element, Element> | undefined;
+        for (const lib of channel.querySelectorAll(':scope > exportData > codeTemplateLibraries > codeTemplateLibrary')) {
+            const definition = lib.hasAttribute('reference') || lib.querySelector('[reference]')
+                ? copyObject(lib, targets ??= referenceTargets(channel), new Set(), false, true) : lib;
+            definitions.set(definition.querySelector(':scope > id')?.textContent, definition);
+        }
+    }
+    for (const [id, definition] of definitions) {
+        if (!id) continue;
+        const includeNew = definition.querySelector(':scope > includeNewChannels')?.textContent === 'true';
+        const enabled = new Set([...definition.querySelectorAll(':scope > enabledChannelIds > string')].map(node => node.textContent));
+        const disabled = new Set([...definition.querySelectorAll(':scope > disabledChannelIds > string')].map(node => node.textContent));
+        for (const channel of channels) {
+            const channelId = channel.querySelector(':scope > id')?.textContent;
+            if (!channelId || !(includeExplicit && enabled.has(channelId) || includeNew && !disabled.has(channelId))) continue;
+            const doc = channel.ownerDocument;
+            let data = channel.querySelector(':scope > exportData');
+            if (!data) channel.appendChild(data = doc.createElement('exportData'));
+            let libraries = data.querySelector(':scope > codeTemplateLibraries');
+            if (!libraries) data.appendChild(libraries = doc.createElement('codeTemplateLibraries'));
+            if (![...libraries.children].some(item => item.querySelector(':scope > id')?.textContent === id)) {
+                libraries.appendChild(doc.importNode(definition, true));
+            }
+        }
+    }
 }

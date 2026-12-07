@@ -128,8 +128,7 @@ function OneDialog({ entry }: any) {
                                header's Close button. Prefer a form field — that is
                                where the caret belongs in a prompt. */
                             const root = contentRef.current;
-                            const preferred = opts.defaultButton && root?.querySelector('[data-default-button]');
-                            const field = preferred || root?.querySelector(
+                            const field = root && root.querySelector(
                                 'input:not([disabled]), textarea:not([disabled]), select:not([disabled])');
                             if (!field) return;
                             e.preventDefault();
@@ -153,7 +152,6 @@ function OneDialog({ entry }: any) {
                             <div className="modal-foot">
                                 {buttons.map((btn: any, i: any) => (
                                     <button key={i}
-                                        data-default-button={btn.label === opts.defaultButton || undefined}
                                         aria-disabled={pending || undefined}
                                         className={'btn' + (btn.primary ? ' btn-primary' : '') + (btn.danger ? ' btn-danger' : '')}
                                         onClick={async () => {

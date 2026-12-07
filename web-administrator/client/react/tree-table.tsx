@@ -187,11 +187,11 @@ export function TreeTable({
                 break;
             case ' ':
                 if (!selectable) return;
-                onSelect && onSelect(row.node, e, rows);
+                onSelect && onSelect(row.node, e);
                 break;
             case 'Enter':
                 if (onActivate) onActivate(row.node);
-                else if (selectable) onSelect && onSelect(row.node, e, rows);
+                else if (selectable) onSelect && onSelect(row.node, e);
                 else return;
                 break;
             default: return;
@@ -360,7 +360,7 @@ export function TreeTable({
                                 onDragOver={onRowDrop ? (e: any) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; } : undefined}
                                 onDrop={onRowDrop ? (e: any) => { e.preventDefault(); onRowDrop(e.dataTransfer.getData('text/plain'), node); } : undefined}
                                 onClick={(e: any) => {
-                                    onSelect && onSelect(node, e, rows);
+                                    onSelect && onSelect(node, e);
                                     if (!onActivate) return;
                                     const now = Date.now();
                                     const last = lastActivateRef.current;

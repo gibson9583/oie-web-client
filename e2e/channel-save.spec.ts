@@ -10,7 +10,6 @@ for (const surface of ['edit', 'guided', 'transformer/0']) {
         channel.exportData = { metadata: { enabled: true, lastModified: { time: stamp, timezone: 'UTC' }, userId: 1 } };
         let reads = 0, writes = 0;
         await mockEngine(page, {
-            'GET /users/2': { user: { id: 2, username: 'second-admin' } },
             'GET /channels/guard': () => { reads++; return { channel }; },
             'PUT /channels/guard': (req: any) => {
                 writes++;
@@ -35,13 +34,13 @@ for (const surface of ['edit', 'guided', 'transformer/0']) {
         channel = { ...channel, revision: 4, name: 'Concurrent change', exportData: { metadata: { ...channel.exportData.metadata, userId: 2 } } };
         const save = page.getByRole('button', { name: surface.startsWith('transformer') ? 'Save Channel' : 'Save Changes', exact: true });
         await save.click();
-        const conflict = page.getByRole('dialog', { name: 'Select an Option', exact: true });
-        await expect(conflict).toContainText('Another user (second-admin) has made changes to this channel since you started editing and your changes will overwrite theirs. Are you sure you want to save your changes?');
+        const conflict = page.getByRole('dialog', { name: 'Channel Modified', exact: true });
+        await expect(conflict).toBeVisible();
         expect(writes).toBe(0);
-        await conflict.getByRole('button', { name: 'No', exact: true }).click();
+        await conflict.getByRole('button', { name: 'Cancel', exact: true }).click();
         await expect(save).toBeVisible();
         await save.click();
-        await conflict.getByRole('button', { name: 'Yes', exact: true }).click();
+        await conflict.getByRole('button', { name: 'Overwrite', exact: true }).click();
         await expect.poll(() => writes).toBe(1);
         expect(reads).toBeGreaterThanOrEqual(3);
     });
@@ -60,10 +59,10 @@ test('F03: classic-to-wizard handoff keeps the pre-edit channel baseline', async
     channel = { ...channel, revision: 3, name: 'Changed in Swing' };
     await page.getByRole('button', { name: 'Open in Wizard', exact: true }).click();
     await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
-    const conflict = page.getByRole('dialog', { name: 'Select an Option', exact: true });
+    const conflict = page.getByRole('dialog', { name: 'Channel Modified', exact: true });
     await expect(conflict).toBeVisible();
     expect(writes).toBe(0);
-    await conflict.getByRole('button', { name: 'No', exact: true }).click();
+    await conflict.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(page.locator('.view-body input').first()).toHaveValue('Retain local edit');
 });
 
@@ -84,6 +83,6 @@ for (const surface of ['edit', 'guided', 'transformer/0']) {
         channel = { ...channel, revision: Number(channel.revision) + 1, description: 'Saved by the same user in Swing' };
         await page.getByRole('button', { name: surface.startsWith('transformer') ? 'Save Channel' : 'Save Changes', exact: true }).click();
         await expect.poll(() => writes).toBe(1);
-        await expect(page.getByRole('dialog', { name: 'Select an Option', exact: true })).toHaveCount(0);
+        await expect(page.getByRole('dialog', { name: 'Channel Modified', exact: true })).toHaveCount(0);
     });
 }

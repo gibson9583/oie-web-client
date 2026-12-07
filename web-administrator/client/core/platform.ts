@@ -590,7 +590,6 @@ export const platform: Platform = {
             throw new Error(`Code template type is already registered: ${id}`);
         }
         registries.codeTemplateTypes.set(id, def);
-        apiModule.registerTemplatePropertyDefaults(def.propertiesClass, context => def.create(context));
         if (def.getCompletionCode) registerTemplateCompletionSource(def.propertiesClass,
             template => def.getCompletionCode!({ template, properties: template.properties, platform }));
         store.emit('codeTemplateTypes:changed');

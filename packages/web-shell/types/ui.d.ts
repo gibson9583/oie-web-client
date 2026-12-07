@@ -24,8 +24,6 @@ export interface ModalOptions {
     title?: string | Node;
     body: Node | string;
     buttons?: ModalButton[];
-    /** Footer button to focus when the dialog opens. */
-    defaultButton?: string;
     /** Extra size class, e.g. `'wide'`. */
     size?: string;
     onClose?: () => void;
@@ -125,10 +123,9 @@ export declare function confirmDialog(title: string, message: unknown, { danger,
     okLabel?: string;
     signal?: AbortSignal;
 }): Promise<boolean>;
-export declare function promptDialog(title: string, label: string, initial?: string, { signal, preserveInitialValue, okFirst }?: {
+export declare function promptDialog(title: string, label: string, initial?: string, { signal, preserveInitialValue }?: {
     signal?: AbortSignal;
     preserveInitialValue?: boolean;
-    okFirst?: boolean;
 }): Promise<string | null>;
 /**
  * A read-only detail dialog for an error or long message, styled like the
@@ -227,10 +224,7 @@ export declare function taskButton(label: string, iconName?: string | null, onCl
     title?: string;
 }): HTMLElement | null;
 export declare function downloadFile(filename: string, content: Blob | string | BlobPart, type?: string): void;
-export declare function saveFile(suggestedName: string, type: string, getContent: string | Blob | (() => string | Blob | Promise<string | Blob>), assertCurrent?: () => void, writeFeedback?: {
-    written(name: string): void;
-    failed(): void;
-}): Promise<void>;
+export declare function saveFile(suggestedName: string, type: string, getContent: string | Blob | (() => string | Blob | Promise<string | Blob>), assertCurrent?: () => void): Promise<void>;
 export declare function pickFile(accept?: string, { binary }?: {
     binary?: boolean;
 }): Promise<{

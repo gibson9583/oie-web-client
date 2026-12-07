@@ -115,12 +115,6 @@ for (const [field, xml] of [
     assert.equal(blob.type, 'application/xml');
     assert.ok((await blob.text()).includes(xml));
 }
-await api.codeTemplates.update(template.id, nativeTemplate);
-assert.equal(new Headers(request.headers).get('Content-Type'), 'application/xml');
-assert.ok(request.body.includes('<code>// FIELD&#31;&amp;&#13;&#10;next</code>'));
-await api.codeTemplates.updateLibraries([nativeLibrary]);
-assert.equal(new Headers(request.headers).get('Content-Type'), 'application/xml');
-assert.ok(request.body.includes('<description>before&#13;after</description>'));
 const groups = freezeTree([{
     id: 'group-1', name: 'Group', revision: 1,
     channels: { channel: [{ id: 'channel-1', '@version': '4.5.2' }] }, '@version': '4.5.2'

@@ -385,19 +385,13 @@ test('the real platform registry enforces unique custom classes and retains olde
     const source = await readFile(new URL('../web-administrator/client/core/platform.ts', import.meta.url), 'utf8');
     const { code } = await transform(source, { loader: 'ts', format: 'cjs' });
     const exported = { exports: {} }, events = [];
-    const defaults = new Map();
-    const require = path => path === './api.js'
-        ? { registerTemplatePropertyDefaults: (name, create) => defaults.set(name, create) }
-        : { emit: (...args) => events.push(args) };
-    new Function('require', 'module', 'exports', code)(require, exported, exported.exports);
+    new Function('require', 'module', 'exports', code)(() => ({ emit: (...args) => events.push(args) }), exported, exported.exports);
     const { platform, OIE_API_VERSION, apiCompatible } = exported.exports;
     assert.equal(OIE_API_VERSION, '4.10.0');
     assert.equal(apiCompatible(OIE_API_VERSION, '4.9'), true);
     assert.equal(apiCompatible('4.9.0', '4.10'), false);
     platform.registerCodeTemplateType('sample', sample);
     assert.equal(platform.codeTemplateTypes().get('sample'), sample);
-    const context = { version: '4.6.0', template: jsTemplate() };
-    assert.deepEqual(defaults.get(propertiesClass)(context), sample.create(context));
     assert.throws(() => platform.registerCodeTemplateType('sample', sample), /already registered/);
     assert.throws(() => platform.registerCodeTemplateType('second', sample), /already registered/);
     assert.throws(() => platform.registerCodeTemplateType('FUNCTION', sample), /unique id/);

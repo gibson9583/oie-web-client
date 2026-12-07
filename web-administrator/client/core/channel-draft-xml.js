@@ -2,7 +2,64 @@
 import { channelScalar } from './channel-xml.js';
 import { parseMessageDocument, readXStreamElement } from './message-xml.js';
 import { decodeChannelTemplates, encodeChannelTemplates } from './oie.js';
-import { referenceTargets, relativeReference, serializeXStreamNode, toXStreamXml } from './xstream-xml.js';
+import { toXStreamXml } from './xstream-xml.js';
+export function serializeXStreamNode(node) {
+    // XMLSerializer emits literal carriage returns. A later parse would turn
+    // them into line feeds. Restore the engine's numeric references for its
+    // additional characters accepted by parseMessageDocument as well.
+    return new XMLSerializer().serializeToString(node).replace(/[\x00-\x08\x0b-\x1f\ufffe\uffff]/g, character => `&#${character.charCodeAt(0)};`);
+}
+export const invalidReference = () => new Error('The channel export contains an unresolved or unsupported XStream reference.');
+// Stock XStream uses child names, sibling ordinals, and parent steps. An
+// unnumbered name means its first occurrence, including intermediate steps.
+export function referenceTargets(root) {
+    if (root.hasAttribute('reference'))
+        throw invalidReference();
+    const targets = new Map();
+    for (const holder of root.querySelectorAll('[reference]')) {
+        const address = holder.getAttribute('reference');
+        const steps = address.split('/');
+        let node = holder;
+        if (address.startsWith('/')) {
+            steps.shift();
+            if (steps.shift() !== root.tagName)
+                throw invalidReference();
+            node = root;
+        }
+        for (const step of steps) {
+            if (step === '..')
+                node = node === root ? null : node.parentElement;
+            else if (step !== '.') {
+                const child = /^([\w.-]+)(?:\[([1-9]\d*)\])?$/.exec(step);
+                if (!child)
+                    throw invalidReference();
+                let remaining = Number(child[2] ?? 1);
+                const siblings = node.children;
+                node = null;
+                for (const sibling of siblings) {
+                    if (sibling.tagName === child[1] && --remaining === 0) {
+                        node = sibling;
+                        break;
+                    }
+                }
+            }
+            if (!node)
+                throw invalidReference();
+        }
+        // The engine records an object before visiting its children. A
+        // reference can point to an ancestor, or to a previously written node.
+        if ((node === root && root.tagName === 'list') || !(holder.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING))
+            throw invalidReference();
+        targets.set(holder, targets.get(node) ?? node);
+    }
+    return targets;
+}
+export function relativeReference(path, target) {
+    let common = 0;
+    while (common < target.length && target[common] === path[common])
+        common++;
+    return [...path.slice(common).map(() => '..'), ...target.slice(common)].join('/') || '.';
+}
 function childValue(parent, tag, index) {
     const value = parent?.[tag];
     return Array.isArray(value) ? value[index] : value;

@@ -90,7 +90,6 @@ export interface ChannelsApi {
     metaDataColumns(channelId: string): Promise<MetaDataColumn[]>;
     portsInUse(): Promise<OieObject[]>;
     setEnabled(channelId: string, enabled: boolean): Promise<Json>;
-    setEnabledMany(channelIds: string[], enabled: boolean): Promise<Json>;
     setInitialState(channelId: string, state: string): Promise<Json>;
 }
 export interface ChannelGroupsApi {
@@ -213,7 +212,7 @@ export interface SystemApi {
 export interface CodeTemplatesApi {
     libraries(includeCodeTemplates?: boolean): Promise<CodeTemplateLibrary[]>;
     list(): Promise<CodeTemplate[]>;
-    get(id: string): Promise<CodeTemplate | null>;
+    get(id: string): Promise<CodeTemplate>;
     /** `override=false` = engine revision check: rejected (body "false") when someone else saved since it was read. */
     update(id: string, codeTemplate: CodeTemplate | OieObject, override?: boolean): Promise<Json>;
     remove(id: string): Promise<Json>;
@@ -237,9 +236,6 @@ export interface DatabaseTasksApi {
 }
 export declare const auth: AuthApi;
 export declare const users: UsersApi;
-export declare function getChannelListXml(ids?: string | string[], params?: QueryParams, opts?: RequestOptions): Promise<string>;
-/** Swing gets the stored Channel, including any InvalidChannel source, from the summary. */
-export declare function getChannelSummaryXml(ids: string[]): Promise<string>;
 export declare const channels: ChannelsApi;
 export declare const channelGroups: ChannelGroupsApi;
 export declare const status: StatusApi;
@@ -250,11 +246,6 @@ export declare const events: EventsApi;
 export declare const alerts: AlertsApi;
 export declare const server: ServerApi;
 export declare const system: SystemApi;
-type TemplatePropertyDefaults = (context: {
-    version: string;
-    template: OieObject;
-}) => OieObject;
-export declare function registerTemplatePropertyDefaults(className: string, create: TemplatePropertyDefaults): void;
 export declare const codeTemplates: CodeTemplatesApi;
 export declare const extensions: ExtensionsApi;
 export declare const databaseTasks: DatabaseTasksApi;

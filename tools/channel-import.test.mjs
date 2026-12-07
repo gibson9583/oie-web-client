@@ -7,15 +7,6 @@ const template = id => ({ id, name: id, properties: { code: id } });
 const library = (id, templates, enabled = [], disabled = []) => ({ id, name: id, codeTemplates: { codeTemplate: templates }, enabledChannelIds: { string: enabled }, disabledChannelIds: { string: disabled } });
 const group = (id, name, members = [], revision = 3) => ({ id, name, revision, channels: { channel: members.map(id => ({ id })) } });
 
-test('ID-less libraries and templates in web backups remain distinct and in source order', () => {
-    const withoutId = name => ({ name, codeTemplates: { codeTemplate: [
-        { name: name + ' A', properties: { code: 'a' } }, { name: name + ' B', properties: { code: 'b' } }
-    ] } });
-    const merged = consolidateBundledLibraries([{ channelId: 'new-channel', libraries: [withoutId('One'), withoutId('Two')] }]);
-    assert.deepEqual(merged.map(lib => lib.name), ['One', 'Two']);
-    assert.deepEqual(merged.flatMap(lib => lib.codeTemplates.codeTemplate.map(template => template.name)), ['One A', 'One B', 'Two A', 'Two B']);
-});
-
 test('shared templates and duplicate libraries consolidate once with enabled channels winning', () => {
     const bundles = [
         { channelId: 'c-a', libraries: [library('lib', [template('a'), template('a')], ['x'], ['c-b'])] },
@@ -51,7 +42,7 @@ test('named-group overwrite retains import identity and removes old named group'
     const resolved = await resolveGroupImport(baseline, group('incoming', 'Same', ['move', 'new']), {
         newId: () => 'unused', overwrite: async () => true, rename: () => assert.fail('overwrite')
     });
-    const result = applyGroupImports(baseline, [resolved]);
+    const result = applyGroupImports(baseline, baseline, [resolved]);
     assert.deepEqual(result.removedIds, ['old']);
     assert.deepEqual(result.groups.map(g => [g.id, g.channels?.channel.map(c => c.id)]), [['other', ['keep']], ['incoming', ['move', 'new']]]);
     assert.equal(result.groups[1].revision, 0);
@@ -77,19 +68,21 @@ test('create-new prompts until name is free and cancellation stops the group sav
     }), null);
 });
 
-test('rebasing reviewed imports preserves unrelated groups and detects newly conflicting identities', () => {
-    const imported = [{ group: group('new', 'Imported') }];
-    const latest = [group('g', 'Renamed by someone else', [], 4)];
-    assert.deepEqual(applyGroupImports(latest, imported).groups.map(group => group.name), ['Renamed by someone else', 'Imported']);
-    assert.throws(() => applyGroupImports([group('new', 'Other')], imported), /created or renamed during import/);
-    assert.throws(() => applyGroupImports([group('other', 'Imported')], imported), /created or renamed during import/);
+for (const mutation of [
+    baseline => [...baseline, group('new', 'New')],
+    baseline => [],
+    baseline => [{ ...baseline[0], revision: 4 }],
+    baseline => [{ ...baseline[0], name: 'Edited' }]
+]) test('a concurrent group change blocks a stale collection write', () => {
+    const baseline = [group('g', 'Existing')];
+    assert.throws(() => applyGroupImports(mutation(baseline), baseline, []), /changed during import/);
 });
 
 test('all library bulk result failures are detected, including nested per-template failures', () => {
-    assert.deepEqual(bundledLibrarySaveError({ overrideNeeded: true }), { message: 'Unable to save code templates or libraries.' });
-    assert.deepEqual(bundledLibrarySaveError({ librariesSuccess: false, librariesCause: { detailMessage: 'bad library' } }), { message: 'Unable to save code template libraries: bad library', cause: 'bad library' });
-    assert.deepEqual(bundledLibrarySaveError({ librariesSuccess: true, codeTemplateResults: { entry: [{ result: { success: false } }, { result: { success: 'false', cause: { detailMessage: 'bad template' } } }] } }), { message: '2 code templates failed to be updated or removed. First cause: bad template', cause: 'bad template' });
-    assert.equal(bundledLibrarySaveError({ librariesSuccess: true, codeTemplateResults: { entry: { success: true } } }), null);
+    assert.match(bundledLibrarySaveError({ overrideNeeded: true }), /changed during import/);
+    assert.equal(bundledLibrarySaveError({ librariesSuccess: false, librariesCause: { detailMessage: 'bad library' } }), 'bad library');
+    assert.equal(bundledLibrarySaveError({ librariesSuccess: true, codeTemplateResults: { entry: [{ result: { success: true } }, { result: { success: 'false', cause: { detailMessage: 'bad template' } } }] } }), 'bad template');
+    assert.equal(bundledLibrarySaveError({ librariesSuccess: true, codeTemplateResults: { entry: { success: true } } }), '');
 });
 
 test('a cached copied group ID already persisted on a partial attempt never overwrites it silently', async () => {

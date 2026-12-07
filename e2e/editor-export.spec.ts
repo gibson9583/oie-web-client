@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { test, expect } from './base.js';
 import { fixtureXml, mockEngine } from './mock.js';
-import { CASES, makeChannel } from './connector-fixtures.js';
+import { makeChannel } from './connector-fixtures.js';
 import { DEFAULT_FIXTURES } from './fixtures.js';
 
 const surfaces = [
@@ -12,11 +12,11 @@ const surfaces = [
     { name: 'code template', path: '/code-templates', select: 'Trim Whitespace', task: 'Export Code Template' },
     { name: 'library', path: '/code-templates', select: 'Demo Library', task: 'Export Library' },
     { name: 'all libraries', path: '/code-templates', select: 'Demo Library', task: 'Export All Libraries', menu: true },
-    { name: 'channel list', path: '/channels', select: 'Demo Started', task: 'Export Channel', written: 'Channel was written to chosen.xml.' },
-    { name: 'all channels', path: '/channels', select: 'Demo Started', task: 'Export All Channels', menu: true, written: '2 files were written successfully to chosen.zip.' },
-    { name: 'group', path: '/channels', select: '[Demo Group]', task: 'Export Group', written: 'Channel group was written to chosen.xml.' },
-    { name: 'all groups', path: '/channels', select: '[Demo Group]', task: 'Export All Groups', written: '2 files were written successfully to chosen.zip.' },
-    { name: 'classic channel XML', path: '/channels/c-started/edit', task: 'Export Channel', xml: 'channel', written: 'Channel was written to chosen.xml.' },
+    { name: 'channel list', path: '/channels', select: 'Demo Started', task: 'Export Channel' },
+    { name: 'all channels', path: '/channels', select: 'Demo Started', task: 'Export All Channels', menu: true },
+    { name: 'group', path: '/channels', select: '[Demo Group]', task: 'Export Group' },
+    { name: 'all groups', path: '/channels', select: '[Demo Group]', task: 'Export All Groups' },
+    { name: 'channel editor XML', path: '/channels/c-started/edit', task: 'Export Channel' },
     { name: 'connector JSON', path: '/channels/c-started/edit', task: 'Export Connector', json: 'connector', destination: true },
     { name: 'transformer JSON', path: '/channels/c-started/transformer/0', task: 'Export Transformer', json: 'elements' },
 ];
@@ -27,10 +27,10 @@ for (const surface of surfaces) for (const outcome of ['success', 'failure', 'ex
         page.on('pageerror', error => errors.push(error.message));
         await page.addInitScript(outcome => {
             const probe: any = (window as any).editorExportProbe = { pickers: 0, writes: 0, closes: 0 };
-            (window as any).showSaveFilePicker = async ({ suggestedName }: { suggestedName: string }) => {
+            (window as any).showSaveFilePicker = async () => {
                 probe.pickers++;
                 await new Promise<void>(resolve => { probe.release = resolve; });
-                return { name: 'chosen.' + suggestedName.split('.').at(-1), createWritable: async () => {
+                return { createWritable: async () => {
                     if (outcome === 'failure') throw new Error('synthetic file failure');
                     return {
                         write: async (blob: Blob) => { probe.writes++; probe.bytes = blob.size; probe.text = await blob.text(); },
@@ -59,7 +59,7 @@ for (const surface of surfaces) for (const outcome of ['success', 'failure', 'ex
             'GET /channels/c-started': (request: any) => xml(request, fixtureXml('channel', channel), { channel }),
             'GET /channels': (request: any) => xml(request, '<list><channel><id>c-started</id><name>Demo Started</name></channel><channel><id>c-stopped</id><name>Demo Stopped</name></channel></list>', DEFAULT_FIXTURES['GET /channels']),
             'GET /channelgroups': (request: any) => xml(request, '<list><channelGroup><id>g-1</id><name>Demo Group</name><channels><channel><id>c-started</id></channel></channels></channelGroup></list>', { list: { channelGroup: [group] } }),
-            'GET /codeTemplateLibraries': (request: any) => xml(request, fixtureXml('list', DEFAULT_FIXTURES['GET /codeTemplateLibraries'].list), DEFAULT_FIXTURES['GET /codeTemplateLibraries']),
+            'GET /codeTemplateLibraries': (request: any) => xml(request, '<list><codeTemplateLibrary><id>lib-1</id></codeTemplateLibrary></list>', DEFAULT_FIXTURES['GET /codeTemplateLibraries']),
             'GET /codeTemplateLibraries/lib-1': (request: any) => xml(request, '<codeTemplateLibrary><id>lib-1</id></codeTemplateLibrary>', {}),
             'GET /codeTemplates/tpl-1': (request: any) => xml(request, '<codeTemplate><id>tpl-1</id></codeTemplate>', {}),
         });
@@ -87,16 +87,9 @@ for (const surface of surfaces) for (const outcome of ['success', 'failure', 'ex
             expect(saved.writes).toBe(1);
             expect(saved.bytes).toBeGreaterThan(0);
             if (surface.json) expect(JSON.parse(saved.text)).toHaveProperty(surface.json);
-            if (surface.xml) expect(saved.text).toContain('<channel');
-            if (surface.written) {
-                const information = page.getByRole('dialog', { name: 'Information', exact: true });
-                await expect(information.getByText(surface.written, { exact: true })).toBeVisible();
-                await information.getByRole('button', { name: 'OK', exact: true }).click();
-            }
+            if (surface.name === 'channel editor XML') expect(saved.text).toContain('<id>c-started</id>');
         } else if (outcome === 'failure') {
-            const error = page.getByRole('dialog', { name: 'Error', exact: true });
-            await expect(error).toContainText(surface.written ? 'File could not be written.' : 'synthetic file failure');
-            if (surface.written) await error.getByRole('button', { name: 'OK', exact: true }).click();
+            await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText('synthetic file failure');
         } else {
             await page.waitForTimeout(150);
             expect(xmlReads).toBe(readsBefore);
@@ -109,7 +102,7 @@ for (const surface of surfaces) for (const outcome of ['success', 'failure', 'ex
 }
 
 for (const expired of [false, true]) {
-    test(`channel export library lookup ${expired ? 'cannot start a picker after logout' : 'waits for explicit consent to omit libraries'}`, async ({ page }) => {
+    test(`channel export library lookup ${expired ? 'cannot start a picker after logout' : 'still permits export when unavailable'}`, async ({ page }) => {
         await page.addInitScript(() => {
             const probe: any = (window as any).libraryExportProbe = { pickers: 0, writes: 0 };
             (window as any).showSaveFilePicker = async () => {
@@ -150,78 +143,44 @@ for (const expired of [false, true]) {
                 expect(reads).toBe(0);
                 await expect(page.getByRole('dialog')).toHaveCount(0);
             } else {
-                const dialog = page.getByRole('dialog', { name: 'Code template libraries unavailable' });
-                await expect(dialog).toContainText(/HTTP 503\. "?linked libraries unavailable/);
-                expect(await page.evaluate(() => (window as any).libraryExportProbe.pickers)).toBe(0);
-                expect(reads).toBe(0);
-                await dialog.getByRole('button', { name: 'Export without libraries' }).click();
                 await expect.poll(() => page.evaluate(() => (window as any).libraryExportProbe.writes)).toBe(1);
                 expect(reads).toBe(1);
+                await expect(page.getByText(/Could not check linked code template libraries\. Exporting without them\.\s+HTTP 503\. "?linked libraries unavailable/)).toBeVisible();
             }
         } finally { release(); }
     });
 }
 
-test('classic editor exports its saved XML when another admin edits during the file chooser', async ({ page }) => {
-    const writes: string[] = [];
-    const saved = makeChannel('edited');
-    let fail = true;
-    await page.addInitScript(() => {
-        const files: { name: string; text: string }[] = (window as any).exportedFiles = [];
-        (window as any).showSaveFilePicker = async ({ suggestedName }: { suggestedName: string }) => {
-            await new Promise<void>(resolve => { (window as any).finishPicker = resolve; });
-            return {
-                createWritable: async () => ({
-                    write: async (blob: Blob) => files.push({ name: suggestedName, text: await blob.text() }),
-                    close: async () => {}
-                })
-            };
-        };
-    });
+test('a clean editor exports its opened channel with the chosen library definitions', async ({ page }) => {
+    const opened = makeChannel('opened');
+    opened.exportData = { dependencyIds: { string: 'upstream' } };
+    let catalogBodies = 0, detailReads = 0;
+    const lib = { id: 'lib', name: 'Explicit library', enabledChannelIds: { string: 'opened' } };
     await mockEngine(page, {
-        'GET /channels/edited': () => fixtureXml('channel', saved),
-        'PUT /channels/edited': (request: any) => {
-            writes.push(request.postData());
-            if (fail) return { __status: 503, body: 'temporary save failure' };
-            Object.assign(saved, request.postDataJSON().channel);
-            saved.description = 'Persisted channel XML';
-            return true;
+        'GET /channels/opened': () => { detailReads++; return fixtureXml('channel', opened); },
+        'GET /codeTemplateLibraries': (request: any) => {
+            if (new URL(request.url()).searchParams.get('includeCodeTemplates') !== 'true') return { list: { codeTemplateLibrary: lib } };
+            catalogBodies++;
+            return { list: { codeTemplateLibrary: { ...lib, codeTemplates: { codeTemplate: { id: 't', properties: { code: 'return 17;' } } } } } };
         }
     });
-    await page.goto('/channels/edited/edit');
-    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
-    const name = page.locator('.view-body input[type=text]').first();
-    await name.fill('New Name');
-    const exportChannel = page.getByRole('button', { name: 'Export Channel', exact: true });
-    const confirmation = page.getByRole('dialog', { name: 'Select an Option', exact: true });
-    const files = () => page.evaluate(() => (window as any).exportedFiles);
-    await exportChannel.click();
-    await expect(confirmation).toContainText('This channel has been modified. You must save the channel changes before you can export. Would you like to save them now?');
-    await confirmation.getByRole('button', { name: 'No', exact: true }).click();
-    expect(writes).toHaveLength(0);
-    expect(await files()).toHaveLength(0);
-    await exportChannel.click();
-    await confirmation.getByRole('button', { name: 'Yes', exact: true }).click();
-    const error = page.getByRole('dialog', { name: 'Error', exact: true });
-    await expect(error).toContainText('temporary save failure');
-    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
-    expect(await files()).toHaveLength(0);
-    fail = false;
-    await exportChannel.click();
-    await confirmation.getByRole('button', { name: 'Yes', exact: true }).click();
-    await page.waitForFunction(() => typeof (window as any).finishPicker === 'function');
-    saved.name = 'Other Admin';
-    saved.description = 'Later changes';
-    saved.revision++;
-    await page.evaluate(() => (window as any).finishPicker());
-    await expect.poll(files).toHaveLength(1);
-    const [result] = await files();
-    expect(result.name).toBe('New Name.xml');
-    expect(result.text).toContain('<name>New Name</name>');
-    expect(result.text).toContain('<description>Persisted channel XML</description>');
-    expect(result.text).toContain('<revision>4</revision>');
-    expect(result.text).not.toContain('Later changes');
-    expect(writes).toHaveLength(2);
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    await page.goto('/channels/opened/edit');
+    await expect(page.getByRole('button', { name: 'Export Channel', exact: true })).toBeVisible();
+    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'yes' }));
+    expect(detailReads).toBe(1);
+    opened.name = 'Subsequently renamed';
+    opened.revision++;
+    const file = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
+    const downloaded = await file;
+    expect(downloaded.suggestedFilename()).toBe('RT opened.xml');
+    const xml = await readFile((await downloaded.path())!, 'utf8');
+    expect(xml).toContain('<name>RT opened</name>');
+    expect(xml).toContain('<dependencyIds><string>upstream</string></dependencyIds>');
+    expect(xml).toContain('<code>return 17;</code>');
+    expect(catalogBodies).toBe(1);
+    expect(detailReads).toBe(1);
 });
 
 test('a different save receipt cannot replace the configuration the editor submitted', async ({ page }) => {
@@ -241,309 +200,11 @@ test('a different save receipt cannot replace the configuration the editor submi
     await page.locator('.view-body input[type=text]').first().fill('My save');
     await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
     const file = page.waitForEvent('download');
-    await page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'Yes', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Export Channel', exact: true }).getByRole('button', { name: 'Save and Export', exact: true }).click();
     const downloaded = await file;
     expect(downloaded.suggestedFilename()).toBe('My save.xml');
     const xml = await readFile((await downloaded.path())!, 'utf8');
     expect(xml).toContain('<name>My save</name>');
     expect(xml).toContain('<revision>4</revision>');
     expect(xml).not.toContain('Another save');
-});
-
-test('export from a reopened channel preserves its enabled JMS sender aliases', async ({ page }) => {
-    const sender = CASES.find(connector => connector.name === 'JMS Sender')!;
-    const saved = makeChannel('aliased-jms', { destination: { transportName: sender.name, properties: sender.properties() } });
-    const [first] = saved.destinationConnectors.connector;
-    first.name = 'Independent Sender';
-    const owner = { ...structuredClone(first), name: 'Shared Sender', metaDataId: 2 };
-    owner.properties.destinationName = 'queue.shared';
-    saved.destinationConnectors.connector.push(owner, {
-        ...structuredClone(owner), name: 'Aliased Sender', metaDataId: 3,
-        properties: { '@class': sender.class, '@reference': '../../connector[2]/properties' }
-    });
-    saved.nextMetaDataId = 4;
-    saved.exportData = { metadata: { enabled: true } };
-    let persisted = fixtureXml('channel', saved);
-    const writes: { body: string; mediaType: string; override: string | null }[] = [];
-    await mockEngine(page, {
-        'GET /channels/aliased-jms': () => persisted,
-        'PUT /channels/aliased-jms': (request: any) => {
-            const body = request.postData();
-            const mediaType = request.headers()['content-type'];
-            writes.push({ body, mediaType, override: new URL(request.url()).searchParams.get('override') });
-            persisted = mediaType === 'application/xml' ? body : fixtureXml('channel', request.postDataJSON().channel);
-            return true;
-        }
-    });
-    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
-    await page.goto('/channels/aliased-jms/edit');
-    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
-    await page.getByPlaceholder('Describe what this channel does…').fill('Updated description');
-    const exportButton = page.getByRole('button', { name: 'Export Channel', exact: true });
-    const yes = page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'Yes', exact: true });
-    const inspect = (xml: string) => page.evaluate(xml => {
-        const doc = new DOMParser().parseFromString(xml, 'application/xml');
-        const senders = [...doc.querySelectorAll('destinationConnectors > connector')];
-        return {
-            description: doc.querySelector('channel > description')?.textContent,
-            enabled: doc.querySelector('exportData > metadata > enabled')?.textContent,
-            senderEnabled: senders.map(connector => connector.querySelector('enabled')?.textContent),
-            ownerQueue: senders[1]?.querySelector('properties > destinationName')?.textContent,
-            ownerFactory: senders[1]?.querySelector('properties > connectionFactoryClass')?.textContent,
-            aliasQueue: senders[2]?.querySelector('properties > destinationName')?.textContent,
-            alias: senders[2]?.querySelector('properties')?.getAttribute('reference')
-        };
-    }, xml);
-    await exportButton.click();
-    const download = page.waitForEvent('download');
-    await yes.click();
-    await expect.poll(() => writes.length).toBe(1);
-    const expected = {
-        description: 'Updated description', enabled: 'true', senderEnabled: ['true', 'true', 'true'],
-        ownerQueue: 'queue.shared', ownerFactory: owner.properties.connectionFactoryClass,
-        aliasQueue: undefined, alias: '../../connector[2]/properties'
-    };
-    expect(await inspect(persisted)).toEqual(expected);
-    expect(writes[0]).toMatchObject({ mediaType: 'application/xml', override: 'false' });
-    expect(await inspect(await readFile((await (await download).path())!, 'utf8'))).toEqual(expected);
-
-    await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
-    await page.getByRole('row', { name: /Aliased Sender/ }).getByRole('cell', { name: sender.name, exact: true }).click();
-    const destination = page.locator('[data-fkey="destinationName"]');
-    await expect(destination).toHaveValue('queue.shared');
-    await destination.fill('');
-    await exportButton.click();
-    await yes.click();
-    const validation = page.getByRole('dialog', { name: 'Error(s)', exact: true });
-    await expect(validation).toContainText('Error in the form for connector "JMS Sender".');
-    expect(writes).toHaveLength(2);
-    expect(writes[1]).toMatchObject({ mediaType: 'application/xml', override: 'false' });
-    const disabled = { ...expected, enabled: 'false', aliasQueue: '', alias: null };
-    expect(await inspect(persisted)).toEqual(disabled);
-    const disabledDownload = page.waitForEvent('download');
-    await validation.getByRole('button', { name: 'Close', exact: true }).last().click();
-    expect(await inspect(await readFile((await (await disabledDownload).path())!, 'utf8'))).toEqual(disabled);
-});
-
-test('export saves an invalid connector configuration disabled before reporting it', async ({ page }) => {
-    const reader = CASES.find(connector => connector.name === 'Database Reader')!;
-    const saved = makeChannel('invalid-form', {
-        source: { transportName: reader.name, properties: { ...reader.properties(), url: '' } }
-    });
-    let reject = true;
-    const enabledWrites: boolean[] = [];
-    await mockEngine(page, {
-        'GET /channels/invalid-form': () => fixtureXml('channel', saved),
-        'PUT /channels/invalid-form': (request: any) => {
-            const submitted = request.postDataJSON().channel;
-            enabledWrites.push(submitted.exportData.metadata.enabled);
-            if (reject) return { __status: 503, body: 'write failed' };
-            Object.assign(saved, submitted);
-            return true;
-        }
-    });
-    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
-    await page.goto('/channels/invalid-form/edit');
-    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
-    await page.locator('.view-body input[type=text]').first().fill('Needs repair');
-    const exportButton = page.getByRole('button', { name: 'Export Channel', exact: true });
-    const yes = page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'Yes', exact: true });
-    const validation = page.getByRole('dialog', { name: 'Error(s)', exact: true });
-    await exportButton.click();
-    await expect(yes).toBeVisible();
-    await page.evaluate(async () => {
-        const { platform } = await import(String('@oie/web-shell'));
-        platform.setAuthorizationController({ checkTask: (group: string, task: string) => group !== 'channelEdit' || task !== 'doSaveChannel' });
-    });
-    await yes.click();
-    const denied = page.getByRole('dialog', { name: 'Error', exact: true });
-    await expect(denied).toContainText('You are not authorized to perform this action.');
-    expect(enabledWrites).toEqual([]);
-    await denied.getByRole('button', { name: 'Close', exact: true }).last().click();
-    await page.evaluate(async () => (await import(String('@oie/web-shell'))).platform.setAuthorizationController(null));
-    await exportButton.click();
-    await yes.click();
-    const failure = page.getByRole('dialog', { name: 'Error', exact: true });
-    await expect(failure).toContainText('write failed');
-    await expect(validation).toHaveCount(0);
-    await failure.getByRole('button', { name: 'Close', exact: true }).last().click();
-    reject = false;
-    await exportButton.click();
-    await yes.click();
-    await expect(validation.getByText('There was an error in the validation of your channel.  It has been DISABLED and saved.  Before you can deploy you must fix the following error(s):', { exact: true })).toBeVisible();
-    await expect(validation).toContainText('Error in the form for connector "Database Reader".');
-    expect(enabledWrites).toEqual([false, false]);
-    const download = page.waitForEvent('download');
-    await validation.getByRole('button', { name: 'Close', exact: true }).last().click();
-    const xml = await readFile((await (await download).path())!, 'utf8');
-    expect(xml).toMatch(/<metadata>[^]*?<enabled>false<\/enabled>[^]*?<\/metadata>/);
-});
-
-test('a clean editor exports its opened channel with the chosen library definitions', async ({ page }) => {
-    const opened = makeChannel('opened');
-    opened.exportData = { dependencyIds: { string: 'upstream' } };
-    let catalogBodies = 0;
-    const lib = { id: 'lib', name: 'Explicit library', enabledChannelIds: { string: 'opened' } };
-    await mockEngine(page, {
-        'GET /channels/opened': () => fixtureXml('channel', opened),
-        'GET /codeTemplateLibraries': (request: any) => {
-            if (new URL(request.url()).searchParams.get('includeCodeTemplates') !== 'true') return { list: { codeTemplateLibrary: lib } };
-            catalogBodies++;
-            return { list: { codeTemplateLibrary: { ...lib, codeTemplates: { codeTemplate: { id: 't', properties: { code: 'return 17;' } } } } } };
-        }
-    });
-    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
-    await page.goto('/channels/opened/edit');
-    await expect(page.getByRole('button', { name: 'Export Channel', exact: true })).toBeVisible();
-    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'yes' }));
-    opened.name = 'Subsequently renamed';
-    const file = page.waitForEvent('download');
-    await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
-    const downloaded = await file;
-    expect(downloaded.suggestedFilename()).toBe('RT opened.xml');
-    const xml = await readFile((await downloaded.path())!, 'utf8');
-    expect(xml).toContain('<name>RT opened</name>');
-    expect(xml).toContain('<dependencyIds><string>upstream</string></dependencyIds>');
-    expect(xml).toContain('<code>return 17;</code>');
-    expect(catalogBodies).toBe(1);
-});
-
-test('export saves a channel disabled when its only form error is a blank mapper variable', async ({ page }) => {
-    const saved = makeChannel('blank-mapper');
-    saved.sourceConnector.transformer.elements = {
-        'com.mirth.connect.plugins.mapper.MapperStep': { name: 'Map field', sequenceNumber: 0, enabled: true, variable: '', mapping: 'msg' }
-    };
-    const enabled: boolean[] = [];
-    await mockEngine(page, {
-        'GET /channels/blank-mapper': () => fixtureXml('channel', saved),
-        'PUT /channels/blank-mapper': (req: any) => {
-            const channel = req.postDataJSON().channel;
-            enabled.push(channel.exportData.metadata.enabled);
-            Object.assign(saved, channel);
-            return true;
-        }
-    });
-    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
-    await page.goto('/channels/blank-mapper/edit');
-    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
-    await page.locator('.view-body input[type=text]').first().fill('Missing mapping variable');
-    await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Select an Option' }).getByRole('button', { name: 'Yes', exact: true }).click();
-    const validation = page.getByRole('dialog', { name: 'Error(s)', exact: true });
-    await expect(validation).toContainText('The variable name cannot be blank.');
-    expect(enabled).toEqual([false]);
-    const download = page.waitForEvent('download');
-    await validation.getByRole('button', { name: 'Close', exact: true }).last().click();
-    expect(await readFile((await (await download).path())!, 'utf8')).toContain('<enabled>false</enabled>');
-});
-
-test('Export → Save keeps unrepresentable processing threads in the draft', async ({ page }) => {
-    const saved = makeChannel('thread-range');
-    saved.exportData = { metadata: { enabled: true } };
-    const writes: number[] = [];
-    await mockEngine(page, {
-        'GET /channels/thread-range': () => fixtureXml('channel', saved),
-        'PUT /channels/thread-range': (request: any) => {
-            const channel = request.postDataJSON().channel;
-            writes.push(channel.sourceConnector.properties.sourceConnectorProperties.processingThreads);
-            Object.assign(saved, channel);
-            return true;
-        }
-    });
-    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
-    await page.goto('/channels/thread-range/edit');
-    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
-    await page.getByRole('tab', { name: 'Source', exact: true }).click();
-    const threads = page.locator('.field:has(> label:text-is("Max Processing Threads")) input');
-    const exportButton = page.getByRole('button', { name: 'Export Channel', exact: true });
-    const yes = page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'Yes', exact: true });
-    const blocked = page.getByRole('dialog', { name: 'Cannot Save Channel', exact: true });
-    let downloads = 0;
-    page.on('download', () => { downloads++; });
-
-    await threads.fill('1.5');
-    await exportButton.click();
-    await yes.click();
-    await expect.poll(async () => ({ writes, blocked: await blocked.isVisible() })).toEqual({ writes: [], blocked: true });
-    await expect(blocked).toContainText('Max Processing Threads must be a whole number');
-    await blocked.getByRole('button', { name: 'OK', exact: true }).click();
-    await expect(threads).toHaveValue('1.5');
-
-    await threads.fill('2147483648');
-    await exportButton.click();
-    await yes.click();
-    await expect(blocked).toContainText('Max Processing Threads must be a whole number');
-    expect(writes).toEqual([]);
-    expect(downloads).toBe(0);
-    await blocked.getByRole('button', { name: 'OK', exact: true }).click();
-    await expect(threads).toHaveValue('2147483648');
-
-    await threads.fill('2147483647');
-    await exportButton.click();
-    const download = page.waitForEvent('download');
-    await yes.click();
-    const xml = await readFile((await (await download).path())!, 'utf8');
-    expect(writes).toEqual([2147483647]);
-    expect(xml).toContain('<processingThreads>2147483647</processingThreads>');
-    expect(xml).toMatch(/<metadata>[^]*?<enabled>true<\/enabled>[^]*?<\/metadata>/);
-});
-
-test('Export → Save blocks polling intervals that the engine cannot reload', async ({ page }) => {
-    const reader = CASES.find(connector => connector.name === 'File Reader')!;
-    const saved = makeChannel('poll-range', { source: { transportName: reader.name, properties: reader.properties() } });
-    saved.exportData = { metadata: { enabled: true } };
-    const writes: { enabled: boolean; frequency: number }[] = [];
-    await mockEngine(page, {
-        'GET /channels/poll-range': () => fixtureXml('channel', saved),
-        'PUT /channels/poll-range': (request: any) => {
-            const channel = request.postDataJSON().channel;
-            writes.push({
-                enabled: channel.exportData.metadata.enabled,
-                frequency: channel.sourceConnector.properties.pollConnectorProperties.pollingFrequency
-            });
-            Object.assign(saved, channel);
-            return true;
-        }
-    });
-    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
-    await page.goto('/channels/poll-range/edit');
-    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
-    await page.getByRole('tab', { name: 'Source', exact: true }).click();
-    const mode = page.locator('.field:has(> label:text-is("Schedule Type")) select');
-    const frequency = page.locator('.field:has(> label:text-is("Polling Frequency"))');
-    const interval = frequency.getByRole('spinbutton');
-    const exportButton = page.getByRole('button', { name: 'Export Channel', exact: true });
-    const yes = page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'Yes', exact: true });
-    const blocked = page.getByRole('dialog', { name: 'Cannot Save Channel', exact: true });
-    let downloads = 0;
-    page.on('download', () => { downloads++; });
-    await frequency.getByRole('combobox').selectOption('h');
-
-    await interval.fill('720');
-    await exportButton.click();
-    await yes.click();
-    await expect.poll(async () => ({ writes, blocked: await blocked.isVisible() })).toEqual({ writes: [], blocked: true });
-    await expect(blocked).toContainText('Polling Frequency must be a whole number');
-    await blocked.getByRole('button', { name: 'OK', exact: true }).click();
-    await expect(interval).toHaveValue('720');
-
-    await interval.fill('1200');
-    await mode.selectOption('TIME');
-    await expect(interval).toHaveCount(0);
-    await exportButton.click();
-    await yes.click();
-    await expect(blocked).toContainText('Polling Frequency must be a whole number');
-    expect(writes).toEqual([]);
-    expect(downloads).toBe(0);
-    await blocked.getByRole('button', { name: 'OK', exact: true }).click();
-    await mode.selectOption('INTERVAL');
-    await expect(interval).toHaveValue('1200');
-
-    await interval.fill('1');
-    await exportButton.click();
-    const download = page.waitForEvent('download');
-    await yes.click();
-    const xml = await readFile((await (await download).path())!, 'utf8');
-    expect(writes).toEqual([{ enabled: true, frequency: 3_600_000 }]);
-    expect(xml).toContain('<pollingFrequency>3600000</pollingFrequency>');
 });

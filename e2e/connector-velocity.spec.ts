@@ -150,9 +150,9 @@ for (const failure of ['http', 'refused'] as const) {
         await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
         await expect.poll(() => state.writes.length).toBe(1);
         if (failure === 'refused') {
-            const conflict = page.getByRole('dialog', { name: 'Select an Option', exact: true });
+            const conflict = page.getByRole('dialog', { name: 'Channel Modified', exact: true });
             await expect(conflict).toBeVisible();
-            await conflict.getByRole('button', { name: 'No', exact: true }).click();
+            await conflict.getByRole('button', { name: 'Cancel', exact: true }).click();
         } else {
             const error = page.getByRole('dialog', { name: 'Error', exact: true });
             await expect(error).toBeVisible();

@@ -1,4 +1,3 @@
-import { reviewBundledLibraries } from './bundled-library-review.js';
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
 import { makeChannel } from './connector-fixtures.js';
@@ -79,7 +78,7 @@ async function setup(page: Page, channels: any[] = [], overrides: Record<string,
             return { codeTemplateLibrarySaveResult: { librariesSuccess: true, overrideNeeded: false, codeTemplateResults: {} } };
         },
         'PUT /channels/*': (request: any) => { events.push('import'); writes.push(request.postDataJSON().channel); return true; },
-        'POST /channels': (request: any) => { events.push('create'); const saved = request.postDataJSON().channel; writes.push(saved); channels.push(saved); return true; },
+        'POST /channels': (request: any) => { events.push('create'); writes.push(request.postDataJSON().channel); return true; },
         ...overrides,
     });
     await page.goto('/channels');
@@ -88,15 +87,16 @@ async function setup(page: Page, channels: any[] = [], overrides: Record<string,
 }
 
 for (const wrapped of [false, true]) {
-    test(`JSON channel import normalizes all Delimited sides before the first editor save (${wrapped ? 'wrapped' : 'bare'})`, async ({ page }) => {
+    test(`JSON channel import normalizes all Delimited sides when the draft is saved (${wrapped ? 'wrapped' : 'bare'})`, async ({ page }) => {
         const { writes } = await setup(page);
         const channel = legacyChannel();
         if (!wrapped) channel.destinationConnectors.connector = channel.destinationConnectors.connector[0];
         await importFile(page, channel, wrapped);
-        await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeVisible();
+        await expect(page).toHaveURL(/\/channels\/copy-delimited\/edit/);
         expect(writes).toHaveLength(0);
         await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
-        await expect.poll(() => writes.length).toBe(1);
+        await expect(page.getByText('Saved Legacy Delimited', { exact: true })).toBeVisible();
+        expect(writes).toHaveLength(1);
         expect(Array.isArray(writes[0].destinationConnectors.connector)).toBe(wrapped);
         expectNormalized(writes[0]);
     });
@@ -115,12 +115,12 @@ test('invalid JSON response arrays prevent library writes; corrected import can 
     await error.getByRole('button', { name: 'Close', exact: true }).last().click();
     channel.destinationConnectors.connector[0].responseTransformer.outboundProperties.deserializationProperties.columnWidths = null;
     await importFile(page, channel);
-    await page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'Yes', exact: true }).click();
-    await reviewBundledLibraries(page);
-    await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeVisible();
+    await page.getByRole('dialog', { name: 'Import Channel', exact: true }).getByRole('button', { name: 'Yes', exact: true }).click();
+    await expect(page).toHaveURL(/\/channels\/copy-delimited\/edit/);
     expect(events).toEqual(['library']);
     await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
-    await expect.poll(() => events).toEqual(['library', 'create']);
+    await expect(page.getByText('Saved Legacy Delimited', { exact: true })).toBeVisible();
+    expect(events).toEqual(['library', 'create']);
     expectNormalized(writes[0]);
     expect(writes[0].exportData).not.toHaveProperty('codeTemplateLibraries');
 });
@@ -130,7 +130,7 @@ test('JSON import remains session-bound while awaiting bundled-library choice', 
     const channel = legacyChannel();
     channel.exportData.codeTemplateLibraries = { codeTemplateLibrary: [bundledLibrary] };
     await importFile(page, channel);
-    await expect(page.getByRole('dialog', { name: 'Select an Option', exact: true })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'Import Channel', exact: true })).toBeVisible();
     await page.evaluate(async () => {
         const api = await import(String('/core/api.js'));
         await api.get('/session-expiry-probe').catch(() => {});
@@ -143,15 +143,12 @@ test('JSON import remains session-bound while awaiting bundled-library choice', 
 
 test('failed JSON channel write retries with the same normalized payload', async ({ page }) => {
     const attempts: any[] = [];
-    const saved: any[] = [];
-    await setup(page, saved, { 'POST /channels': (request: any) => {
-        const channel = request.postDataJSON().channel;
-        attempts.push(channel);
-        if (attempts.length === 1) return { __status: 500, body: 'channel write failed' };
-        saved.push(channel);
-        return true;
+    await setup(page, [], { 'POST /channels': (request: any) => {
+        attempts.push(request.postDataJSON().channel);
+        return attempts.length === 1 ? { __status: 500, body: 'channel write failed' } : true;
     } });
-    await importFile(page, legacyChannel());
+    const channel = legacyChannel();
+    await importFile(page, channel);
     const save = page.getByRole('button', { name: 'Save Changes', exact: true });
     await save.click();
     const error = page.getByRole('dialog', { name: 'Error', exact: true });
@@ -159,11 +156,11 @@ test('failed JSON channel write retries with the same normalized payload', async
     await error.getByRole('button', { name: 'Close', exact: true }).last().click();
     await save.click();
     await page.getByRole('dialog', { name: 'Creation Outcome Unknown' }).getByRole('button', { name: 'Retry Creation' }).click();
-    await expect.poll(() => attempts.length).toBe(2);
-    // Each save stamps its own time. The imported settings survive the retry.
-    expect(attempts[1]).toEqual({ ...attempts[0], exportData: { ...attempts[0].exportData, metadata: {
-        ...attempts[0].exportData.metadata, lastModified: attempts[1].exportData.metadata.lastModified
-    } } });
+    await expect(page.getByText('Saved Legacy Delimited', { exact: true })).toBeVisible();
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1].id).toBe(attempts[0].id);
+    expect(attempts[1].sourceConnector).toEqual(attempts[0].sourceConnector);
+    expect(attempts[1].destinationConnectors).toEqual(attempts[0].destinationConnectors);
     expectNormalized(attempts[1]);
 });
 

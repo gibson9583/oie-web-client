@@ -93,7 +93,7 @@ test('channel save round-trips the full channel (serialization preserved)', asyn
     expect(sent.properties.messageStorageMode).toBe('DEVELOPMENT');
 });
 
-test('a conflicting save prompts "Select an Option" and Yes retries with override=true', async ({ page }) => {
+test('a conflicting save prompts "Channel Modified" and Overwrite retries with override=true', async ({ page }) => {
     await mockEngine(page, { [`GET /channels/${CHANNEL_ID}`]: { channel: FULL_CHANNEL } });
 
     // First save attempt goes out with override=false + a startEdit timestamp (the
@@ -118,8 +118,8 @@ test('a conflicting save prompts "Select an Option" and Yes retries with overrid
     await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
 
     // Swing-parity prompt appears; the conflicting attempt sent override=false + startEdit.
-    await expect(page.getByRole('dialog', { name: 'Select an Option', exact: true }))
-        .toContainText('your changes will overwrite theirs. Are you sure you want to save your changes?');
+    await expect(page.getByRole('dialog', { name: 'Channel Modified', exact: true }))
+        .toContainText('has changed, or its edit timestamp could not be verified. Overwrite it with your changes?');
     expect(puts).toHaveLength(1);
     expect(puts[0].override).toBe('false');
     // The engine parses startEdit with SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ"):
@@ -127,7 +127,7 @@ test('a conflicting save prompts "Select an Option" and Yes retries with overrid
     // RFC-822 zone. The client sends UTC (+0000).
     expect(puts[0].startEdit).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+0000$/);
 
-    await page.getByRole('button', { name: 'Yes', exact: true }).click();
+    await page.getByRole('button', { name: 'Overwrite', exact: true }).click();
     await expect.poll(() => puts.length, { timeout: 8000 }).toBe(2);
     expect(puts[1].override).toBe('true');
     await expect(page.locator('.toast-msg', { hasText: 'Saved RT Channel EDITED' })).toBeVisible();

@@ -1,5 +1,5 @@
 import { describeTargets } from '../action-targets.js';
-import { loadErrorMessage } from '../load-error.js';
+import { explainLoad, loadErrorMessage } from '../load-error.js';
 /*
  * Channels view (React port of the LIST half of views/channels.js). The Swing
  * channel panel is a GROUPED TREE-TABLE — channels listed under their channel
@@ -25,29 +25,20 @@ import { loadErrorMessage } from '../load-error.js';
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { h, icon, toast, confirmDialog, promptDialog, contextMenu, modal, errorModal, select, field, textInput, saveFile, fmtDate } from '@oie/web-ui';
+import { h, icon, toast, confirmDialog, promptDialog, contextMenu, modal, errorModal, select, field, textInput, saveFile, pickFile, fmtDate } from '@oie/web-ui';
 import api, { newChannel, uuid } from '@oie/web-api';
 import * as store from '../../core/store.js';
 import { captureEngineSession } from '../../core/engine-fetch.js';
-import { registerUnsavedCheck } from '../../core/unsaved.js';
-import { alertError, alertWarning, alertInformation, optionYesNo, confirmGroupOverwrite, alertGroupSaveFailure, channelValidationError } from '../channel-dialogs.js';
-import { withEditorSave } from '../save-lock.js';
-import { validateChannelForms } from '../channel-validation.js';
-import { destinationsOf } from '../../core/oie.js';
-import { queryClient } from '../queries.js';
-import { checkTask } from '../../core/authorization.js';
-import { pickLocalFiles } from '../../core/file-picker.js';
-import { beginImportedChannelEdit, channelEditState, InvalidImportedChannelError, savedChannelXml, updateChannelWithConflict } from '../../core/channel-save.js';
 import { channelDraftFromXml } from '../../core/channel-draft-xml.js';
+import { decodeChannelTemplates } from '../../core/oie.js';
+import { beginImportedChannelEdit, channelEditState, updateChannelWithConflict } from '../../core/channel-save.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
-import { confirmChannelOverwrite, confirmLibraryOverwrite } from '../channel-persistence.js';
+import { confirmChannelOverwrite } from '../channel-persistence.js';
 import * as router from '../../core/router.js';
 import { getPref, setPrefs } from '../../core/prefs.js';
-import { alertThrowable } from '../channel-transfer-error.js';
-import { checkImportVersionFromDoc } from '../../core/import-guard.js';
-import { parseMessageDocument, readXStreamElement } from '../../core/message-xml.js';
-import { getChannelListXml, getChannelSummaryXml } from '../../core/api.js';
-import { channelScalar, readChannelGroupDocument } from '../../core/channel-xml.js';
+import { checkImportVersion, checkImportVersionFromDoc } from '../../core/import-guard.js';
+import { parseMessageDocument } from '../../core/message-xml.js';
+import { toXStreamXml } from '../../core/xstream-xml.js';
 import { createZip } from '../../core/zip.js';
 import { mutateChannelGroups } from '../../core/channel-groups.js';
 import { channelDependencyState, saveDependencyChanges } from '../../core/channel-dependencies.js';
@@ -56,12 +47,11 @@ import { RailPane, TaskButton, SegPill } from '../ui.jsx';
 import { TreeTable } from '../tree-table.jsx';
 import { Icon } from '../bridges.jsx';
 import { platform } from '@oie/web-shell';
-import { readLibraryImport, validateImported } from './code-template-import.js';
-import { prepareBundledLibraryImport } from './bundled-library-selection.js';
-import { applyGroupImports, bundledLibrarySaveError, consolidateBundledLibraries, migrateChannelExportFields, resolveGroupImport } from './channel-import.js';
+import { readLibraryImport, prepareLibraryImport } from './code-template-import.js';
+import { libraryImportCallbacks } from './code-template-import-dialogs.js';
+import { applyGroupImports, bundledLibrarySaveError, consolidateBundledLibraries, resolveGroupImport } from './channel-import.js';
 import { invalidate as invalidateCompletions } from '../../core/script-completions.js';
-import { channelXmlElements, readExportChannels, readLibraryExportElements, serializeChannelExport, standaloneChannelReader } from './channel-export.js';
-import { prepareLegacyChannelDraft } from './legacy-channel-draft.js';
+import { channelXmlElements, includeExportLibraries, readExportChannels, readLibraryDefinitions, serializeChannelExport, standaloneChannelReader } from './channel-export.js';
 import { runLifecycle } from './channel-lifecycle.js';
 import { usePaletteContext } from '../palette-context.js';
 import { useListState } from '../list-state.js';
@@ -97,174 +87,125 @@ const ENGINE_DEFAULT_GROUP_NAME = '[Default Group]';
    channel XML. Import must merge those libraries itself — the engine doesn't auto-import
    exportData.codeTemplateLibraries on channel create (ChannelPanel does it client-side). */
 
+// OK-only warning (Swing alertWarning).
+function alertWarning(message: any) {
+    return new Promise(resolve => modal({
+        title: 'Warning', body: h('div', String(message)), onClose: resolve as any,
+        buttons: [{ label: 'OK', primary: true, onClick: resolve as any }]
+    }));
+}
+
+// OK-only info (Swing alertInformation, title "Information"). pre-line renders the
+// message's \n line breaks the way JOptionPane does.
+function alertInformation(message: string | undefined, title = 'Information') {
+    return new Promise(resolve => modal({
+        title,
+        body: h('div', { style: 'white-space: pre-line' }, String(message)),
+        onClose: resolve as any,
+        buttons: [{ label: 'OK', primary: true, onClick: resolve as any }]
+    }));
+}
+
+// Yes / No option (Swing alertOption): resolves true on Yes, false on No/closed.
+function optionYesNo(title: any, message: any) {
+    return new Promise(resolve => modal({
+        title, body: h('div', { style: 'white-space: pre-line' }, String(message)), onClose: () => resolve(false),
+        buttons: [
+            { label: 'No', onClick: () => resolve(false) },
+            { label: 'Yes', primary: true, onClick: () => resolve(true) }
+        ]
+    }));
+}
+
 // "Channel/Group X has code template libraries included — import them?" — Yes/No/Cancel
 // with an "always" checkbox that persists the importLibrariesWithChannels pref.
 // Returns 'yes' | 'no' | 'cancel'.
-function promptImportLibraries(objectName: string, objectType = 'Channel') {
+function promptImportLibraries(objectName: any, count: any, objectType = 'Channel') {
     const pref = getPref('importLibrariesWithChannels');
     if (pref === 'yes') return Promise.resolve('yes');
     if (pref === 'no') return Promise.resolve('no');
+    const plural = count === 1 ? 'y' : 'ies';
+    const them = count === 1 ? 'it' : 'them';
     return new Promise(resolve => {
         const always = h('input', { type: 'checkbox' });
         const remember = (choice: any) => { if ((always as any).checked) setPrefs({ importLibrariesWithChannels: choice }); return choice; };
         modal({
-            title: 'Select an Option',
-            defaultButton: 'Yes',
+            title: `Import ${objectType}`,
             body: h('div',
                 h('div', { class: 'mb-2.5' },
-                    `${objectType} "${objectName}" has code template libraries included with it. Would you like to import them?`),
+                    `${objectType} "${objectName}" has code template librar${plural} included with it. Would you like to import ${them}?`),
                 h('label', { class: 'flex items-center gap-1.5 text-[11px]' },
-                    always, 'Always choose this option by default in the future (may be changed in the Administrator settings)')),
+                    always, 'Always choose this option by default in the future (may be changed in Settings)')),
             onClose: () => resolve('cancel'),
             buttons: [
-                { label: 'Yes', primary: true, onClick: () => resolve(remember('yes')) },
+                { label: 'Cancel', onClick: () => resolve('cancel') },
                 { label: 'No', onClick: () => resolve(remember('no')) },
-                { label: 'Cancel', onClick: () => resolve('cancel') }
+                { label: 'Yes', primary: true, onClick: () => resolve(remember('yes')) }
             ]
         });
     });
 }
 
-type ExportLibrary = { element: Element; enabled: Set<string>; disabled: Set<string>; includeNew: boolean };
-type LibrarySource = 'none' | 'channels' | ExportLibrary[];
-type BackupFile = { name: string; content: string; doc?: XMLDocument; xmlError?: Error };
-type ImportKind = 'channel' | 'group' | 'drop';
-
-function invalidFileMessage(kind: ImportKind, error: unknown) {
-    const type = kind === 'group' ? 'channel group' : kind === 'drop' ? 'channel or group' : 'channel';
-    return `Invalid ${type} file:\n${error instanceof Error ? error.message : String(error)}`;
+// Code template library names linked to a channel (same predicate as the Set
+// Dependencies modal): enabled for the channel, or include-new and not disabled.
+async function linkedLibraryNames(channelIds: any[]) {
+    const libs = await api.codeTemplates.libraries(false);
+    const idSet = (v: any) => api.asList(v, 'string').map(String);
+    const ids = channelIds.map(String);
+    return libs.filter(lib => {
+        const enabled = new Set(idSet(lib.enabledChannelIds));
+        const disabled = new Set(idSet(lib.disabledChannelIds));
+        return ids.some(id => enabled.has(id) || (lib.includeNewChannels === true && !disabled.has(id)));
+    })
+        .map(lib => lib.name || '(unnamed library)');
 }
 
-async function readBackupFile(file: File): Promise<BackupFile> {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    // Swing reads XML as UTF-8. Some browsers sniff UTF-16 in File.text().
-    // The web-only JSON format can still use its byte-order mark.
-    const littleEndian = bytes[0] === 0xff && bytes[1] === 0xfe;
-    const bigEndian = bytes[0] === 0xfe && bytes[1] === 0xff;
-    const encoding = littleEndian ? 'utf-16le' : bigEndian ? 'utf-16be' : 'utf-8';
-    const content = new TextDecoder(encoding).decode(bytes);
-    if (encoding !== 'utf-8' && content.trimStart().startsWith('<')) {
-        return { name: file.name, content, xmlError: new Error('This XML backup is encoded as UTF-16. Save it as UTF-8 and import it again.') };
-    }
-    return { name: file.name, content };
-}
-
-function appliesToChannel(id: string, enabled: Set<string>, disabled: Set<string>, includeNew: boolean) {
-    return enabled.has(id) || (includeNew && !disabled.has(id));
-}
-
-// Only a closed file handle confirms the write. A browser-managed download
-// exposes neither its final path nor whether the operator completed the save.
-function backupWriteFeedback(subject: 'Channel' | 'Channel group' | number) {
-    return {
-        written(name: string) {
-            void alertInformation(typeof subject === 'number'
-                ? `${subject} files were written successfully to ${name}.`
-                : `${subject} was written to ${name}.`);
-        },
-        failed() { void alertError('File could not be written.'); }
-    };
-}
-
-// Swing lists linked library names only for the single-channel action.
-function promptExportLibraries(names?: string[]) {
-    return new Promise<'yes' | 'no' | 'cancel'>(resolve => {
-        const always = h('input', { type: 'checkbox' }) as HTMLInputElement;
-        const choose = (choice: 'yes' | 'no') => {
-            if (always.checked) setPrefs({ exportLibrariesWithChannels: choice });
-            resolve(choice);
-        };
+// Swing channel-export dialog: lists the linked libraries and asks whether to
+// bundle them, Yes/No/Cancel, with an "always" checkbox persisting the
+// exportLibrariesWithChannels pref. Returns 'yes' | 'no' | 'cancel'.
+function promptExportLibraries(names: any) {
+    return new Promise(resolve => {
+        const always = h('input', { type: 'checkbox' });
+        const remember = (choice: any) => { if ((always as any).checked) setPrefs({ exportLibrariesWithChannels: choice }); return choice; };
         modal({
-            title: 'Select an Option',
-            defaultButton: 'Yes',
+            title: 'Export Channel',
             body: h('div',
-                names ? h('div',
-                    h('div', { class: 'mb-1.5' }, 'The following code template libraries are linked to this channel:'),
-                    h('ul', { class: 'border border-line rounded-[4px] bg-bg1 py-1.5 pl-6 max-h-[126px] overflow-auto' },
-                        names.map(name => h('li', name))),
-                    h('div', { class: 'mt-2.5 mb-2' }, 'Do you wish to include these libraries in the channel export?'))
-                    : h('div', { class: 'mb-2' }, 'One or more channels has code template libraries linked to them.', h('br'),
-                        'Do you wish to include these libraries in each respective channel export?'),
+                h('div', { class: 'mb-1.5' }, 'The following code template libraries are linked to this channel:'),
+                h('div', { class: 'border border-line rounded-[4px] bg-bg1 py-1.5 px-2.5 max-h-[126px] overflow-auto' },
+                    h('ul', { class: 'm-0 pl-[16px]' }, names.map((n: any) => h('li', n)))),
+                h('div', { class: 'mt-2.5 mx-0 mb-2' }, 'Do you wish to include these libraries in the channel export?'),
                 h('label', { class: 'flex items-center gap-1.5 text-[11px]' },
-                    always, 'Always choose this option by default in the future (may be changed in the Administrator settings)')),
+                    always, 'Always choose this option by default in the future (may be changed in Settings)')),
             onClose: () => resolve('cancel'),
             buttons: [
-                { label: 'Yes', primary: true, onClick: () => choose('yes') },
-                { label: 'No', onClick: () => choose('no') },
-                { label: 'Cancel', onClick: () => resolve('cancel') }
+                { label: 'Cancel', onClick: () => resolve('cancel') },
+                { label: 'No', onClick: () => resolve(remember('no')) },
+                { label: 'Yes', primary: true, onClick: () => resolve(remember('yes')) }
             ]
         });
     });
 }
 
-// Library access is independent of channel export permission. Only the user
-// can decide whether a backup with missing libraries is acceptable.
-async function readExportLibraries<T>(read: () => Promise<T[]>, failure: string, assertSession: () => void): Promise<T[] | 'none' | null> {
-    for (;;) {
-        assertSession();
-        try {
-            const result = await read();
-            assertSession();
-            return result;
-        } catch (error) {
-            assertSession();
-            const choice = await new Promise<'retry' | 'none' | null>(resolve => modal({
-                title: 'Code template libraries unavailable',
-                body: h('div', { class: 'whitespace-pre-line' },
-                    failure + ' A channel that depends on a missing template may fail after import.\n\n'
-                    + loadErrorMessage(error, 'code template libraries', 'code templates')),
-                onClose: () => resolve(null),
-                buttons: [
-                    { label: 'Cancel', onClick: () => resolve(null) },
-                    { label: 'Export without libraries', onClick: () => resolve('none') },
-                    { label: 'Retry', primary: true, onClick: () => resolve('retry') }
-                ]
-            }));
-            assertSession();
-            if (choice !== 'retry') return choice;
-        }
-    }
-}
-
-function readExportDefinitions(assertSession: () => void) {
-    return readExportLibraries(async () => {
-        const xml = await api.getXml('/codeTemplateLibraries', { includeCodeTemplates: true }, { timeoutMs: null });
-        return readLibraryExportElements(parseMessageDocument(xml).documentElement).map(element => {
-            const ids = (tag: string) => new Set([...element.querySelectorAll(`:scope > ${tag} > string`)].map(node => node.textContent || ''));
-            return { element, enabled: ids('enabledChannelIds'), disabled: ids('disabledChannelIds'),
-                includeNew: element.querySelector(':scope > includeNewChannels')?.textContent === 'true' };
-        });
-    }, 'Could not load the library definitions.', assertSession);
-}
-
-async function chooseExportLibraries(channelIds: string[], assertSession: () => void, action: 'single' | 'editor' | 'batch'): Promise<LibrarySource | null> {
+async function chooseExportLibraries(channelIds: any[], assertSession: () => void) {
     assertSession();
     const pref = getPref('exportLibrariesWithChannels');
-    const needDefinitions = action === 'editor';
-    if (pref === 'no' || !channelIds.length) return 'none';
-    if (pref === 'yes' && needDefinitions) return readExportDefinitions(assertSession);
-    const libraries = await readExportLibraries(() => api.codeTemplates.libraries(false),
-        'Could not check which libraries are linked to the selected channels.', assertSession);
-    if (!Array.isArray(libraries)) return libraries;
-    if (pref !== 'yes') {
-        const names: string[] = [];
-        for (const library of libraries) {
-            const enabled = new Set(api.asList(library.enabledChannelIds, 'string').map(String));
-            const disabled = new Set(api.asList(library.disabledChannelIds, 'string').map(String));
-            if (channelIds.some(id => appliesToChannel(id, enabled, disabled, library.includeNewChannels === true))) {
-                names.push(String(library.name ?? ''));
-            }
-        }
-        if (!names.length) return 'none';
-        const choice = await promptExportLibraries(action === 'batch' ? undefined : names);
+    if (pref === 'yes' || pref === 'no') return pref === 'yes';
+    let names: any[];
+    try {
+        names = [...new Set(await linkedLibraryNames(channelIds))];
         assertSession();
-        if (choice !== 'yes') return choice === 'cancel' ? null : 'none';
+    } catch (e: any) {
+        assertSession();
+        // Code-template viewing is independently authorized. Swing consults its
+        // cache and still exports the channel when that data is unavailable; keep
+        // the backup usable while making the omitted libraries explicit.
+        toast(`Could not check linked code template libraries. Exporting without them.\n\n${loadErrorMessage(e, 'code template libraries', 'code templates')}`, 'warn');
+        return false;
     }
-    // ChannelServlet only bundles explicitly enabled libraries. Swing also
-    // includes default-enabled libraries for channels outside the disabled set.
-    // With those libraries present, take all definitions from one library read.
-    if (!needDefinitions && !libraries.some(library => library.includeNewChannels === true)) return 'channels';
-    return readExportDefinitions(assertSession);
+    if (!names.length) return false;
+    const choice = await promptExportLibraries(names);
+    assertSession();
+    return choice === 'cancel' ? null : choice === 'yes';
 }
 
 function exportFileName(name: any, fallback: string, used: Set<string>) {
@@ -273,11 +214,6 @@ function exportFileName(name: any, fallback: string, used: Set<string>) {
     for (let suffix = 2; used.has(candidate.toLowerCase()); suffix++) candidate = `${base} (${suffix}).xml`;
     used.add(candidate.toLowerCase());
     return candidate;
-}
-
-// ChannelPanel removes punctuation from group file names before opening the chooser.
-function groupExportName(name: string | null | undefined, id: string) {
-    return name?.replace(/[^A-Za-z_0-9\- \t\n\x0B\f\r]/g, '').trim() || id;
 }
 
 const CHANNEL_NAME_RE = /^[a-zA-Z_0-9\-\s]*$/;
@@ -312,12 +248,12 @@ async function resolveImportName(name: any, id: any, existing: any, assertSessio
     const validName = await checkName(name, tempId);
     assertSession();
     if (!validName) {
-        const overwrite = await optionYesNo('Select an Option', "Would you like to overwrite the existing channel?  Choose 'No' to create a new channel.");
+        const overwrite = await optionYesNo('Import Channel', "Would you like to overwrite the existing channel?  Choose 'No' to create a new channel.");
         assertSession();
         if (!overwrite) {
             let newName = name;
             do {
-                newName = await promptDialog('Input', 'Please enter a new name for the channel.', newName, { preserveInitialValue: true, okFirst: true });
+                newName = await promptDialog('Import Channel', 'Please enter a new name for the channel.', newName);
                 assertSession();
                 if (newName == null) return null;             // Cancel → abort
             } while (!(await checkName(newName, tempId)));
@@ -333,69 +269,61 @@ async function resolveImportName(name: any, id: any, existing: any, assertSessio
 
 function bundledLibrariesFromXml(elements: Element[]) {
     const version = store.getState('serverVersion') || '4.5.2';
-    // Validate each channel's full bundle before shared libraries are
-    // consolidated across the channels of a group.
-    const imported = elements.flatMap(element => readLibraryImport(element, version));
-    validateImported(imported);
-    return imported;
+    return elements.flatMap(element => readLibraryImport(element, version));
 }
 
+// Bundled exports use the same conflict choices and merge rules as Import Libraries.
 async function importLibraryElementsXml(bundledEls: Element[], channelId: string, assertSession: () => void, ids: Map<string, string>) {
     const imported = bundledLibrariesFromXml(bundledEls);
     return importLibraryObjectsJson(consolidateBundledLibraries([{ libraries: imported, channelId }]), assertSession, ids);
 }
 
-type ResourceName = { id: string; name: string };
-
-async function readResourceNames(): Promise<ResourceName[]> {
-    // JSON coerces valid Java strings such as "1.00" to numbers. Swing reads
-    // ResourceProperties.getName() verbatim for both refresh and name matching.
-    const xml = await api.getXml('/server/resources');
-    const root = parseMessageDocument(xml).documentElement;
-    if (root.tagName !== 'list') throw new Error('Engine returned invalid resource XML.');
-    return [...root.children].flatMap(resource => {
+async function readResourceNames() {
+    const root = parseMessageDocument(await api.getXml('/server/resources')).documentElement;
+    if (root.tagName !== 'list') throw new Error('Engine returned invalid resource XML');
+    const resources = new Map<string, string | null>();
+    for (const resource of root.children) {
         const id = resource.querySelector(':scope > id')?.textContent;
-        const name = resource.querySelector(':scope > name')?.textContent;
-        return id && name != null ? [{ id, name }] : [];
-    });
+        if (id) resources.set(id, resource.querySelector(':scope > name')?.textContent ?? null);
+    }
+    return resources;
 }
 
-function remapResourceIds(channelEl: Element, resources: ResourceName[]) {
-    const byId = new Map(resources.map(resource => [resource.id, resource]));
-    for (const mapEl of [...channelEl.querySelectorAll('resourceIds')]
-        .filter(el => !el.closest('exportData'))) {
-        const entries = [...mapEl.children].filter(el => el.tagName === 'entry');
-        const currentIds = new Set(entries.map(entry =>
-            [...entry.children].find(el => el.tagName === 'string')?.textContent || ''));
+function remapResourceIds(channel: Element, resources: Map<string, string | null>) {
+    for (const map of channel.querySelectorAll('resourceIds')) {
+        if (map.closest('exportData')) continue;
+        const entries = [...map.querySelectorAll(':scope > entry')];
+        const assigned = new Set(entries.map(entry => entry.firstElementChild?.textContent));
         for (const entry of entries) {
-            const strings = [...entry.children].filter(el => el.tagName === 'string');
-            if (strings.length < 2) continue;
-            const oldId = strings[0].textContent || '';
-            const oldName = strings[1].textContent || '';
-            const exact = byId.get(oldId);
-            if (exact) {
-                strings[1].textContent = exact.name;
-                continue;
-            }
-            const nameMatch = oldName.trim() && resources.find(resource => resource.name === oldName && !currentIds.has(resource.id));
-            if (nameMatch) {
-                currentIds.delete(oldId);
-                currentIds.add(nameMatch.id);
-                strings[0].textContent = nameMatch.id;
-                strings[1].textContent = nameMatch.name;
+            const [key, label] = entry.children;
+            if (key?.tagName !== 'string' || !key.textContent || !label) continue;
+            const oldId = key.textContent;
+            if (resources.has(oldId)) {
+                const name = resources.get(oldId);
+                const value = entry.ownerDocument.createElement(name == null ? 'null' : 'string');
+                value.textContent = name ?? '';
+                label.replaceWith(value);
+            } else if (label.textContent?.trim()) {
+                for (const [id, name] of resources) {
+                    if (name !== label.textContent || assigned.has(id)) continue;
+                    assigned.delete(oldId);
+                    assigned.add(id);
+                    const replacement = entry.cloneNode(true) as Element;
+                    replacement.firstElementChild!.textContent = id;
+                    map.appendChild(replacement);
+                    entry.remove();
+                }
             }
         }
     }
 }
 
 function hasResourceAssignments(channel: Element) {
-    return [...channel.querySelectorAll('resourceIds')].some(element => !element.closest('exportData') && element.children.length > 0);
+    return [...channel.querySelectorAll('resourceIds > entry')].some(entry => !entry.closest('exportData'));
 }
 
-async function refreshResourceNames(channels: Element[], assertSession: () => void) {
+async function refreshBackupResources(channels: Element[], assertSession: () => void) {
     if (!channels.some(hasResourceAssignments)) return;
-    // Like Swing without its resource cache, keep the names already in the
-    // channel if the independently authorized resource catalog is unavailable.
     const resources = await readResourceNames().catch(() => null);
     assertSession();
     if (resources) for (const channel of channels) remapResourceIds(channel, resources);
@@ -421,7 +349,10 @@ async function originalInvalidChannels(placeholders: Element[], assertSession: (
         if (!id || byId.has(id) || !channel.querySelector(':scope > revision')?.textContent) throw incomplete();
         byId.set(id, channel);
     }
-    const xml = await getChannelSummaryXml([...byId.keys()]);
+    const entry = [...byId.keys()].map(id => ({ string: id, channelHeader: { revision: -1, codeTemplatesChanged: false } }));
+    const xml = await api.post('/channels/_getSummary', toXStreamXml('map', { entry }, 'channel header'), {
+        params: { ignoreNewChannels: true }, contentType: 'application/xml', accept: 'application/xml', raw: true, timeoutMs: null
+    });
     assertSession();
     const root = parseMessageDocument(xml).documentElement;
     if (root.tagName !== 'list') throw incomplete();
@@ -439,84 +370,53 @@ async function originalInvalidChannels(placeholders: Element[], assertSession: (
     return matches;
 }
 
-async function fetchBackupChannels(path: string, ids: string[] | undefined, source: LibrarySource, assertSession: () => void) {
-    const params = { includeCodeTemplateLibraries: source === 'channels' ? true : undefined };
-    const xml = path === '/channels' ? await getChannelListXml(ids, params, { timeoutMs: null })
-        : await api.getXml(path, params, { timeoutMs: null });
+async function readBackupChannels(xml: string, includeLibraries: boolean, assertSession: () => void, editor = false) {
     assertSession();
     const entries = readExportChannels(xml);
     const originals = await originalInvalidChannels(entries.filter(isInvalidChannelPlaceholder), assertSession);
     assertSession();
-    // Swing's InvalidChannel converter writes the original XML verbatim, so
-    // metadata and resource remapping apply only to ordinary channel models.
     const channels = entries.filter(channel => !originals.has(channel));
-    if (Array.isArray(source)) for (const channel of channels) attachExportLibraries(channel, source);
-    await refreshResourceNames(channels, assertSession);
+    if (editor) for (const channel of channels) channel.querySelector(':scope > exportData > codeTemplateLibraries')?.remove();
+    if (channels.length && includeLibraries) {
+        // The channel endpoint bundles explicit memberships only. Swing also includes
+        // libraries enabled for new channels unless the channel is explicitly excluded.
+        const libraries = await api.getXml('/codeTemplateLibraries', { includeCodeTemplates: true }, { timeoutMs: null });
+        assertSession();
+        includeExportLibraries(channels, libraries, editor);
+    }
+    await refreshBackupResources(channels, assertSession);
     return entries.map(channel => originals.get(channel) ?? channel);
 }
 
-function attachExportLibraries(channel: Element, libraries: ExportLibrary[]) {
-    const id = channel.querySelector(':scope > id')?.textContent || '';
-    const linked = libraries.filter(lib => appliesToChannel(id, lib.enabled, lib.disabled, lib.includeNew));
-    if (!linked.length) return;
-    const doc = channel.ownerDocument;
-    let data = channel.querySelector(':scope > exportData');
-    if (!data) channel.appendChild(data = doc.createElement('exportData'));
-    let container = data.querySelector(':scope > codeTemplateLibraries');
-    if (!container) data.appendChild(container = doc.createElement('codeTemplateLibraries'));
-    container.replaceChildren(...linked.map(lib => doc.importNode(lib.element, true)));
-}
-
-async function exportSavedChannel(channel: { id: string; name?: string }, assertSession: () => void) {
-    const source = await chooseExportLibraries([channel.id], assertSession, 'single');
+export async function exportSavedChannel(channel: { id: string; name?: string; revision?: number }, assertSession: () => void, editorXml?: string) {
+    const include = await chooseExportLibraries([channel.id], assertSession);
     assertSession();
-    if (source == null) return;
-    await saveFile(`${channel.name || channel.id}.xml`, 'application/xml', async () => {
-        const [element] = await fetchBackupChannels(`/channels/${encodeURIComponent(channel.id)}`, undefined, source, assertSession);
-        if (!element || element.querySelector(':scope > id')?.textContent !== channel.id) {
-            throw new Error('The selected channel was not returned by the engine');
-        }
-        return serializeChannelExport(element);
-    }, assertSession, backupWriteFeedback('Channel'));
-}
-
-export async function exportEditorChannel(channel: { id: string; revision?: number }, assertSession: () => void) {
-    const [element] = readExportChannels(savedChannelXml(channel));
-    if (!element || element.querySelector(':scope > id')?.textContent !== channel.id) {
-        throw new Error('The saved channel definition could not be exported. Reopen the channel from Channels.');
-    }
-    const name = element.querySelector(':scope > name')?.textContent || channel.id;
-    if (isInvalidChannelPlaceholder(element)) {
-        const originals = await originalInvalidChannels([element], assertSession);
-        await saveFile(`${name}.xml`, 'application/xml', serializeChannelExport(originals.get(element)!), assertSession, backupWriteFeedback('Channel'));
-        return;
-    }
-    const revision = element.querySelector(':scope > revision');
-    if (revision && channel.revision != null) revision.textContent = String(channel.revision);
-    element.querySelector(':scope > exportData > codeTemplateLibraries')?.remove();
-    // The separate dependency write can finish after the channel save receipt.
-    // Its acknowledged graph is the editor's latest view, as in Swing.
-    const edges = channelDependencyState(channel).dependencies.current?.initial;
-    if (edges) {
-        let data = element.querySelector(':scope > exportData');
-        if (!data) element.appendChild(data = element.ownerDocument.createElement('exportData'));
-        for (const [tag, from, to] of [['dependentIds', 'dependencyId', 'dependentId'], ['dependencyIds', 'dependentId', 'dependencyId']]) {
-            let field = data.querySelector(':scope > ' + tag);
-            if (!field) data.appendChild(field = element.ownerDocument.createElement(tag));
-            field.replaceChildren();
-            for (const edge of edges) if (edge[from] === channel.id) {
-                const id = element.ownerDocument.createElement('string');
-                id.textContent = edge[to];
-                field.appendChild(id);
+    if (include == null) return;
+    const xml = editorXml ?? await api.getXml(`/channels/${encodeURIComponent(channel.id)}`, include ? { includeCodeTemplateLibraries: true } : undefined);
+    const [saved] = await readBackupChannels(xml, include, assertSession, editorXml !== undefined);
+    if (!saved || saved.querySelector(':scope > id')?.textContent !== channel.id) throw new Error('The selected channel was not returned by the engine.');
+    if (editorXml !== undefined) {
+        const revision = saved.querySelector(':scope > revision');
+        if (revision && channel.revision != null) revision.textContent = String(channel.revision);
+        const edges = channelDependencyState(channel).dependencies.current?.initial;
+        if (edges) {
+            const doc = saved.ownerDocument;
+            let data = saved.querySelector(':scope > exportData');
+            if (!data) saved.appendChild(data = doc.createElement('exportData'));
+            for (const [tag, from, to] of [['dependentIds', 'dependencyId', 'dependentId'], ['dependencyIds', 'dependentId', 'dependencyId']] as const) {
+                let field = data.querySelector(':scope > ' + tag);
+                if (!field) data.appendChild(field = doc.createElement(tag));
+                field.replaceChildren();
+                for (const edge of edges) if (edge[from] === channel.id) {
+                    const member = doc.createElement('string');
+                    member.textContent = edge[to];
+                    field.appendChild(member);
+                }
             }
         }
     }
-    const source = await chooseExportLibraries([channel.id], assertSession, 'editor');
     assertSession();
-    if (source == null) return;
-    if (Array.isArray(source)) attachExportLibraries(element, source);
-    await refreshResourceNames([element], assertSession);
-    await saveFile(`${name}.xml`, 'application/xml', serializeChannelExport(element), assertSession, backupWriteFeedback('Channel'));
+    await saveFile(`${channel.name || channel.id}.xml`, 'application/xml', () => serializeChannelExport(saved), assertSession);
 }
 
 function parseImportDocument(xml: string, invalidFileMessage: string): XMLDocument {
@@ -530,16 +430,33 @@ function parseImportDocument(xml: string, invalidFileMessage: string): XMLDocume
 // Import a channel XML export: resolve a name/id collision (warn + overwrite or
 // rename), handle bundled libraries, then create or overwrite. Returns the final
 // channel identity (which may change during collision resolution), or false if the
-// user cancelled. `existing` is the current channel list (for collision). Migration confirmation applies to the enclosing file.
-async function importChannelElement(channelEl: Element, existing: any, { importLibraries = true, openEditor = false, assertSession = captureEngineSession(), importIds = new Map<string, string>(), resolvedIdentity }: any = {}) {
+// user cancelled. `existing` is the current channel list (for collision). Group
+// imports already perform migration confirmation for the enclosing document, so
+// they can disable the otherwise-standard per-channel version check.
+async function importChannelElement(channelEl: Element, existing: any, { allowDraft = false, checkVersion = true, importLibraries = true, assertSession = captureEngineSession(), importIds = new Map<string, string>(), resolvedIdentity }: any = {}) {
     assertSession();
     if (channelEl.tagName !== 'channel') {
         throw new Error('Not a valid channel XML file');
     }
+    const doc = channelEl.ownerDocument;
+    // Swing promptObjectMigration: block newer-than-server exports (alertInformation),
+    // confirm the automatic conversion for older/unknown ones (Yes/No "Select an
+    // Option"), import same-version silently.
+    if (checkVersion) {
+        const verdict = checkImportVersion(channelEl.getAttribute('version'), 'channel');
+        if (verdict.action === 'block') {
+            await alertInformation(verdict.message);
+            return false;
+        }
+        if (verdict.action === 'confirm' && !await optionYesNo('Select an Option', verdict.message)) {
+            return false;
+        }
+    }
+    assertSession();
     const directChild = (tag: any) => [...channelEl.children].find(c => c.tagName === tag);
     const setChild = (tag: any, value: any) => {
         let el = directChild(tag);
-        if (!el) { el = channelEl.ownerDocument.createElement(tag); channelEl.appendChild(el!); }
+        if (!el) { el = doc.createElement(tag); channelEl.appendChild(el!); }
         el!.textContent = value;
     };
 
@@ -550,23 +467,6 @@ async function importChannelElement(channelEl: Element, existing: any, { importL
     assertSession();
     if (!resolved) return false;
 
-    let nativeMigration = false;
-    if (openEditor && !resolved.overwrite && !channelEl.getAttribute('class')?.endsWith('.InvalidChannel')) {
-        const prepared = prepareLegacyChannelDraft(channelEl, store.getState('serverVersion') || '4.5.2', resolved.id);
-        if (prepared) channelEl = prepared;
-        else {
-            // Stock has no read-only migration endpoint. Keep the original
-            // channel unsaved until the operator explicitly authorizes creation.
-            const save = await confirmDialog('Convert Legacy Channel',
-                `The engine must convert the connector settings in "${resolved.name}" before they can be edited. Save this channel and open its converted settings?`,
-                { okLabel: 'Save and Open' });
-            assertSession();
-            if (!save) return false;
-            nativeMigration = true;
-        }
-    }
-    migrateChannelExportFields(channelEl, resolved.id);
-    const doc = channelEl.ownerDocument;
     if (resolved.id !== id) {
         // Re-point bundled libraries from the old channel id to the new one.
         for (const enabled of channelEl.querySelectorAll('exportData > codeTemplateLibraries > codeTemplateLibrary > enabledChannelIds')) {
@@ -581,10 +481,10 @@ async function importChannelElement(channelEl: Element, existing: any, { importL
     const libsContainer = channelEl.querySelector('exportData > codeTemplateLibraries');
     const bundled = libsContainer ? [...libsContainer.children].filter(c => c.tagName === 'codeTemplateLibrary') : [];
     if (bundled.length && importLibraries) {
-        const choice = await promptImportLibraries(resolved.name);
+        const choice = await promptImportLibraries(resolved.name, bundled.length);
         assertSession();
         if (choice === 'cancel') return false;
-        if (choice === 'yes' && await importLibraryElementsXml(bundled, resolved.id, assertSession, importIds) === false) return false;
+        if (choice === 'yes') await importLibraryElementsXml(bundled, resolved.id, assertSession, importIds);
         assertSession();
     }
     // The engine ignores bundled libraries on create; strip them from the channel.
@@ -618,8 +518,9 @@ async function importChannelElement(channelEl: Element, existing: any, { importL
             assertSession();
             // Swing reports this failure but still allows the channel import to
             // continue, so retain that partial-completion behavior explicitly.
-            await alertThrowable(e, 'Unable to save channel dependencies.');
-            assertSession();
+            const message = `Unable to save channel dependencies: ${e.message || e}`;
+            if (allowDraft && !resolved.overwrite) await alertInformation(message, 'Error');
+            else toast(message, 'error');
         }
     }
     dependentIdsEl?.remove();
@@ -629,103 +530,52 @@ async function importChannelElement(channelEl: Element, existing: any, { importL
     // still exist, then falls back to a same-name resource when an ID is stale.
     // Do not make an unrelated resource API failure block channels that have no
     // resource assignments to remap.
-    await refreshResourceNames([channelEl], assertSession);
+    await refreshBackupResources([channelEl], assertSession);
     assertSession();
 
-    return finishChannelImport(resolved, channelEl, openEditor, assertSession, nativeMigration);
-}
-
-async function finishChannelImport(resolved: any, channel: any, openEditor: boolean, assertSession: () => void, nativeMigration = false) {
-    const xml = channel instanceof Element;
-    const invalid = xml ? channel.getAttribute('class')?.endsWith('.InvalidChannel') : isInvalid(channel);
-    const newDraft = openEditor && !resolved.overwrite && !invalid && !nativeMigration;
-    const path = `/channels/${encodeURIComponent(resolved.id)}`;
-    // Editor preflights continue after the originating Channels view unmounts.
-    const editorSession = captureEngineSession();
-    const readDraft = async (captureXml?: (xml: string) => void) => {
-        editorSession();
-        const text = await api.getXml(path);
-        editorSession();
-        if (!text) return null;
-        const element = parseImportDocument(text, 'Engine returned invalid channel XML').documentElement;
-        if (isInvalidChannelPlaceholder(element)) {
-            throw new InvalidImportedChannelError(`Channel "${resolved.name}" is invalid. Verify all required extensions are loaded correctly.`);
-        }
-        const draft = channelDraftFromXml(element);
-        if (draft.model.id !== resolved.id) throw new Error('The engine returned a different channel. Reopen the channel list before saving.');
-        captureXml?.(text);
-        return draft;
-    };
-    if (!newDraft && !resolved.overwrite) {
-        // Stock POST can update an existing ID. Recheck immediately before creation.
-        const current = await api.getXml(path).catch((error: any) => {
-            if (error.status !== 404) throw error;
-            return '';
-        });
-        assertSession();
-        if (current) throw new Error('A channel with this ID now exists. Import again to review it before saving.');
-        const accepted = await api.channels.create(xml ? serializeChannelExport(channel) : channel);
-        assertSession();
-        if (String(accepted) !== 'true') throw new Error(nativeMigration ? 'The engine did not confirm the conversion. Check Channels before retrying.'
-            : 'The engine did not confirm the channel save. Check Channels before retrying.');
-    } else if (!newDraft) {
-        const body = xml ? serializeChannelExport(channel) : channel;
-        const saved = await updateChannelWithConflict(resolved.id,
-            override => api.channels.update(resolved.id, body, override),
-            { userId: store.getState('user')?.id, confirmConflict: confirmChannelOverwrite, assertSession });
-        if (!saved) return false;
+    if (allowDraft && !resolved.overwrite && !isInvalidChannelPlaceholder(channelEl)) {
+        return { ...resolved, draft: channelDraftFromXml(channelEl) };
     }
-    if (openEditor) {
-        let savedSnapshot: string | undefined;
-        const draft = newDraft ? xml ? channelDraftFromXml(channel) : { model: channel, serialize: undefined } : await readDraft(text => { savedSnapshot = text; });
-        assertSession();
-        if (!draft) throw new Error('The channel was saved, but the engine could not return it for editing.');
-        beginImportedChannelEdit(draft.model, newDraft, { serialize: draft.serialize, read: async capture => (await readDraft(capture))?.model ?? null }, savedSnapshot);
-        store.setState('editingChannel', draft.model);
-        store.setState('editingChannelDirty', newDraft);
-        router.navigate(`${path}/edit${newDraft ? '?new=1' : ''}`);
-    }
-    return { ...resolved, newDraft };
+    const body = serializeChannelExport(channelEl);
+    // Omit startEdit so the engine supplies its own clock. PUT also accepts
+    // new IDs; a reported conflict follows the editor's Swing-style choices.
+    const saved = await updateChannelWithConflict(resolved.id,
+        override => api.putXml(`/channels/${encodeURIComponent(resolved.id)}`, body, { override }),
+        { userId: store.getState('user')?.id, confirmConflict: () => confirmChannelOverwrite(resolved), assertSession });
+    return saved ? resolved : false;
 }
 
 async function importLibraryObjectsJson(imported: any[], assertSession: () => void, ids: Map<string, string>) {
     if (!imported.length) return;
-    while (true) {
+    assertSession();
+    const version = store.getState('serverVersion') || '4.5.2';
+    const readCurrent = () => api.getXml('/codeTemplateLibraries', { includeCodeTemplates: true })
+        .then(xml => readLibraryDefinitions(xml).flatMap(element => readLibraryImport(element, version)));
+    const existing = await explainLoad(readCurrent(), 'code template libraries', 'code templates');
+    assertSession();
+    const payload = await prepareLibraryImport(existing, imported, version, libraryImportCallbacks(assertSession, ids));
+    assertSession();
+    // Closing the template-selection dialog in Swing leaves the channel import
+    // available; the outer Yes/No/Cancel prompt is what cancels the whole import.
+    if (!payload) return;
+    let couldHaveSaved = true;
+    try {
+        const result = await api.codeTemplates.bulkUpdate(payload.libraries, payload.templates, [], [], false);
         assertSession();
-        const existing = await api.codeTemplates.libraries(true);
+        couldHaveSaved = String(result?.overrideNeeded) !== 'true';
+        const error = bundledLibrarySaveError(result);
+        if (error) throw new Error(error);
+    } catch (error: any) {
         assertSession();
-        const version = store.getState('serverVersion') || '4.5.2';
-        const payload = await prepareBundledLibraryImport(existing, imported, version, ids, assertSession);
-        assertSession();
-        // The selection dialog confirms continuing without the bundled models.
-        if (!payload) return true;
-        let result;
-        try {
-            result = await api.codeTemplates.bulkUpdate(payload.libraries, payload.templates, [], [], false);
-        } catch (error) {
-            assertSession();
-            invalidateCompletions();
-            await alertThrowable(error, 'Unable to save code templates or libraries: ' + (error instanceof Error ? error.message : String(error)));
-            return false;
-        }
-        assertSession();
-        if (String(result?.overrideNeeded) === 'true') {
-            if (!await confirmLibraryOverwrite()) return false;
-            assertSession();
-            continue;
-        }
+        if (!couldHaveSaved) throw error;
+        // The library set may have committed before an individual template
+        // failed. Reconcile the cache and retain generated IDs for a safe retry.
         invalidateCompletions();
-        const failure = bundledLibrarySaveError(result);
-        if (failure) {
-            // A library can already be committed when one of its templates fails.
-            try { await api.codeTemplates.libraries(true); } catch { /* Report the original failure. */ }
-            assertSession();
-            if (failure.cause) await alertThrowable(new Error(failure.cause), failure.message);
-            else await alertError(failure.message);
-            return false;
-        }
-        return true;
+        try { await readCurrent(); } catch { /* Preserve the original save failure. */ }
+        assertSession();
+        throw new Error(`${error.message || error}. Code template libraries may have been partly saved; review them before retrying.`);
     }
+    invalidateCompletions();
 }
 
 /* Enabled flag lives at channel.exportData.metadata.enabled (ChannelMetadata,
@@ -753,14 +603,7 @@ export function ChannelsView() {
        so a context menu can never act on a stale selection. */
     const [data, setData] = useState(readChannelListDisplay);
     const dataRef = useRef(data);
-    const { channels, tags, statusById, hasChannels } = data;
-    // Keep unsaved removals out of the shared display cache. Dropping the group
-    // rows also moves their children into the synthetic Default Group.
-    const [removedGroups, setRemovedGroups] = useState(() => new Map<string, any>());
-    const removedGroupsRef = useRef(removedGroups);
-    const groupGuardRef = useRef<(() => Promise<boolean>) | null>(null);
-    const groupChangesPending = removedGroups.size > 0;
-    const groups = data.groups.filter(group => !removedGroups.has(group.id));
+    const { channels, groups, tags, statusById, hasChannels } = data;
     const [refreshing, setRefreshing] = useState(true);
     const [actionsReady, setActionsReady] = useState(false);
     const actionsReadyRef = useRef(false);
@@ -781,7 +624,7 @@ export function ChannelsView() {
     const refreshGenRef = useRef(0);
     const [selected, setSelected] = useListState('channels:selected', () => new Set());   // channel ids
     const lastClickedRef = useRef<any>(null);                     // shift-range anchor (interaction-only)
-    const [selectedGroupIds, setSelectedGroupIds] = useListState('channels:selected-groups', () => new Set<string>());
+    const [lastGroupId, setLastGroupId] = useListState<any>('channels:group', () => null);    // last-clicked group row (for Delete Group)
     const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());   // group ids (default expanded)
     const [filterText, setFilterText] = useListState('channels:filter', () => '');
     // Groups/Channels arrangement + tag display: Swing's filter-bar toggles,
@@ -789,19 +632,16 @@ export function ChannelsView() {
     const [viewMode, setViewModeState] = useState<ViewMode>(loadViewMode);
     const [tagMode, setTagModeState] = useState<TagMode>(loadTagMode);
     const groupView = viewMode === 'group';
-    const groupImportAllowed = useRef(false);
-    groupImportAllowed.current = groupView && !filterText.trim() && !groupChangesPending;
 
     useEffect(() => {
-        if (!groupView) setSelectedGroupIds(new Set());
-    }, [groupView, setSelectedGroupIds]);
+        if (!groupView) setLastGroupId(null);
+    }, [groupView, setLastGroupId]);
 
-    async function setViewMode(mode: ViewMode) {
-        if (mode !== viewMode && removedGroupsRef.current.size && !await resolveGroupChanges(false)) return;
+    function setViewMode(mode: ViewMode) {
         setViewModeState(mode);
         saveViewMode(mode);
         // Channel view has no group rows, so a group selection cannot survive it.
-        if (mode === 'channel') setSelectedGroupIds(new Set());
+        if (mode === 'channel') setLastGroupId(null);
     }
 
     function setTagMode(mode: TagMode) {
@@ -840,26 +680,11 @@ export function ChannelsView() {
         return tags.filter(t => api.asList(t.channelIds, 'string').includes(channel.id));
     }
 
-    function channelMatchesText(channel: any, text: string) {
-        const needle = text.trim().toLowerCase();
+    function matchesFilter(channel: any) {
+        const needle = filterText.trim().toLowerCase();
         if (!needle) return true;
         if (String(channel.name || '').toLowerCase().includes(needle)) return true;
         return channelTags(channel).some(t => String(t.name || '').toLowerCase().includes(needle));
-    }
-
-    function matchesFilter(channel: any) {
-        return channelMatchesText(channel, filterText);
-    }
-
-    function changeFilter(text: string) {
-        setFilterText(text);
-        if (!text.trim()) return;
-        // Swing restores selection by ID on the filtered tree. Rows removed
-        // by a filter stay deselected when the filter is later cleared.
-        const visible = (channel: any) => channelMatchesText(channel, text);
-        if (selected.size) setSelected(new Set(channels.filter(c => selected.has(c.id) && visible(c)).map(c => c.id)));
-        if (selectedGroupIds.size && channels.some(c => !visible(c))) setSelectedGroupIds(new Set(grouped
-            .filter(group => selectedGroupIds.has(group.id) && group.channels.some(visible)).map(group => group.id)));
     }
 
     /* ---- table (Swing channel group tree-table, the declarative <TreeTable>) -- */
@@ -990,30 +815,41 @@ export function ChannelsView() {
         }));
     }
 
-    function onRowSelect(node: any, e: any, visibleRows: { key: string }[] = []) {
-        if (!actionsReadyRef.current || (node.kind === 'group' && !groupsReadyRef.current)) return;
-        const key = node.kind === 'group' ? 'grp:' + node.id : 'ch:' + node.channel.id;
-        let keys = new Set<string>([key]);
-        if (e.shiftKey && lastClickedRef.current) {
-            const start = visibleRows.findIndex(row => row.key === lastClickedRef.current);
-            const end = visibleRows.findIndex(row => row.key === key);
-            if (start >= 0 && end >= 0) {
-                keys = new Set(visibleRows.slice(Math.min(start, end), Math.max(start, end) + 1).map(row => row.key));
-            }
-        } else if (e.metaKey || e.ctrlKey) {
-            keys = new Set(selectedRowKeys);
-            if (keys.has(key)) keys.delete(key);
-            else keys.add(key);
+    // A click on a group row selects the group (mutually exclusive with channel
+    // selection), matching the legacy selectGroup().
+    function selectGroup(group: any) {
+        setLastGroupId(group.id);
+        setSelected(new Set());
+        lastClickedRef.current = null;
+    }
+
+    // A click on a channel row: ctrl/meta toggles, shift extends the range over
+    // the visible (expanded, filtered, sorted) channels, plain selects one — and
+    // clears any group selection (mutually exclusive). Mirrors the legacy click.
+    function selectChannel(channel: any, e: any) {
+        let next: any;
+        if (e.metaKey || e.ctrlKey) {
+            next = new Set(selected);
+            next.has(channel.id) ? next.delete(channel.id) : next.add(channel.id);
+        } else if (e.shiftKey && lastClickedRef.current) {
+            const visible = visibleChannelIds();
+            const a = visible.indexOf(lastClickedRef.current), b = visible.indexOf(channel.id);
+            next = (a !== -1 && b !== -1)
+                ? new Set(visible.slice(Math.min(a, b), Math.max(a, b) + 1))
+                : new Set([channel.id]);
+        } else {
+            next = new Set([channel.id]);
         }
-        if (!e.shiftKey || !lastClickedRef.current) lastClickedRef.current = key;
-        const groupIds = new Set<string>();
-        const channelIds = new Set<string>();
-        for (const item of keys) {
-            if (item.startsWith('grp:')) groupIds.add(item.slice(4));
-            else channelIds.add(item.slice(3));
-        }
-        setSelectedGroupIds(groupIds);
-        setSelected(channelIds);
+        lastClickedRef.current = channel.id;
+        setSelected(next);
+        setLastGroupId(null);
+    }
+
+    function onRowSelect(node: any, e: any) {
+        if (!actionsReadyRef.current) return;
+        if (node.kind === 'group' && !groupsReadyRef.current) return;
+        if (node.kind === 'group') selectGroup(node.group);
+        else selectChannel(node.channel, e);
     }
 
     function toggleGroupCollapse(groupId: any) {
@@ -1036,27 +872,26 @@ export function ChannelsView() {
     // Right-click on blank space (empty list, or below the rows): clear any
     // selection and offer the channel-panel background actions — the Swing
     // MirthTree background popup, so New Channel is reachable when the list is empty.
-    function onEmptyMenu(e: any, clearSelection = true) {
+    function onEmptyMenu(e: any) {
         e.preventDefault();
-        if (clearSelection && (selected.size || selectedGroupIds.size)) {
+        if (selected.size || lastGroupId) {
             setSelected(new Set());
             lastClickedRef.current = null;
-            setSelectedGroupIds(new Set());
+            setLastGroupId(null);
         }
         // Group tasks exist only in Group view (Swing drops the Group Tasks pane
         // in channel mode).
         contextMenu(e.clientX, e.clientY, [
-            { label: 'Refresh', icon: 'refresh', task: 'doRefreshChannels', group: 'channel', onClick: refreshTask },
+            { label: 'Refresh', icon: 'refresh', task: 'doRefreshChannels', group: 'channel', onClick: () => refresh() },
             '-',
             { label: 'New Channel', icon: 'plus', task: 'doNewChannel', group: 'channel', onClick: () => newTask() },
-            { label: 'Import Channel', icon: 'import', task: 'doImportChannel', group: 'channel', onClick: () => importFiles('channel') },
+            { label: 'Import Channel', icon: 'import', task: 'doImportChannel', group: 'channel', onClick: () => importTask() },
             { label: 'Export All Channels', icon: 'export', task: 'doExportAllChannels', group: 'channel', disabled: !actionsReady, onClick: () => exportAllTask() },
             ...(groupView ? [
                 '-' as const,
-                saveGroupsMenuItem,
                 { label: 'New Group', icon: 'plus', task: 'doNewGroup', group: 'channelGroup', onClick: () => newGroupTask() },
-                { label: 'Import Group', icon: 'import', task: 'doImportGroup', group: 'channelGroup', hidden: hasFilter || groupChangesPending, onClick: () => importFiles('group') },
-                { label: 'Export All Groups', icon: 'export', task: 'doExportAllGroups', group: 'channelGroup', hidden: groupChangesPending, disabled: !groupsReady, onClick: () => exportGroupsTask() }
+                { label: 'Import Group', icon: 'import', task: 'doImportGroup', group: 'channelGroup', onClick: () => importGroupTask() },
+                { label: 'Export All Groups', icon: 'export', task: 'doExportAllGroups', group: 'channelGroup', disabled: !groupsReady, onClick: () => exportGroupsTask() }
             ] : [])
         ]);
     }
@@ -1064,29 +899,21 @@ export function ChannelsView() {
     function onRowMenu(node: any, e: any) {
         e.preventDefault();
         if (!actionsReadyRef.current) return;
-        // A mixed selection has no single-channel or single-group backup action.
-        // Keep its selection when opening the common menu on a selected row.
-        if (mixedSelection && (node.kind === 'group' ? selectedGroupIds.has(node.id) : selected.has(node.channel.id))) {
-            onEmptyMenu(e, false);
-            return;
-        }
         if (node.kind === 'group') {
             if (!groupsReadyRef.current) return;
-            const rows = selectedGroupIds.has(node.id) ? selectedGroupRows : [node.group];
-            if (!selectedGroupIds.has(node.id)) onRowSelect(node, {});
-            const isRealGroup = rows.length === 1 && node.group.id !== DEFAULT_GROUP_ID;
+            selectGroup(node.group);
+            const isRealGroup = node.group.id !== DEFAULT_GROUP_ID;
             const group = node.group.group || node.group;   // the raw engine group object
             contextMenu(e.clientX, e.clientY, [
-                { label: 'Refresh', icon: 'refresh', task: 'doRefreshChannels', group: 'channel', onClick: refreshTask },
+                { label: 'Refresh', icon: 'refresh', task: 'doRefreshChannels', group: 'channel', onClick: () => refresh() },
                 '-',
-                saveGroupsMenuItem,
                 { label: 'New Group', icon: 'plus', task: 'doNewGroup', group: 'channelGroup', onClick: () => newGroupTask() },
-                { label: 'Edit Group Details', icon: 'edit', task: 'doEditGroupDetails', group: 'channelGroup', hidden: !isRealGroup || hasFilter, onClick: () => editGroupTask(group) },
-                { label: 'Delete Group', icon: 'trash', danger: true, task: 'doDeleteGroup', group: 'channelGroup', hidden: !canDeleteGroups(rows), onClick: () => deleteGroupTask(rows) },
+                { label: 'Edit Group Details', icon: 'edit', task: 'doEditGroupDetails', group: 'channelGroup', hidden: !isRealGroup, onClick: () => editGroupTask(group) },
+                { label: 'Delete Group', icon: 'trash', danger: true, task: 'doDeleteGroup', group: 'channelGroup', hidden: !isRealGroup, onClick: () => deleteGroupTask(group) },
                 '-',
-                { label: 'Import Group', icon: 'import', task: 'doImportGroup', group: 'channelGroup', hidden: hasFilter || groupChangesPending, onClick: () => importFiles('group') },
-                { label: 'Export Group', icon: 'export', task: 'doExportGroup', group: 'channelGroup', hidden: groupChangesPending, onClick: () => exportGroupsTask(rows) },
-                { label: 'Export All Groups', icon: 'export', task: 'doExportAllGroups', group: 'channelGroup', hidden: groupChangesPending, onClick: () => exportGroupsTask() },
+                { label: 'Import Group', icon: 'import', task: 'doImportGroup', group: 'channelGroup', onClick: () => importGroupTask() },
+                { label: 'Export Group', icon: 'export', task: 'doExportGroup', group: 'channelGroup', onClick: () => exportGroupTask(group) },
+                { label: 'Export All Groups', icon: 'export', task: 'doExportAllGroups', group: 'channelGroup', onClick: () => exportGroupsTask() },
                 '-',
                 { label: 'New Channel', icon: 'plus', task: 'doNewChannel', group: 'channel', onClick: () => newTask() }
             ]);
@@ -1097,12 +924,12 @@ export function ChannelsView() {
         // row (which also becomes the selection) — computed HERE so the menu items
         // can never read a stale selection after the setState.
         const rows = selected.has(channel.id)
-            ? selectedChannelRows
+            ? channels.filter(c => selected.has(c.id))
             : [channel];
         if (!selected.has(channel.id)) {
-            lastClickedRef.current = 'ch:' + channel.id;
+            lastClickedRef.current = channel.id;
             setSelected(new Set([channel.id]));
-            setSelectedGroupIds(new Set());
+            setLastGroupId(null);
         }
         // Plugin-contributed per-channel actions (platform.registerChannelAction),
         // e.g. "View History". Shown for a single-channel selection unless the
@@ -1123,11 +950,11 @@ export function ChannelsView() {
         const anyEnabled = rows.some(isEnabled);
         const anyDisabled = rows.some((c: any) => !isEnabled(c));
         contextMenu(e.clientX, e.clientY, [
-            { label: 'Refresh', icon: 'refresh', task: 'doRefreshChannels', group: 'channel', onClick: refreshTask },
+            { label: 'Refresh', icon: 'refresh', task: 'doRefreshChannels', group: 'channel', onClick: () => refresh() },
             { label: 'Redeploy All', icon: 'deploy', task: 'doRedeployAll', group: 'channel', onClick: () => redeployAllTask() },
             '-',
             { label: 'New Channel', icon: 'plus', task: 'doNewChannel', group: 'channel', onClick: () => newTask() },
-            { label: 'Import Channel', icon: 'import', task: 'doImportChannel', group: 'channel', onClick: () => importFiles('channel') },
+            { label: 'Import Channel', icon: 'import', task: 'doImportChannel', group: 'channel', onClick: () => importTask() },
             { label: 'Export All Channels', icon: 'export', task: 'doExportAllChannels', group: 'channel', onClick: () => exportAllTask() },
             '-',
             { label: 'Edit Channel', icon: 'edit', task: 'doEditChannel', group: 'channel', onClick: () => router.navigate(`/channels/${channel.id}/edit`) },
@@ -1165,15 +992,18 @@ export function ChannelsView() {
 
     const byName = (a: any, b: any) => String(a.name || '').localeCompare(String(b.name || ''));
 
+    function visibleChannelIds() {
+        if (!groupView) return [...channels].filter(matchesFilter).sort(byName).map(c => c.id);
+        return groupedChannels()
+            .filter(g => !collapsedGroups.has(g.id))
+            .flatMap(g => [...g.channels].filter(matchesFilter).sort(byName).map(c => c.id));
+    }
+
     /* ---- data --------------------------------------------------------------- */
 
     /* Mutable data is read through refs so the mount's plugin listener always
        merges into the latest snapshot. Departed/superseded requests cannot
        repopulate the shared cache or change the new view's state. */
-    async function refreshTask() {
-        if (await resolveGroupChanges(true, false)) await refresh();
-    }
-
     async function refresh() {
         if (!mountedRef.current) return;
         let assertSession: () => void;
@@ -1192,7 +1022,7 @@ export function ChannelsView() {
         const next = { ...dataRef.current };
         const denied = (result: any) => result.status === 'rejected' && [401, 403].includes(result.reason?.status);
         if (denied(channelResult)) { next.channels = []; next.hasChannels = false; setSelected(new Set()); }
-        if (denied(groupResult)) { next.groups = []; setSelectedGroupIds(new Set()); }
+        if (denied(groupResult)) { next.groups = []; setLastGroupId(null); }
         if (denied(tagResult)) next.tags = [];
         if (denied(statusResult)) next.statusById = {};
         const reads: [string, any][] = [
@@ -1222,8 +1052,7 @@ export function ChannelsView() {
         if (groupResult.status === 'fulfilled') {
             const nextGroups = groupResult.value.filter((g: any) => g && g.id);
             next.groups = nextGroups;
-            const ids = new Set(nextGroups.map((group: any) => group.id));
-            setSelectedGroupIds(prev => new Set([...prev].filter(id => id === DEFAULT_GROUP_ID || ids.has(id))));
+            setLastGroupId((prev: any) => (prev && prev !== DEFAULT_GROUP_ID && !nextGroups.some((g: any) => g.id === prev) ? null : prev));
         }
         if (tagResult.status === 'fulfilled') next.tags = tagResult.value;
         if (statusResult.status === 'fulfilled') {
@@ -1263,30 +1092,26 @@ export function ChannelsView() {
 
     /* ---- selection helpers ---------------------------------------------------- */
 
-    const hasFilter = !!filterText.trim();
-    const shownChannels = hasFilter ? channels.filter(matchesFilter) : channels;
-    const reducedByFilter = shownChannels.length !== channels.length;
-    const shownIds = new Set(shownChannels.map(channel => channel.id));
-    const grouped = hasChannels && (channels.length || groups.length) ? groupedChannels() : [];
-    const shownGroups = grouped.map(group => ({
-        group,
-        channels: reducedByFilter ? group.channels.filter((channel: any) => shownIds.has(channel.id)) : group.channels
-    })).filter(row => !reducedByFilter || row.channels.length > 0);
-    const selectedGroups = groupView && groupsReady ? shownGroups.filter(row => selectedGroupIds.has(row.group.id)) : [];
-    const selectedGroupRows = selectedGroups.map(row => row.group);
-    const selectedChannelRows = actionsReady ? shownChannels.filter(channel => selected.has(channel.id)) : [];
-
-    // Swing expands selected groups from the filtered tree even when collapsed.
-    // A mixed selection can contain both a group and one of its visible children.
-    const targets = new Map(selectedChannelRows.map(channel => [channel.id, channel]));
-    for (const row of selectedGroups) {
-        for (const channel of row.channels) targets.set(channel.id, channel);
+    function selectedChannels() {
+        return channels.filter(c => selected.has(c.id));
     }
-    const operationalChannels = [...targets.values()];
+
+    // Channels an action targets: the selected channels, or — when a group row is
+    // selected — that group's channels (so Deploy/Enable/Disable work on a group).
+    function effectiveChannels() {
+        if (selected.size) return selectedChannels();
+        if (lastGroupId && groupsReadyRef.current) {
+            const g = groupedChannels().find(x => x.id === lastGroupId);
+            return g ? g.channels : [];
+        }
+        return [];
+    }
+
+    const paletteChannels = actionsReady ? effectiveChannels() : [];
     usePaletteContext({
         kind: 'channel', surface: 'channels',
-        channelIds: operationalChannels.map(channel => channel.id),
-        channels: operationalChannels
+        channelIds: paletteChannels.map((channel: any) => channel.id),
+        channels: paletteChannels
     });
 
     const requireSingle = (rows: any) => {
@@ -1328,8 +1153,7 @@ export function ChannelsView() {
     // New Channel: honor the saved default builder (Settings → Administrator), or
     // show a chooser when the default is "Ask each time". The chooser's "Remember
     // my choice" writes the picked builder to that default so it stops asking.
-    async function newTask() {
-        if (removedGroupsRef.current.size && !await resolveGroupChanges(false)) return;
+    function newTask() {
         const pref = getPref('newChannelDefault');
         if (pref === 'classic') return startClassicChannel();
         if (pref === 'guided') return startGuidedChannel();
@@ -1360,38 +1184,41 @@ export function ChannelsView() {
         });
     }
 
-    async function importTask(file: BackupFile, openEditor: boolean, kind: ImportKind, assertSession: () => void) {
+    async function importTask() {
+        if (importBusyRef.current) return;
+        let assertSession: () => void;
+        try { assertSession = captureEngineSession(); } catch { return; }
+        importBusyRef.current = true;
         try {
+            const file = await pickFile('.xml,.json');
             assertSession();
+            if (!file) return;
             const content = String(file.content || '').trim();
             const importIds = importIdsFor(content);
-            let channel: Element | undefined;
-            let obj;
-            try {
-                if (file.doc) {
-                    const root = file.doc.documentElement;
-                    if (root.tagName !== 'channel') throw new Error('Not a valid channel XML file');
-                    [channel] = standaloneChannelReader(root, 'import')(root);
-                } else {
-                    obj = JSON.parse(content);
-                    if (obj && typeof obj === 'object' && obj.channel) obj = obj.channel;
-                    normalizeChannelDataTypeArrays(obj);
-                }
-            } catch (error) {
-                if (openEditor) await alertThrowable(error, invalidFileMessage(kind, error));
-                return;
-            }
+            let draft: { model: any; serialize?: (submitted: any) => string } | undefined;
             const existingChannels = await api.channels.list();
             assertSession();
-            let result;
-            if (channel) {
-                result = await importChannelElement(channel, existingChannels, { assertSession, importIds, openEditor });
+            if (content.startsWith('<')) {
+                const doc = parseImportDocument(content, 'Not a valid channel XML file');
+                const root = doc.documentElement;
+                const allowDraft = root.tagName === 'channel' && !root.getAttribute('class')?.endsWith('.InvalidChannel');
+                const [channel] = standaloneChannelReader(root, true)(root);
+                if (!channel) throw new Error('Not a valid channel XML file');
+                const imported = await importChannelElement(channel, existingChannels, { allowDraft, assertSession, importIds });
+                if (!imported) return;
+                draft = imported.draft;
             } else {
+                let obj = JSON.parse(content);
+                if (obj && typeof obj === 'object' && obj.channel) obj = obj.channel;
+                // This parsed model is isolated from the channel list. Validate
+                // before identity/library actions so invalid arrays cannot leave
+                // bundled libraries saved for a channel we must reject.
+                normalizeChannelDataTypeArrays(obj);
                 const resolved = await resolveImportName(obj.name || '', obj.id || '', existingChannels, assertSession, importIds);
                 assertSession();
                 if (!resolved) return;
                 const bundled = api.asList(obj.exportData && obj.exportData.codeTemplateLibraries, 'codeTemplateLibrary')
-                    .filter(l => l && typeof l === 'object');
+                    .filter(l => l && typeof l === 'object' && l.id);
                 if (resolved.id !== obj.id) {
                     for (const lib of bundled) {
                         const ids = new Set(api.asList(lib.enabledChannelIds, 'string').map(String));
@@ -1403,26 +1230,40 @@ export function ChannelsView() {
                 obj.name = resolved.name;
                 obj.revision = resolved.revision;
                 if (bundled.length) {
-                    const choice = await promptImportLibraries(resolved.name);
+                    const choice = await promptImportLibraries(resolved.name, bundled.length);
                     assertSession();
                     if (choice === 'cancel') return;
-                    if (choice === 'yes') {
-                        validateImported(bundled);
-                        if (await importLibraryObjectsJson(consolidateBundledLibraries([{ libraries: bundled, channelId: obj.id }]), assertSession, importIds) === false) return;
-                    }
+                    if (choice === 'yes') await importLibraryObjectsJson(
+                        consolidateBundledLibraries([{ libraries: bundled, channelId: obj.id }]), assertSession, importIds);
                 }
                 if (obj.exportData) delete obj.exportData.codeTemplateLibraries;
                 assertSession();
-                result = await finishChannelImport(resolved, obj, openEditor, assertSession);
+                if (!resolved.overwrite && !String(obj['@class'] ?? '').endsWith('.InvalidChannel')) {
+                    draft = { model: decodeChannelTemplates(obj) };
+                } else {
+                    const saved = await updateChannelWithConflict(obj.id,
+                        override => api.channels.update(obj.id, obj, override),
+                        { userId: store.getState('user')?.id, confirmConflict: () => confirmChannelOverwrite(obj), assertSession });
+                    if (!saved) return;
+                }
             }
-            if (!result) return;
             pendingImportRef.current = null;
-            if (!openEditor) await refresh();
+            if (draft) {
+                assertSession();
+                if (!mountedRef.current) return;
+                beginImportedChannelEdit(draft.model, draft.serialize);
+                store.setState('editingChannel', draft.model);
+                store.setState('editingChannelDirty', true);
+                router.navigate(`/channels/${encodeURIComponent(draft.model.id)}/edit?new=1`);
+                return;
+            }
+            toast(`Imported ${file.name}`);
+            await refresh();
         } catch (e: any) {
             try { assertSession(); } catch { return; }
-            await alertThrowable(e);
+            toast(e.message, 'error');
             await refresh();
-        }
+        } finally { importBusyRef.current = false; }
     }
 
     /* Exports use the engine's own XStream XML (Accept: application/xml) so the
@@ -1430,13 +1271,12 @@ export function ChannelsView() {
        the channel's code template libraries into exportData when asked
        (includeCodeTemplateLibraries) — same format the Swing client produces. */
     async function exportTask(rows: any) {
-        if (removedGroupsRef.current.size && !await resolveGroupChanges(false)) return;
-        if (!requireAny(rows)) return;
-        if (rows.length > 1) return exportChannelZip(rows);
         let assertSession: () => void;
         try { assertSession = captureEngineSession(); } catch { return; }
+        const channel = requireSingle(rows);
+        if (!channel) return;
         try {
-            await exportSavedChannel(rows[0], assertSession);
+            await exportSavedChannel(channel, assertSession);
         } catch (e: any) {
             try { assertSession(); } catch { return; }
             toast(e.message, 'error');
@@ -1444,28 +1284,20 @@ export function ChannelsView() {
     }
 
     async function exportAllTask() {
-        if (removedGroupsRef.current.size && !await resolveGroupChanges(false)) return;
-        return exportChannelZip(channels);
-    }
-
-    async function exportChannelZip(rows: typeof channels) {
         if (!actionsReadyRef.current) return;
         let assertSession: () => void;
         try { assertSession = captureEngineSession(); } catch { return; }
-        if (!rows.length) return;
+        if (!channels.length) { toast('No channels to export', 'warn'); return; }
         try {
-            const ids = rows.map(channel => String(channel.id));
-            const selectedIds = new Set(ids);
-            const includeLibs = await chooseExportLibraries(ids, assertSession, 'batch');
+            const includeLibs = await chooseExportLibraries(channels.map(channel => channel.id), assertSession);
             assertSession();
             if (includeLibs == null) return;
             await saveFile('channels.zip', 'application/zip', async () => {
-                const fetched = await fetchBackupChannels('/channels', ids, includeLibs, assertSession);
-                // Swing fixes the roster when the action begins, including Export All.
-                const elements = fetched.filter(element => selectedIds.has(element.querySelector(':scope > id')?.textContent || ''));
+                const xml = await api.getXml('/channels', includeLibs ? { includeCodeTemplateLibraries: true } : undefined, { timeoutMs: null });
+                const elements = await readBackupChannels(xml, includeLibs, assertSession);
                 const returnedIds = new Set(elements.map(element =>
                     [...element.children].find(c => c.tagName === 'id')?.textContent).filter(Boolean));
-                const missing = ids.filter(id => !returnedIds.has(id));
+                const missing = channels.filter(channel => !returnedIds.has(String(channel.id)));
                 if (missing.length) throw new Error(`The engine omitted ${missing.length} channel${missing.length === 1 ? '' : 's'} from the export`);
                 const zip = createZip();
                 const used = new Set<string>();
@@ -1474,7 +1306,7 @@ export function ChannelsView() {
                     zip.add(exportFileName(direct('name'), direct('id') || 'channel', used), serializeChannelExport(element));
                 }
                 return zip.blob();
-            }, assertSession, backupWriteFeedback(ids.length));
+            }, assertSession);
             assertSession();
         } catch (e: any) {
             try { assertSession(); } catch { return; }
@@ -1483,7 +1315,6 @@ export function ChannelsView() {
     }
 
     async function cloneTask(rows: any) {
-        if (removedGroupsRef.current.size && !await resolveGroupChanges(false)) return;
         const channel = requireSingle(rows);
         if (!channel) return;
         let assertSession: () => void;
@@ -1508,7 +1339,6 @@ export function ChannelsView() {
     }
 
     async function deleteTask(selRows: any) {
-        if (removedGroupsRef.current.size && !await resolveGroupChanges(false)) return;
         const rows = requireAny(selRows);
         if (!rows) return;
         if (!await confirmDialog('Delete channels', `Permanently delete ${describeTargets('channel', rows)}? This cannot be undone.`, { danger: true, okLabel: 'Delete' })) return;
@@ -1518,97 +1348,29 @@ export function ChannelsView() {
         refresh();
     }
 
-    async function setEnabledTask(enabled: boolean, rows: any[]) {
-        if (removedGroupsRef.current.size && !await resolveGroupChanges(false)) return;
-        if (!actionsReadyRef.current || !checkTask('channel', enabled ? 'doEnableChannel' : 'doDisableChannel')) return;
-        const selected = new Set(rows.map(channel => channel.id));
-        const targets = dataRef.current.channels.filter(channel => selected.has(channel.id));
-        if (!targets.length) { await alertWarning('Channel no longer exists.'); return; }
-        const assertSession = captureEngineSession();
-        await withEditorSave(async () => {
-            try {
-                const ids: string[] = [];
-                const failed: { id: string; name: string; reason: string; invalid: boolean }[] = [];
-                const models = new Map<string, any>();
-                if (enabled) {
-                    const xml = await getChannelListXml(targets.map(channel => channel.id));
-                    assertSession();
-                    for (const element of readExportChannels(xml)) {
-                        const id = element.querySelector(':scope > id')?.textContent;
-                        if (id && selected.has(id)) {
-                            const model = element.querySelector('[reference]') ? channelDraftFromXml(element).model
-                                : readXStreamElement(element, channelScalar);
-                            models.set(id, model);
-                        }
-                    }
-                }
-                for (const target of targets) {
-                    const channel = enabled ? models.get(target.id) : target;
-                    if (!channel) {
-                        failed.push({ id: target.id, name: target.name, reason: 'Channel no longer exists.', invalid: true });
-                        continue;
-                    }
-                    const invalid = isInvalid(channel) || (channel.description === 'This channel is invalid. Verify all required extensions are loaded correctly.'
-                        && String(channel.nextMetaDataId) === '1' && !!channel.sourceConnector && !channel.sourceConnector.transportName
-                        && !channel.sourceConnector.properties && !channel.sourceConnector.name && !destinationsOf(channel).length);
-                    if (invalid) {
-                        if (enabled) failed.push({ id: channel.id, name: channel.name, reason: channel.description, invalid: true });
-                        continue;
-                    }
-                    const reason = enabled ? await validateChannelForms(channel, assertSession) : '';
-                    if (reason) failed.push({ id: channel.id, name: channel.name, reason, invalid: false });
-                    else ids.push(channel.id);
-                }
-                assertSession();
-                let writeError: unknown;
-                if (ids.length) {
-                    try {
-                        if (!checkTask('channel', enabled ? 'doEnableChannel' : 'doDisableChannel')) throw Object.assign(new Error('Forbidden'), { status: 403 });
-                        await api.channels.setEnabledMany(ids, enabled);
-                    } catch (e) { writeError = e; }
-                    assertSession();
-                }
-                if (failed.length > 1) {
-                    await alertError('The following channels are invalid or not configured properly:\n\n'
-                        + failed.map(channel => `    ${channel.name} (${channel.id})\n`).join(''));
-                } else if (failed.length) {
-                    const channel = failed[0];
-                    if (channel.invalid) {
-                        await alertThrowable(new Error(channel.reason || 'This channel is invalid. Verify all required extensions are loaded correctly.'),
-                            `Channel "${channel.name}" is invalid and cannot be enabled.`);
-                    } else {
-                        await channelValidationError('enable', channel.reason);
-                    }
-                }
-                if (writeError) throw writeError;
-            } catch (e) {
-                try { assertSession(); } catch { return; }
-                if (mountedRef.current) await alertThrowable(e);
-            }
-            if (mountedRef.current) await refresh();
-        }, enabled ? 'Enabling channel...' : 'Disabling channels...');
+    async function setEnabledTask(enabled: any, rows: any) {
+        if (!actionsReadyRef.current) return;
+        if (!rows.length) { toast('Select a channel or group first', 'warn'); return; }
+        for (const channel of rows) {
+            try { await api.channels.setEnabled(channel.id, enabled); } catch (e: any) { toast(e.message, 'error'); }
+        }
+        refresh();
     }
 
     async function deployTask(rows: any) {
-        if (!actionsReadyRef.current || !checkTask('channel', 'doDeployChannel')) return;
-        if (!rows.length) { await alertWarning('Channel no longer exists.'); return; }
-        const assertSession = captureEngineSession();
-        let progress: { close(): void } | undefined;
+        if (!actionsReadyRef.current) return;
+        if (!rows.length) { toast('Select a channel or group first', 'warn'); return; }
         try {
-            await runLifecycle('deploy', rows.map((c: any) => c.id), async ids => {
-                if (await resolveGroupChanges(true)) router.navigate('/dashboard');
-                assertSession();
-                progress = toast(ids.length > 1 ? 'Deploying channels...' : 'Deploying channel...', 'info', Infinity);
-            });
+            if (!await runLifecycle('deploy', rows.map((c: any) => c.id))) return;
+            // Move to the Dashboard to watch deployment (matches Swing).
+            toast(rows.length === 1 ? `Deploying ${rows[0].name}` : `Deploying ${rows.length} channels`);
+            router.navigate('/dashboard');
         } catch (e: any) {
-            try { assertSession(); } catch { return; }
-            progress?.close();
-            await alertThrowable(e);
-        } finally {
-            if (progress) {
-                progress.close();
-                void queryClient.invalidateQueries({ queryKey: ['statuses'] });
-            }
+            // Deploy compile failures return the engine's full exception — show it
+            // in the readable/copyable detail modal, not a giant corner toast.
+            errorModal('Channel Deployment Failed', e,
+                rows.length === 1 ? rows[0].name : `${rows.length} channels`);
+            refresh();
         }
     }
 
@@ -1618,19 +1380,16 @@ export function ChannelsView() {
         router.navigate(`/messages/${channel.id}`);
     }
 
-    async function saveGroupChanges(change: (groups: any[]) => any[], removedIds: string[] = [], expectedGroups: any[] = []) {
-        try {
-            return await mutateChannelGroups(change, removedIds, { expectedGroups, confirmOverwrite: confirmGroupOverwrite });
-        } catch (e) {
-            if (mountedRef.current) await alertGroupSaveFailure(e);
-            return false;
-        }
+    function saveGroupChanges(change: (groups: any[]) => any[], removedIds: string[] = [], expectedGroup?: any) {
+        return mutateChannelGroups(change, removedIds, { expectedGroup,
+            confirmOverwrite: () => confirmDialog('Channel Groups Modified',
+                'One or more channel groups have been modified since you last refreshed. Do you want to overwrite the changes?',
+                { danger: true, okLabel: 'Overwrite' }) });
     }
 
     /* Move channels between groups (used by the modal task and drag/drop).
        targetId DEFAULT_GROUP_ID means "remove from all groups". */
     async function moveChannelsToGroup(ids: any, targetId: any) {
-        if (removedGroupsRef.current.size && !await resolveGroupChanges(false)) return false;
         try {
             if (!await saveGroupChanges((updated: any[]) => {
                 if (targetId !== DEFAULT_GROUP_ID && !updated.some(g => g.id === targetId)) {
@@ -1678,7 +1437,6 @@ export function ChannelsView() {
     /* ---- group tasks --------------------------------------------------------------- */
 
     async function newGroupTask() {
-        if (removedGroupsRef.current.size && !await resolveGroupChanges(false)) return;
         const name = await promptDialog('New Group', 'Group name');
         if (name === null || !name.trim()) return;
         try {
@@ -1700,86 +1458,21 @@ export function ChannelsView() {
         return group;
     };
 
-    function updateRemovedGroups(next: Map<string, any>) {
-        removedGroupsRef.current = next;
-        setRemovedGroups(next);
-        if (next.size && !groupGuardRef.current) {
-            groupGuardRef.current = () => resolveGroupChanges(true);
-            store.setState('navGuard', groupGuardRef.current);
-        } else if (!next.size && store.getState('navGuard') === groupGuardRef.current) {
-            store.setState('navGuard', null);
-            groupGuardRef.current = null;
+    async function deleteGroupTask(g: any) {
+        const group = requireGroup(g);
+        if (!group) return;
+        if (!await confirmDialog('Delete Group', `Delete group "${group.name}"? Its channels move to the Default Group.`, { danger: true, okLabel: 'Delete' })) return;
+        try {
+            if (!await saveGroupChanges((updated: any[]) => updated.filter(x => x.id !== group.id), [group.id], group)) return;
+            toast(`Deleted group ${group.name}`);
+            setLastGroupId(null);
+            refresh();
+        } catch (e: any) {
+            toast(e.message, 'error');
         }
     }
 
-    function canDeleteGroups(rows: any[]) {
-        return !hasFilter && rows.length > 0 && rows.every(row => row.id !== DEFAULT_GROUP_ID);
-    }
-
-    function deleteGroupTask(rows: any[]) {
-        if (!groupsReadyRef.current || !canDeleteGroups(rows) || !checkTask('channelGroup', 'doDeleteGroup')) return;
-        const next = new Map(removedGroupsRef.current);
-        for (const row of rows) next.set(row.id, row.group);
-        updateRemovedGroups(next);
-        setSelectedGroupIds(new Set());
-    }
-
-    async function saveRemovedGroups(refreshAfterSave = true) {
-        const checkSavePermission = () => {
-            if (!checkTask('channelGroup', 'doSaveGroups')) throw Object.assign(new Error('Forbidden'), { status: 403 });
-        };
-        try { checkSavePermission(); }
-        catch (e) { await alertGroupSaveFailure(e); return false; }
-        if (!groupsReadyRef.current) { await alertError('Unable to save channel groups.'); return false; }
-        return withEditorSave(async () => {
-            const removed = removedGroupsRef.current;
-            const keepGroups = (list: any[]) => list.filter(group => !removed.has(group.id));
-            try {
-                if (!await saveGroupChanges(list => {
-                    checkSavePermission();
-                    if (!groupsReadyRef.current) throw new Error('Channel groups are unavailable.');
-                    return keepGroups(list);
-                }, [...removed.keys()], [...removed.values()])) return false;
-                if (!mountedRef.current) return false;
-                const next = { ...dataRef.current, groups: keepGroups(dataRef.current.groups) };
-                dataRef.current = next;
-                setData(next);
-                cacheChannelListDisplay(next);
-                updateRemovedGroups(new Map());
-                if (refreshAfterSave) await refresh();
-                return true;
-            } catch (e: any) {
-                if (mountedRef.current) toast(e.message, 'error');
-                return false;
-            }
-        }, 'Saving channel groups...');
-    }
-
-    async function resolveGroupChanges(allowDiscard: boolean, refreshAfterSave = true) {
-        if (!removedGroupsRef.current.size) return true;
-        const navigation = router.navigationToken();
-        let assertSession: () => void;
-        try { assertSession = captureEngineSession(); } catch { return false; }
-        const choice = await new Promise<'save' | 'discard' | 'cancel'>(resolve => modal({
-            title: 'Select an Option', defaultButton: 'Yes',
-            body: h('div', allowDiscard ? 'Would you like to save the channel groups?'
-                : 'You must save the channel group changes before continuing. Would you like to save now?'),
-            onClose: () => resolve('cancel'),
-            buttons: [
-                { label: 'Yes', primary: true, onClick: () => resolve('save') },
-                { label: 'No', onClick: () => resolve(allowDiscard ? 'discard' : 'cancel') },
-                { label: 'Cancel', onClick: () => resolve('cancel') }
-            ]
-        }));
-        try { assertSession(); } catch { return false; }
-        if (!mountedRef.current || router.navigationToken() !== navigation || choice === 'cancel') return false;
-        if (choice === 'save') return saveRemovedGroups(refreshAfterSave);
-        updateRemovedGroups(new Map());
-        return true;
-    }
-
-    async function editGroupTask(g: any) {
-        if (removedGroupsRef.current.size && !await resolveGroupChanges(false)) return;
+    function editGroupTask(g: any) {
         const group = requireGroup(g);
         if (!group) return;
         const nameInput = textInput(group.name || '');
@@ -1801,7 +1494,7 @@ export function ChannelsView() {
                                 target.name = name;
                                 target.description = (descArea as any).value;
                                 return updated;
-                            }, [], [group])) return false;
+                            }, [], group)) return false;
                             toast(`Group "${name}" updated`);
                             refresh();
                         } catch (e: any) {
@@ -1823,7 +1516,7 @@ export function ChannelsView() {
             ? [root]
             : [...root.querySelectorAll(':scope > channelGroup')];
         if (!els.length) throw new Error('No <channelGroup> elements found in the file');
-        const readChannels = standaloneChannelReader(root, 'import');
+        const readChannels = standaloneChannelReader(root, true);
         return els.map(el => {
             const childText = (tag: any) => {
                 const child = [...el.children].find(c => c.tagName === tag);
@@ -1854,94 +1547,30 @@ export function ChannelsView() {
         });
     }
 
-    async function importFiles(kind: ImportKind, dropped?: File[]) {
+    async function importGroupTask() {
         if (importBusyRef.current) return;
-        let session: () => void;
-        try { session = captureEngineSession(); } catch { return; }
-        const navigation = router.navigationToken();
-        const assertCurrent = () => {
-            session();
-            if (!mountedRef.current || navigation !== router.navigationToken()) throw new Error('Left Channels during import.');
-        };
+        let assertSession: () => void;
+        try { assertSession = captureEngineSession(); } catch { return; }
         importBusyRef.current = true;
+        let importedChannelCount = 0;
+        let failedChannelCount = 0;
         try {
-            if (removedGroupsRef.current.size && !await resolveGroupChanges(false)) return;
-            assertCurrent();
-            const files = dropped ?? await pickLocalFiles(kind === 'group' ? '.xml' : '.xml,.json', kind === 'channel');
-            for (const source of files) {
-                assertCurrent();
-                let file: BackupFile;
-                try {
-                    file = await readBackupFile(source);
-                } catch {
-                    assertCurrent();
-                    await alertError('Unable to read file.');
-                    continue;
-                }
-                assertCurrent();
-                const single = files.length === 1;
-                const content = file.content.trim();
-                // Frame.readFileToString decrypts this envelope before migration
-                // detection. Only Swing has the engine's configured JCE decryptor.
-                if (content.startsWith('{enc}')) {
-                    const error = new Error('The web client cannot decrypt this backup. Import it with the Swing Administrator connected to the engine that encrypted it.');
-                    await alertThrowable(error, invalidFileMessage(kind, error));
-                    continue;
-                }
-                const xml = kind === 'group' || content.startsWith('<') || (!content.startsWith('{') && !content.startsWith('[') && !/\.json$/i.test(file.name));
-                if (xml && !file.xmlError) {
-                    try { file.doc = parseImportDocument(content, 'Not a valid XML file'); }
-                    catch (error) { file.xmlError = error as Error; }
-                }
-                const root = file.doc?.documentElement;
-                const group = kind === 'group' || (kind === 'drop' && (root?.tagName === 'channelGroup' ||
-                    (root?.tagName === 'list' && !!root.querySelector(':scope > channelGroup'))));
-                if (group ? !groupImportAllowed.current || !checkTask('channelGroup', 'doImportGroup') : !checkTask('channel', 'doImportChannel')) continue;
-                if (single && xml) {
-                    const verdict = checkImportVersionFromDoc(file.doc, kind === 'drop' ? 'channel or group' : kind);
-                    if (verdict.action === 'block') { await alertInformation(verdict.message!); continue; }
-                    if (verdict.action === 'confirm' && !await optionYesNo('Select an Option', verdict.message!)) continue;
-                    assertCurrent();
-                }
-                if (file.xmlError) {
-                    if (single) await alertThrowable(file.xmlError, invalidFileMessage(kind, file.xmlError));
-                    continue;
-                }
-                if (group) await importGroupFile(file, single, kind, assertCurrent);
-                else await importTask(file, single, kind, assertCurrent);
-            }
-        } catch (error) {
-            try { assertCurrent(); } catch { return; }
-            await alertThrowable(error);
-        } finally {
-            importBusyRef.current = false;
-        }
-    }
-
-    function onFileDrag(event: React.DragEvent, drop: boolean) {
-        if (!event.dataTransfer.types.includes('Files')) return;
-        event.preventDefault();
-        event.stopPropagation();
-        event.dataTransfer.dropEffect = 'copy';
-        if (drop) void importFiles('drop', Array.from(event.dataTransfer.files));
-    }
-
-    async function importGroupFile(file: BackupFile, showAlerts: boolean, kind: ImportKind, assertSession: () => void) {
-        try {
-            const importIds = importIdsFor(file.content.trim());
-            let parsed: ReturnType<typeof readImportGroups>;
-            try {
-                parsed = readImportGroups(file.doc!.documentElement);
-            } catch (error) {
-                if (showAlerts) await alertThrowable(error, invalidFileMessage(kind, error));
-                return;
-            }
+            const file = await pickFile('.xml');
+            assertSession();
+            if (!file) return;
+            const content = String(file.content || '').trim();
+            const importIds = importIdsFor(content);
+            const doc = parseImportDocument(content, 'Not a valid XML file');
+            const verdict = checkImportVersionFromDoc(doc, 'group');
+            if (verdict.action === 'block') { await alertInformation(verdict.message); return; }
+            if (verdict.action === 'confirm' && !await optionYesNo('Select an Option', verdict.message)) return;
+            assertSession();
+            const parsed = readImportGroups(doc.documentElement);
             // All prerequisite reads finish before any library or channel write.
             const [baselineGroups, knownChannels] = await Promise.all([api.channelGroups.list(), api.channels.list()]);
             assertSession();
             const resolvedChannelIds = new Map<string, string>();
             const failedChannelIds = new Set<string>();
-            const missingMemberIds = new Set<string>();
             // Resolve imported channel identities before saving library bindings.
             // Swing saves libraries first, but then changing a channel ID would
             // leave those bindings on the old channel. All writes still happen
@@ -1954,7 +1583,7 @@ export function ChannelsView() {
                     const name = [...embedded.element.children].find(child => child.tagName === 'name')?.textContent || '';
                     const resolved = await resolveImportName(name, embedded.id, reservedChannels, assertSession, importIds);
                     assertSession();
-                    if (!resolved) { failedChannelIds.add(embedded.id); continue; }
+                    if (!resolved) { failedChannelIds.add(embedded.id); failedChannelCount++; continue; }
                     preparedChannels.set(embedded.id, resolved);
                     const previous = reservedChannels.find(channel => channel.id === resolved.id);
                     if (previous) Object.assign(previous, resolved);
@@ -1968,29 +1597,22 @@ export function ChannelsView() {
             for (const { embeddedChannels } of parsed) {
                 for (const embedded of embeddedChannels) {
                     if (!embedded.isDefinition || failedChannelIds.has(embedded.id)) continue;
-                    const channelId = preparedChannels.get(embedded.id)?.id ?? embedded.id;
-                    migrateChannelExportFields(embedded.element, channelId);
                     const elements = [...embedded.element.querySelectorAll('exportData > codeTemplateLibraries > codeTemplateLibrary')];
                     const libraries = bundledLibrariesFromXml(elements);
                     for (const library of libraries) {
-                        // Rebind both sides of the imported membership before
-                        // merging associations already saved on this engine.
-                        for (const field of ['enabledChannelIds', 'disabledChannelIds'] as const) {
-                            const ids = api.asList(library[field], 'string').map(String);
-                            const resolvedIds = new Set(ids.map(id => preparedChannels.get(id)?.id ?? id));
-                            library[field] = resolvedIds.size ? { string: [...resolvedIds] } : '';
-                        }
+                        const enabled = api.asList(library.enabledChannelIds, 'string').map(id => preparedChannels.get(String(id))?.id || String(id));
+                        library.enabledChannelIds = enabled.length ? { string: [...new Set(enabled)] } : '';
                     }
-                    bundles.push({ libraries, channelId });
+                    bundles.push({ libraries, channelId: preparedChannels.get(embedded.id)?.id || embedded.id });
                 }
             }
             const bundledLibraries = consolidateBundledLibraries(bundles);
             if (bundledLibraries.length) {
                 const groupName = parsed.length === 1 ? parsed[0].group.name : file.name;
-                const choice = await promptImportLibraries(groupName, 'Group');
+                const choice = await promptImportLibraries(groupName, bundledLibraries.length, 'Group');
                 assertSession();
                 if (choice === 'cancel') return;
-                if (choice === 'yes' && await importLibraryObjectsJson(bundledLibraries, assertSession, importIds) === false) return;
+                if (choice === 'yes') await importLibraryObjectsJson(bundledLibraries, assertSession, importIds);
                 assertSession();
             }
 
@@ -2002,21 +1624,23 @@ export function ChannelsView() {
                     let resolved: any;
                     try {
                         resolved = await importChannelElement(embedded.element, knownChannels, {
-                            importLibraries: false, assertSession, importIds,
+                            checkVersion: false, importLibraries: false, assertSession, importIds,
                             resolvedIdentity: preparedChannels.get(embedded.id)
                         });
                         assertSession();
                     } catch (e: any) {
                         assertSession();
                         failedChannelIds.add(embedded.id);
-                        await alertThrowable(e);
-                        assertSession();
+                        failedChannelCount++;
+                        toast(`Error importing channel: ${e.message || e}`, 'error');
                         continue;
                     }
                     if (resolved === false) {
                         failedChannelIds.add(embedded.id);
+                        failedChannelCount++;
                         continue;
                     }
+                    importedChannelCount++;
                     resolvedChannelIds.set(embedded.id, resolved.id);
                     const previous = knownChannels.find((channel: any) => channel.id === resolved.id);
                     if (previous) Object.assign(previous, resolved);
@@ -2029,8 +1653,8 @@ export function ChannelsView() {
                     if (failedChannelIds.has(embedded.id)) continue;
                     const finalId = resolvedChannelIds.get(embedded.id) || embedded.id;
                     if (!knownChannels.some(channel => channel.id === finalId)) {
-                        missingMemberIds.add(finalId);
                         failedChannelIds.add(embedded.id);
+                        failedChannelCount++;
                         continue;
                     }
                     refs.set(finalId, { id: finalId });
@@ -2041,12 +1665,12 @@ export function ChannelsView() {
                 let generatedIds = 0;
                 const resolved = await resolveGroupImport(plannedGroups, group, {
                     overwrite: async () => {
-                        const result = await optionYesNo('Select an Option', "Would you like to overwrite the existing group?  Choose 'No' to create a new group.");
+                        const result = await optionYesNo('Import Group', "Would you like to overwrite the existing group? Choose 'No' to create a new group.");
                         assertSession();
                         return Boolean(result);
                     },
                     rename: async name => {
-                        const result = await promptDialog('Input', 'Please enter a new name for the group.', name, { preserveInitialValue: true, okFirst: true });
+                        const result = await promptDialog('Import Group', 'Please enter a new name for the group.', name);
                         assertSession();
                         return result;
                     },
@@ -2057,47 +1681,29 @@ export function ChannelsView() {
                     }
                 });
                 assertSession();
-                if (!resolved) return;
-                if (resolved.replacedId) {
-                    // Swing's named overwrite keeps imported membership even if an
-                    // existing channel's definition was skipped. New groups use
-                    // successful imports only. Never add an ID absent on this engine.
-                    for (const embedded of embeddedChannels) {
-                        if (!failedChannelIds.has(embedded.id)) continue;
-                        const id = preparedChannels.get(embedded.id)?.id ?? embedded.id;
-                        if (knownChannels.some(channel => channel.id === id)) refs.set(id, { id });
-                    }
-                    resolved.group.channels = refs.size ? { channel: [...refs.values()] } : null;
-                }
-                imported.push(resolved);
-                plannedGroups = applyGroupImports(baselineGroups, imported).groups;
-            }
-            if (imported.length) {
-                const { removedIds } = applyGroupImports(baselineGroups, imported);
-                try {
-                    const saved = await mutateChannelGroups(latest => {
-                        assertSession();
-                        return applyGroupImports(latest, imported).groups;
-                    }, removedIds, { expectedGroups: baselineGroups, guardedRetry: true, confirmOverwrite: async () => {
-                        const answer = await confirmGroupOverwrite();
-                        assertSession();
-                        return answer;
-                    } });
-                    if (!saved) return;
-                } catch (error) {
-                    assertSession();
-                    await alertGroupSaveFailure(error);
+                if (!resolved) {
+                    toast(`Group import cancelled. ${importedChannelCount} channel(s) already imported have been kept.`, 'warn');
                     return;
                 }
+                imported.push(resolved);
+                plannedGroups = applyGroupImports(baselineGroups, baselineGroups, imported).groups;
             }
-            if (missingMemberIds.size) {
-                toast(`Group import skipped missing channel IDs: ${[...missingMemberIds].join(', ')}`, 'warn');
+            if (imported.length) {
+                const latest = await api.channelGroups.list();
+                assertSession();
+                const payload = applyGroupImports(latest, baselineGroups, imported);
+                const result = await api.channelGroups.bulkUpdate(payload.groups, payload.removedIds, false);
+                assertSession();
+                if (result !== true && result !== 'true') throw new Error('Channel groups changed during import or the engine did not confirm the save. Import again to review the latest groups.');
             }
             pendingImportRef.current = null;
+            if (failedChannelCount) toast(`Imported ${parsed.length} group(s) from ${file.name}; ${failedChannelCount} channel(s) were skipped or failed.`, 'warn');
+            else toast(`Imported ${parsed.length} group(s) from ${file.name}`);
         } catch (e: any) {
             try { assertSession(); } catch { return; }
-            await alertThrowable(e);
+            toast(`${e.message}${importedChannelCount ? ` ${importedChannelCount} channel(s) already imported have been kept.` : ''}`, 'error');
         } finally {
+            importBusyRef.current = false;
             try { assertSession(); await refresh(); } catch { /* A changed session owns its own refresh. */ }
         }
     }
@@ -2106,65 +1712,66 @@ export function ChannelsView() {
        ChannelGroup contains complete Channel objects. Hydrate those references
        from GET /channels before serializing so this file can recreate both the
        group and its channels when imported on another server. */
-    async function groupBackupMembership(groupIds: Set<string> | undefined, assertSession: () => void) {
+    async function channelGroupExportElements(groupId: any, includeCodeTemplateLibraries: boolean, assertSession: () => void) {
         assertSession();
-        const [groupsXml, inventoryXml] = await Promise.all([
-            api.getXml('/channelgroups', undefined, { timeoutMs: null }),
-            api.getXml('/channels/idsAndNames', undefined, { timeoutMs: null })
-        ]);
+        const groupsXml = await api.getXml('/channelgroups', undefined, { timeoutMs: null });
         assertSession();
-        const { doc: groupsDoc, groups: allGroups } = readChannelGroupDocument(groupsXml);
-        const inventory = parseMessageDocument(inventoryXml).documentElement;
-        if (inventory.tagName !== 'map') throw new Error('Engine returned invalid channel inventory XML.');
-        const authorized = new Set<string>();
-        for (const entry of inventory.children) {
-            const id = entry.firstElementChild?.textContent;
-            if (entry.tagName !== 'entry' || entry.firstElementChild?.tagName !== 'string' || !id || authorized.has(id)) {
-                throw new Error('Engine returned invalid channel inventory XML.');
-            }
-            authorized.add(id);
-        }
-        const wantsDefault = !groupIds || groupIds.has(DEFAULT_GROUP_ID);
-        if (wantsDefault && channels.some(channel => !authorized.has(channel.id))) {
-            throw new Error('The engine omitted a channel from the group export. Refresh and export again.');
-        }
-        const exportGroups = allGroups.filter(group => !groupIds || groupIds.has(group.querySelector(':scope > id')!.textContent!));
-        if (groupIds && exportGroups.length !== groupIds.size - Number(wantsDefault)) {
+        const groupsDoc = parseImportDocument(groupsXml, 'Engine returned invalid channel group XML');
+
+        const groupsRoot = groupsDoc.documentElement;
+        const allGroups = groupsRoot.tagName === 'channelGroup'
+            ? [groupsRoot]
+            : [...groupsRoot.querySelectorAll(':scope > channelGroup')];
+        const wantsDefault = groupId == null || groupId === DEFAULT_GROUP_ID;
+        const exportGroups = groupId == null
+            ? allGroups
+            : groupId === DEFAULT_GROUP_ID
+                ? []
+                : allGroups.filter(groupEl =>
+                    [...groupEl.children].find(c => c.tagName === 'id')?.textContent === groupId);
+        if (groupId != null && groupId !== DEFAULT_GROUP_ID && !exportGroups.length) {
             throw new Error('Channel group not found in the engine XML');
         }
 
-        const refsByGroup = new Map<Element, { container: Element | null; refs: string[] }>();
+        const refsByGroup = new Map<any, { container: any; refs: string[] }>();
+        const channelIds = new Set<string>();
         const assignedIds = new Set<string>();
-        for (const group of allGroups) {
-            const container = group.querySelector(':scope > channels');
-            const refs = container ? channelXmlElements(container)
-                .map(ref => ref.querySelector(':scope > id')?.textContent || '').filter(Boolean) : [];
-            for (const id of refs) assignedIds.add(id);
-            refsByGroup.set(group, { container, refs });
-        }
-        // The unassigned members of the synthetic Default Group and the
-        // authorized members of named groups come from this action's roster.
-        // Keep it fixed through the library prompt and the file chooser.
-        const defaultIds = wantsDefault ? [...authorized].filter(id => !assignedIds.has(id)) : [];
-        const channelIds = new Set(defaultIds);
-        for (const group of exportGroups) {
-            for (const id of refsByGroup.get(group)!.refs) if (authorized.has(id)) channelIds.add(id);
-        }
-        return { groupsDoc, exportGroups, refsByGroup, wantsDefault, defaultIds, channelIds };
-    }
-
-    async function channelGroupExportElements(membership: Awaited<ReturnType<typeof groupBackupMembership>>, librarySource: LibrarySource,
-        assertSession: () => void) {
-        const { groupsDoc, exportGroups, refsByGroup, wantsDefault, defaultIds, channelIds } = membership;
-        const channelById = new Map<string, Element>();
-        if (channelIds.size) {
-            const fullChannels = await fetchBackupChannels('/channels', [...channelIds], librarySource, assertSession);
-            for (const channel of fullChannels) {
-                const id = channel.querySelector(':scope > id')?.textContent;
-                if (id && channelIds.has(id)) channelById.set(id, channel);
+        for (const groupEl of allGroups) {
+            const container = [...groupEl.children].find(c => c.tagName === 'channels');
+            for (const ref of container ? channelXmlElements(container) : []) {
+                const id = [...ref.children].find(x => x.tagName === 'id')?.textContent;
+                if (id) assignedIds.add(id);
             }
-            if (channelById.size !== channelIds.size) {
-                throw new Error('The engine omitted a channel from the group export. Refresh and export again.');
+        }
+        for (const groupEl of exportGroups) {
+            const container = [...groupEl.children].find(c => c.tagName === 'channels');
+            const refs = container
+                ? channelXmlElements(container)
+                    .map(c => [...c.children].find(x => x.tagName === 'id')?.textContent || '')
+                    .filter(Boolean)
+                : [];
+            refsByGroup.set(groupEl, { container, refs });
+            refs.forEach(id => channelIds.add(id));
+        }
+
+        const channelById = new Map<string, Element>();
+        if (channelIds.size || wantsDefault) {
+            const channelParams = wantsDefault
+                ? (includeCodeTemplateLibraries ? { includeCodeTemplateLibraries: true } : undefined)
+                : {
+                    channelId: [...channelIds],
+                    ...(includeCodeTemplateLibraries ? { includeCodeTemplateLibraries: true } : {})
+                };
+            const channelsXml = await api.getXml('/channels', channelParams, { timeoutMs: null });
+            assertSession();
+            const fullChannels = await readBackupChannels(channelsXml, includeCodeTemplateLibraries, assertSession);
+            for (const channelEl of fullChannels) {
+                const id = [...channelEl.children].find(c => c.tagName === 'id')?.textContent;
+                if (id) channelById.set(id, channelEl);
+            }
+            if (wantsDefault) {
+                const missing = channels.filter(channel => !channelById.has(String(channel.id)));
+                if (missing.length) throw new Error(`The engine omitted ${missing.length} channel${missing.length === 1 ? '' : 's'} from the group export`);
             }
         }
 
@@ -2178,12 +1785,7 @@ export function ChannelsView() {
             container.replaceChildren();
             for (const id of entry.refs) {
                 const channelEl = channelById.get(id);
-                if (!channelEl) {
-                    // Swing exports members visible in the channel list. Treat
-                    // disappearance of a previously visible member as a failed backup.
-                    if (channels.some(channel => channel.id === id)) throw new Error(`Channel ${id} was not returned while exporting its group`);
-                    continue;
-                }
+                if (!channelEl) throw new Error(`Channel ${id} was not returned while exporting its group`);
                 container.appendChild(groupsDoc.importNode(channelEl, true));
             }
         }
@@ -2201,44 +1803,56 @@ export function ChannelsView() {
             add('name', ENGINE_DEFAULT_GROUP_NAME);
             add('description', 'Channels not part of a group will appear here.');
             const container = groupsDoc.createElement('channels');
-            for (const id of defaultIds) container.appendChild(groupsDoc.importNode(channelById.get(id)!, true));
+            for (const [id, channelEl] of channelById) {
+                if (!assignedIds.has(id)) container.appendChild(groupsDoc.importNode(channelEl, true));
+            }
             defaultGroup.appendChild(container);
         }
 
         return defaultGroup ? [...exportGroups, defaultGroup] : exportGroups;
     }
 
-    async function exportGroupsTask(rows?: any[]) {
-        // Swing exports the groups present in the filtered tree, with all
-        // authorized members of each chosen group.
-        if (!rows && hasFilter) rows = shownGroups.map(({ group }) => group);
-        if (!groupsReadyRef.current || rows?.length === 0) return;
+    async function exportGroupTask(g: any) {
+        if (!groupsReadyRef.current) return;
+        let assertSession: () => void;
+        try { assertSession = captureEngineSession(); } catch { return; }
+        if (!g) { toast('Select a group row first', 'warn'); return; }
+        const group = g.id === DEFAULT_GROUP_ID ? g : requireGroup(g);
+        if (!group) return;
+        try {
+            const ids = api.asList(group.channels, 'channel').map((channel: any) => channel && channel.id).filter(Boolean);
+            const includeLibs = await chooseExportLibraries(ids, assertSession);
+            assertSession();
+            if (includeLibs == null) return;
+            await saveFile(`${group.name || group.id}.xml`, 'application/xml', async () => {
+                const [element] = await channelGroupExportElements(group.id, includeLibs, assertSession);
+                return serializeChannelExport(element);
+            }, assertSession);
+            assertSession();
+        } catch (e: any) {
+            try { assertSession(); } catch { return; }
+            toast(e.message, 'error');
+        }
+    }
+
+    async function exportGroupsTask() {
+        if (!groupsReadyRef.current) return;
         let assertSession: () => void;
         try { assertSession = captureEngineSession(); } catch { return; }
         try {
-            const groupIds = rows ? new Set<string>(rows.map(group => group.id)) : undefined;
-            const membership = await groupBackupMembership(groupIds, assertSession);
-            const libraries = await chooseExportLibraries([...membership.channelIds], assertSession, 'batch');
+            const includeLibs = await chooseExportLibraries(channels.map(channel => channel.id), assertSession);
             assertSession();
-            if (libraries == null) return;
-            const onlyGroup = membership.exportGroups[0];
-            const groupCount = membership.exportGroups.length + Number(membership.wantsDefault);
-            const single = groupCount === 1;
-            const id = onlyGroup?.querySelector(':scope > id')?.textContent || DEFAULT_GROUP_ID;
-            const name = onlyGroup?.querySelector(':scope > name')?.textContent || ENGINE_DEFAULT_GROUP_NAME;
-            const filename = single ? `${groupExportName(name, id)}.xml` : 'channel-groups.zip';
-            await saveFile(filename, single ? 'application/xml' : 'application/zip', async () => {
-                const elements = await channelGroupExportElements(membership, libraries, assertSession);
-                if (single) return serializeChannelExport(elements[0]);
+            if (includeLibs == null) return;
+            await saveFile('channel-groups.zip', 'application/zip', async () => {
+                const elements = await channelGroupExportElements(undefined, includeLibs, assertSession);
                 const zip = createZip();
                 const used = new Set<string>();
                 for (const element of elements) {
                     const direct = (tag: string) => [...element.children].find(c => c.tagName === tag)?.textContent;
-                    const id = direct('id') || 'channel-group';
-                    zip.add(exportFileName(groupExportName(direct('name'), id), id, used), serializeChannelExport(element));
+                    zip.add(exportFileName(direct('name'), direct('id') || 'channel-group', used), serializeChannelExport(element));
                 }
                 return zip.blob();
-            }, assertSession, backupWriteFeedback(single ? 'Channel group' : groupCount));
+            }, assertSession);
             assertSession();
         } catch (e: any) {
             try { assertSession(); } catch { return; }
@@ -2251,10 +1865,10 @@ export function ChannelsView() {
     // (short) tree bubbles up here.
     function onEmptyClick(e: any) {
         if (e.target.closest('tr')) return;
-        if (!selected.size && !selectedGroupIds.size) return;
+        if (!selected.size && !lastGroupId) return;
         setSelected(new Set());
         lastClickedRef.current = null;
-        setSelectedGroupIds(new Set());
+        setLastGroupId(null);
     }
 
     /* ---- mount: load ---- */
@@ -2265,7 +1879,6 @@ export function ChannelsView() {
         refresh();
         // A plugin that mutates a channel out-of-band (e.g. history revert) emits
         // this so the list reflects the change immediately (Swing doRefreshChannels).
-        const unregisterUnsaved = registerUnsavedCheck(() => removedGroupsRef.current.size > 0);
         const off = platform.events.on('channels:changed', () => refresh());
         return () => {
             mountedRef.current = false;
@@ -2273,8 +1886,6 @@ export function ChannelsView() {
             groupsReadyRef.current = false;
             liveModelsRef.current = { channels: false, groups: false };
             off();
-            unregisterUnsaved();
-            if (groupGuardRef.current && store.getState('navGuard') === groupGuardRef.current) store.setState('navGuard', null);
             releaseDisplay();
         };
     }, []);
@@ -2283,33 +1894,29 @@ export function ChannelsView() {
        Channel Tasks: deployable = a channel selected OR a group row selected, and
        Deploy shows only when that selection holds an enabled channel — disabled
        channels are never deployed, so Swing hides the task when all of them are. */
-    const mixedSelection = selectedGroupRows.length > 0 && selectedChannelRows.length > 0;
-    const channelSel = actionsReady && selectedChannelRows.length > 0 && !mixedSelection;
-    const selectedRowKeys = new Set<string>();
-    if (actionsReady) for (const channel of selectedChannelRows) selectedRowKeys.add('ch:' + channel.id);
-    for (const group of selectedGroupRows) selectedRowKeys.add('grp:' + group.id);
-    const singleChannel = channelSel && selectedChannelRows.length === 1;
-    const deployable = channelSel || (groupsReady && selectedGroupIds.size > 0);
-    const showDeploy = deployable && operationalChannels.some(isEnabled);
+    const eff = effectiveChannels();
+    const channelSel = actionsReady && selected.size > 0;
+    const singleChannel = channelSel && selected.size === 1;
+    const deployable = channelSel || (groupsReady && !!lastGroupId);
+    const showDeploy = deployable && eff.some(isEnabled);
     const showExport = channelSel;
     const showDelete = channelSel;
     const showClone = singleChannel;
     const showEdit = singleChannel;
-    const showEnable = deployable && operationalChannels.some((c: any) => !isEnabled(c));
-    const showDisable = deployable && operationalChannels.some((c: any) => isEnabled(c));
+    const showEnable = deployable && eff.some((c: any) => !isEnabled(c));
+    const showDisable = deployable && eff.some((c: any) => isEnabled(c));
     const showMessages = singleChannel;
 
-    const selectedGroup = !mixedSelection && selectedGroupRows.length === 1 ? selectedGroupRows[0] : null;
+    const selectedGroup = groupsReady && lastGroupId ? groupedChannels().find(group => group.id === lastGroupId) : null;
     const realGroup = !!selectedGroup && selectedGroup.id !== DEFAULT_GROUP_ID;
-    const currentGroup = selectedGroup?.group;
+    const currentGroup = selectedGroup ? (selectedGroup.group || selectedGroup) : null;
     const showAssign = channelSel && groupsReady;
-    const showGroupEdit = realGroup && !hasFilter;
-    const showGroupExport = !groupChangesPending && !mixedSelection && selectedGroupRows.length > 0;
-    const showGroupDelete = !mixedSelection && canDeleteGroups(selectedGroupRows);
-    const saveGroupsMenuItem = { label: 'Save Group Changes', icon: 'save', task: 'doSaveGroups', group: 'channelGroup',
-        hidden: !groupChangesPending, disabled: !groupsReady, onClick: () => saveRemovedGroups() };
+    const showGroupEdit = realGroup;
+    const showGroupExport = !!selectedGroup;
+    const showGroupDelete = realGroup;
 
     /* ---- tree data + filter + counts for the <TreeTable> ---- */
+    const hasFilter = !!filterText.trim();
     // Children are wrapped channel nodes (sorted by name) so getChildren() hands
     // TreeTable the same node shape rowKey/columns/onSelect expect.
     const channelNodes = (list: any[]) => [...list].sort(byName).map((channel: any) => ({ kind: 'channel', channel }));
@@ -2317,13 +1924,14 @@ export function ChannelsView() {
     // channel list (Swing's channel table mode). When there are no channels at
     // all we pass [] so TreeTable shows its empty state (Swing parity: the
     // synthetic Default Group row is not drawn over an empty engine).
+    const grouped = channels.length ? groupedChannels() : [];
     const treeData = groupView
         ? grouped.map((g: any) => ({ kind: 'group', id: g.id, group: g, children: channelNodes(g.channels) }))
         : channelNodes(channels);
     // Filter: groups don't self-match (legacy filters channels); a group is kept
     // by TreeTable when a descendant channel matches.
-    const treeMatches = reducedByFilter
-        ? (n: any) => (n.kind === 'group' ? false : shownIds.has(n.channel.id))
+    const treeMatches = hasFilter
+        ? (n: any) => (n.kind === 'group' ? false : matchesFilter(n.channel))
         : undefined;
     // Collapsed groups, keyed by the channel-tree rowKey ('grp:<id>').
     const collapsedKeys = new Set([...collapsedGroups].map((id: any) => 'grp:' + id));
@@ -2331,6 +1939,10 @@ export function ChannelsView() {
     // Counts bar: groups shown (Group view only, as in Swing) / channels shown /
     // enabled — after the filter, and dropping empty groups only while
     // filtering, matching the legacy.
+    const shownGroups = grouped
+        .map((g: any) => ({ group: g, channels: g.channels.filter((c: any) => !hasFilter || matchesFilter(c)) }))
+        .filter((g: any) => g.channels.length > 0 || !hasFilter);
+    const shownChannels = channels.filter((c: any) => !hasFilter || matchesFilter(c));
     const hasStaleDisplay = (staleResources.has('channels') && shownChannels.length > 0)
         || (staleResources.has('groups') && groupView && shownGroups.some(({ group }) => group.id !== DEFAULT_GROUP_ID))
         || (staleResources.has('tags') && (tagMode !== 'off' || hasFilter) && shownChannels.some(channel => channelTags(channel).length > 0))
@@ -2345,21 +1957,21 @@ export function ChannelsView() {
             <ViewTasks>
                 <RailPane title="Channel Tasks" paneKey="tasks:Channel Tasks" group="channel">
                     <div className="taskbar" data-pane-title="Channel Tasks">
-                        <TaskButton label="Refresh" icon="refresh" task="doRefreshChannels" onClick={refreshTask} />
+                        <TaskButton label="Refresh" icon="refresh" task="doRefreshChannels" onClick={() => refresh()} />
                         <TaskButton label="Redeploy All" icon="deploy" task="doRedeployAll" onClick={redeployAllTask} />
-                        {showDeploy && <TaskButton label="Deploy Channel" icon="deploy" task="doDeployChannel" onClick={() => deployTask(operationalChannels)} />}
+                        {showDeploy && <TaskButton label="Deploy Channel" icon="deploy" task="doDeployChannel" onClick={() => deployTask(effectiveChannels())} />}
                         <TaskButton label="New Channel" icon="plus" primary task="doNewChannel" onClick={newTask} />
-                        <TaskButton label="Import Channel" icon="import" task="doImportChannel" onClick={() => importFiles('channel')} />
-                        {showExport && <TaskButton label="Export Channel" icon="export" task="doExportChannel" onClick={() => exportTask(selectedChannelRows)} />}
-                        {showDelete && <TaskButton label="Delete Channel" icon="trash" danger task="doDeleteChannel" onClick={() => deleteTask(selectedChannelRows)} />}
-                        {showClone && <TaskButton label="Clone Channel" icon="copy" task="doCloneChannel" onClick={() => cloneTask(selectedChannelRows)} />}
-                        {showEdit && <TaskButton label="Edit Channel" icon="edit" task="doEditChannel" onClick={() => { const c = requireSingle(selectedChannelRows); if (c) router.navigate(`/channels/${c.id}/edit`); }} />}
-                        {showEnable && <TaskButton label="Enable Channel" icon="check" task="doEnableChannel" onClick={() => setEnabledTask(true, operationalChannels)} />}
-                        {showDisable && <TaskButton label="Disable Channel" icon="x" task="doDisableChannel" onClick={() => setEnabledTask(false, operationalChannels)} />}
-                        {showMessages && <TaskButton label="View Messages" icon="messages" task="doViewMessages" onClick={() => messagesTask(selectedChannelRows)} />}
+                        <TaskButton label="Import Channel" icon="import" task="doImportChannel" onClick={importTask} />
+                        {showExport && <TaskButton label="Export Channel" icon="export" task="doExportChannel" onClick={() => exportTask(selectedChannels())} />}
+                        {showDelete && <TaskButton label="Delete Channel" icon="trash" danger task="doDeleteChannel" onClick={() => deleteTask(selectedChannels())} />}
+                        {showClone && <TaskButton label="Clone Channel" icon="copy" task="doCloneChannel" onClick={() => cloneTask(selectedChannels())} />}
+                        {showEdit && <TaskButton label="Edit Channel" icon="edit" task="doEditChannel" onClick={() => { const c = requireSingle(selectedChannels()); if (c) router.navigate(`/channels/${c.id}/edit`); }} />}
+                        {showEnable && <TaskButton label="Enable Channel" icon="check" task="doEnableChannel" onClick={() => setEnabledTask(true, effectiveChannels())} />}
+                        {showDisable && <TaskButton label="Disable Channel" icon="x" task="doDisableChannel" onClick={() => setEnabledTask(false, effectiveChannels())} />}
+                        {showMessages && <TaskButton label="View Messages" icon="messages" task="doViewMessages" onClick={() => messagesTask(selectedChannels())} />}
                         {singleChannel && actionsReady && (() => {
-                            const c = selectedChannelRows[0];
-                            const ctx = { platform, channel: c, selectedIds: new Set([c.id]) };
+                            const c = selectedChannels()[0];
+                            const ctx = { platform, channel: c, selectedIds: new Set(selected) };
                             return platform.channelActions()
                                 .filter((a: any) => (a.isEnabled ? a.isEnabled(ctx) : true))
                                 .map((a: any) => <TaskButton key={a.id || a.label} label={a.label} icon={a.icon} task={a.task}
@@ -2370,14 +1982,13 @@ export function ChannelsView() {
                 {/* Swing shows the Group Tasks pane only in Group view. */}
                 {groupView && <RailPane title="Group Tasks" paneKey="tasks:Group Tasks" group="channelGroup">
                     <div className="taskbar" data-pane-title="Group Tasks">
-                        {groupChangesPending && <TaskButton label="Save Group Changes" icon="save" task="doSaveGroups" primary disabled={!groupsReady} onClick={() => saveRemovedGroups()} />}
-                        {showAssign && <TaskButton label="Assign To Group" icon="folder" task="doAssignChannelToGroup" onClick={() => moveToGroupTask(selectedChannelRows)} />}
+                        {showAssign && <TaskButton label="Assign To Group" icon="folder" task="doAssignChannelToGroup" onClick={() => moveToGroupTask(selectedChannels())} />}
                         <TaskButton label="New Group" icon="plus" task="doNewGroup" onClick={newGroupTask} />
                         {showGroupEdit && <TaskButton label="Edit Group Details" icon="edit" task="doEditGroupDetails" onClick={() => editGroupTask(currentGroup)} />}
-                        {!hasFilter && !groupChangesPending && <TaskButton label="Import Group" icon="import" task="doImportGroup" onClick={() => importFiles('group')} />}
-                        {!groupChangesPending && <TaskButton label="Export All Groups" icon="export" task="doExportAllGroups" disabled={!groupsReady} onClick={() => exportGroupsTask()} />}
-                        {showGroupExport && <TaskButton label="Export Group" icon="export" task="doExportGroup" onClick={() => exportGroupsTask(selectedGroupRows)} />}
-                        {showGroupDelete && <TaskButton label="Delete Group" icon="trash" danger task="doDeleteGroup" onClick={() => deleteGroupTask(selectedGroupRows)} />}
+                        <TaskButton label="Import Group" icon="import" task="doImportGroup" onClick={importGroupTask} />
+                        <TaskButton label="Export All Groups" icon="export" task="doExportAllGroups" disabled={!groupsReady} onClick={exportGroupsTask} />
+                        {showGroupExport && <TaskButton label="Export Group" icon="export" task="doExportGroup" onClick={() => exportGroupTask(currentGroup)} />}
+                        {showGroupDelete && <TaskButton label="Delete Group" icon="trash" danger task="doDeleteGroup" onClick={() => deleteGroupTask(currentGroup)} />}
                     </div>
                 </RailPane>}
             </ViewTasks>
@@ -2389,19 +2000,20 @@ export function ChannelsView() {
                     region (a flex child wouldn't grow on the main axis); this
                     leaves clickable empty space below a short tree for
                     click-to-clear, matching the legacy flex:1 grid host. */}
-                <div className="oie-tablecard flex-1 min-h-0 grid grid-rows-[minmax(0,1fr)] px-[13px] pt-3 pb-3" onClick={onEmptyClick}
-                    onDragOverCapture={event => onFileDrag(event, false)} onDropCapture={event => onFileDrag(event, true)}>
+                <div className="oie-tablecard flex-1 min-h-0 grid grid-rows-[minmax(0,1fr)] px-[13px] pt-3 pb-3" onClick={onEmptyClick}>
                     <TreeTable
                         data={treeData}
                         columns={treeColumns()}
                         getChildren={(n: any) => (n.kind === 'group' ? n.children : null)}
                         rowKey={(n: any) => (n.kind === 'group' ? 'grp:' + n.id : 'ch:' + n.channel.id)}
                         rowClassName={(n: any) => (n.kind === 'group' ? 'group-row' : '')}
-                        selectedKeys={selectedRowKeys}
+                        selectedKeys={!actionsReady ? new Set() : channelSel
+                            ? new Set([...selected].map((id: any) => 'ch:' + id))
+                            : (groupsReady && lastGroupId ? new Set(['grp:' + lastGroupId]) : new Set())}
                         onSelect={onRowSelect}
                         onActivate={onRowActivate}
                         onRowContextMenu={onRowMenu}
-                        onEmptyContextMenu={(e: any) => onEmptyMenu(e)}
+                        onEmptyContextMenu={onEmptyMenu}
                         matches={treeMatches}
                         collapsedKeys={collapsedKeys}
                         onToggleCollapse={(key: any) => toggleGroupCollapse(key.replace(/^grp:/, ''))}
@@ -2429,8 +2041,8 @@ export function ChannelsView() {
                 </div>
                 <div className="filterbar panel overflow-visible mx-[13px] mb-3">
                     <label>Filter:</label>
-                    <input type="text" placeholder="Enter channel tag or name" value={filterText} disabled={groupChangesPending}
-                        onChange={(e: any) => changeFilter(e.target.value)} />
+                    <input type="text" placeholder="Enter channel tag or name" value={filterText}
+                        onChange={(e: any) => setFilterText(e.target.value)} />
                     <span className="counts">{hasChannels ? countsText : ''}</span>
                     {/* The same View / Tags toggles as the Dashboard filter bar. */}
                     <div className="flex items-center gap-x-3.5 gap-y-1.5 flex-wrap ml-auto">

@@ -321,8 +321,7 @@ const TEMPLATE_KEYS = ['inboundTemplate', 'outboundTemplate'] as const;
 
 function b64DecodeUtf8(b64: unknown): string {
     const bin = atob(String(b64).replace(/\s+/g, ''));
-    // A leading U+FEFF is part of the Java template string.
-    return new TextDecoder('utf-8', { ignoreBOM: true }).decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+    return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
 }
 
 function b64EncodeUtf8(str: string): string {
