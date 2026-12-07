@@ -455,6 +455,29 @@ function parseImportDocument(xml: string, invalidFileMessage: string): XMLDocume
     }
 }
 
+// Apply the File Reader/Writer 3.9 migration before the editor supplies its
+// new-connector defaults. Leave the version intact for the engine's other migrations.
+function migrateDraftSmbSettings(channel: Element) {
+    const doc = channel.ownerDocument;
+    for (const properties of channel.querySelectorAll(':scope > sourceConnector > properties, :scope > destinationConnectors > connector > properties')) {
+        const connectorClass = properties.getAttribute('class');
+        if ((connectorClass !== 'com.mirth.connect.connectors.file.FileReceiverProperties'
+            && connectorClass !== 'com.mirth.connect.connectors.file.FileDispatcherProperties')
+            || compareVersions(properties.getAttribute('version') ?? '3.0.0', '3.9.0') >= 0
+            || properties.querySelector(':scope > scheme')?.textContent?.toUpperCase() !== 'SMB') continue;
+
+        let settings = properties.querySelector(':scope > schemeProperties');
+        if (!settings) properties.appendChild(settings = doc.createElement('schemeProperties'));
+        settings.setAttribute('class', 'com.mirth.connect.connectors.file.SmbSchemeProperties');
+        for (const [tag, value] of [['smbMinVersion', 'SMB1'], ['smbMaxVersion', 'SMB311']]) {
+            if (settings.querySelector(':scope > ' + tag)) continue;
+            const field = doc.createElement(tag);
+            field.textContent = value;
+            settings.appendChild(field);
+        }
+    }
+}
+
 // Import a channel XML export: resolve a name/id collision (warn + overwrite or
 // rename), handle bundled libraries, then create or overwrite. Returns the final
 // channel identity (which may change during collision resolution), or false if the
@@ -574,7 +597,10 @@ async function importChannelElement(channelEl: Element, existing: any, { allowDr
     await refreshBackupResources([channelEl], assertSession);
     assertSession();
 
-    if (openEditor && !saveAndOpen) return { ...resolved, draft: channelDraftFromXml(channelEl) };
+    if (openEditor && !saveAndOpen) {
+        migrateDraftSmbSettings(channelEl);
+        return { ...resolved, draft: channelDraftFromXml(channelEl) };
+    }
     const body = serializeChannelExport(channelEl);
     if (saveAndOpen) {
         const path = `/channels/${encodeURIComponent(resolved.id)}`;
@@ -1255,17 +1281,18 @@ export function ChannelsView() {
             assertSession();
             if (!file) return;
             const content = String(file.content || '').trim();
+            const root = content.startsWith('<') ? parseImportDocument(content, 'Not a valid channel XML file').documentElement : null;
+            if (root && root.tagName !== 'channel' && !root.tagName.endsWith('.InvalidChannel')) {
+                throw new Error('Not a valid channel XML file');
+            }
             const importIds = importIdsFor(content);
             let draft: { model: any; serialize?: (submitted: any) => string } | undefined;
             let openSavedId: string | undefined;
             const existingChannels = await api.channels.list();
             assertSession();
-            if (content.startsWith('<')) {
-                const doc = parseImportDocument(content, 'Not a valid channel XML file');
-                const root = doc.documentElement;
+            if (root) {
                 const allowDraft = root.tagName === 'channel' && !root.getAttribute('class')?.endsWith('.InvalidChannel');
                 const [channel] = standaloneChannelReader(root, true)(root);
-                if (!channel) throw new Error('Not a valid channel XML file');
                 const imported = await importChannelElement(channel, existingChannels, { allowDraft, assertSession, importIds });
                 if (!imported) return;
                 draft = imported.draft;

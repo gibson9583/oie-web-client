@@ -112,6 +112,49 @@ for (const choice of ['Cancel', 'Save and Open']) {
     });
 }
 
+test('a legacy SMB backup keeps the Swing migration defaults when opened and saved', async ({ page }) => {
+    const fileConnector = (name: string) => ({
+        transportName: name,
+        properties: {
+            ...CASES.find(connector => connector.name === name)!.properties(),
+            '@version': '3.8.0', scheme: 'SMB', host: 'fileserver/share',
+            anonymous: false, username: 'file-user', password: 'test-only'
+        }
+    });
+    const channel = makeChannel('legacy-smb', { source: fileConnector('File Reader'), destination: fileConnector('File Writer') });
+    channel['@version'] = '3.8.0';
+    const posted: ChannelWrite[] = [];
+    await setup(page, {
+        'GET /channels/legacy-smb': () => posted[0]?.body ?? null,
+        'POST /channels': (request: any) => { posted.push(channelWrite(request)); return true; }
+    });
+    await importFile(page, fixtureXml('channel', channel), 'Import Channel');
+    await page.getByRole('dialog', { name: 'Select an Option', exact: true }).getByRole('button', { name: 'Yes', exact: true }).click();
+    await page.getByRole('tab', { name: 'Source', exact: true }).click();
+    await expect(page.locator('[data-fkey="schemeProperties.smbMinVersion"]')).toHaveValue('SMB1');
+    await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
+    await page.getByRole('cell', { name: 'Destination 1', exact: true }).click();
+    await expect(page.locator('[data-fkey="schemeProperties.smbMinVersion"]')).toHaveValue('SMB1');
+    expect(posted).toHaveLength(0);
+    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    await expect.poll(() => posted).toHaveLength(1);
+    expect(posted[0].body?.match(/<smbMinVersion>SMB1<\/smbMinVersion>/g)).toHaveLength(2);
+    expect(posted[0].body?.match(/<smbMaxVersion>SMB311<\/smbMaxVersion>/g)).toHaveLength(2);
+});
+
+test('Import Channel rejects an engine XML channel list without writing channels', async ({ page }) => {
+    const writes: string[] = [];
+    page.on('request', request => {
+        if (request.method() === 'PUT' || request.method() === 'POST') writes.push(new URL(request.url()).pathname);
+    });
+    await setup(page);
+    writes.length = 0;
+    await importFile(page, `<list>${channelXml('first', 'First Channel')}${channelXml('second', 'Second Channel')}</list>`, 'Import Channel');
+    await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText('Not a valid channel XML file');
+    expect(writes).toEqual([]);
+    await expect(page).toHaveURL(/\/channels$/);
+});
+
 test('group import remaps same-ID different-name groups and preserves unrelated groups', async ({ page }) => {
     const writes = await setup(page);
     await importFile(page, groupXml('g-1', 'Imported Group'));
