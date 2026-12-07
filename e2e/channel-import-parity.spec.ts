@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test, expect } from './base.js';
 import { fixtureXml, mockEngine } from './mock.js';
 import { CASES, makeChannel } from './connector-fixtures.js';
+import { DEFAULT_FIXTURES } from './fixtures.js';
 import * as zipjs from '../web-administrator/client/vendor/zipjs.min.js';
 
 zipjs.configure({ useWebWorkers: false });
@@ -309,6 +310,48 @@ test('discarding a single imported channel leaves it absent from the engine', as
     await page.getByRole('dialog', { name: 'Unsaved Changes' }).getByRole('button', { name: "Don't Save", exact: true }).click();
     await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
     expect(writes).toEqual([]);
+});
+
+test('leaving Channels during import inventory skips dependency writes and the draft', async ({ page }) => {
+    let signalInventoryStarted!: () => void;
+    let releaseInventory!: () => void;
+    const inventoryStarted = new Promise<void>(resolve => { signalInventoryStarted = resolve; });
+    const inventoryReleased = new Promise<void>(resolve => { releaseInventory = resolve; });
+    let delayInventory = false;
+    let dependencyReads = 0;
+    const writes = await setup(page, {
+        'GET /channels': async () => {
+            if (delayInventory) {
+                delayInventory = false;
+                signalInventoryStarted();
+                await inventoryReleased;
+            }
+            return DEFAULT_FIXTURES['GET /channels'];
+        },
+        'GET /server/channelDependencies': () => {
+            dependencyReads++;
+            return { set: {} };
+        }
+    });
+    const backup = makeChannel('abandoned');
+    backup.exportData = { dependentIds: { string: 'c-started' }, codeTemplateLibraries: { codeTemplateLibrary: library('bundled') } };
+    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ importLibrariesWithChannels: 'yes' }));
+    delayInventory = true;
+    await importFile(page, fixtureXml('channel', backup), 'Import Channel');
+    await inventoryStarted;
+    try {
+        await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
+        await expect(page.getByRole('button', { name: 'Import Channel', exact: true })).toHaveCount(0);
+        const inventoryResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/channels');
+        releaseInventory();
+        await (await inventoryResponse).finished();
+
+        await page.getByRole('button', { name: 'Channels', exact: true }).click();
+        await importFile(page, fixtureXml('channel', makeChannel('next-import')), 'Import Channel');
+        await expect(page).toHaveURL(/\/channels\/next-import\/edit/);
+        expect(writes).toEqual([]);
+        expect(dependencyReads).toBe(0);
+    } finally { releaseInventory(); }
 });
 
 test('bundled library overwrite asks separately before replacing existing template code', async ({ page }) => {

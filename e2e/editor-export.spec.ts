@@ -247,3 +247,52 @@ test('a different save receipt cannot replace the configuration the editor submi
     expect(xml).toContain('<revision>4</revision>');
     expect(xml).not.toContain('Another save');
 });
+
+test('an editor export keeps its name, revision and dependencies while libraries load', async ({ page }) => {
+    let releaseCatalog!: () => void;
+    const catalogReleased = new Promise<void>(resolve => { releaseCatalog = resolve; });
+    const channel = makeChannel('overlap');
+    const library = { id: 'lib', name: 'Export library', enabledChannelIds: { string: channel.id } };
+    let dependencyId = 'original-upstream';
+    await mockEngine(page, {
+        'GET /channels/overlap': () => fixtureXml('channel', channel),
+        'GET /server/channelDependencies': () => ({ set: { channelDependency: [{ dependentId: channel.id, dependencyId }] } }),
+        'GET /codeTemplateLibraries': async (request: any) => {
+            if (request.headers().accept?.includes('application/xml')) await catalogReleased;
+            return { list: { codeTemplateLibrary: library } };
+        },
+        'PUT /channels/overlap': true
+    });
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    await page.goto('/channels/overlap/edit');
+    const refreshDependencies = async () => {
+        await page.getByRole('button', { name: 'Set Dependencies', exact: true }).click();
+        const dialog = page.getByRole('dialog', { name: 'Channel Dependencies', exact: true });
+        await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+    };
+    await refreshDependencies();
+    try {
+        const catalog = page.waitForRequest(request => new URL(request.url()).pathname === '/api/codeTemplateLibraries'
+            && request.headers().accept?.includes('application/xml'));
+        await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
+        await page.getByRole('dialog', { name: 'Export Channel', exact: true }).getByRole('button', { name: 'Yes', exact: true }).click();
+        await catalog;
+        dependencyId = 'later-upstream';
+        await refreshDependencies();
+        await page.locator('.view-body input[type=text]').first().fill('Later save');
+        const save = page.getByRole('button', { name: 'Save Changes', exact: true });
+        await save.click();
+        await expect(save).toHaveCount(0);
+
+        const file = page.waitForEvent('download');
+        releaseCatalog();
+        const downloaded = await file;
+        expect(downloaded.suggestedFilename()).toBe('RT overlap.xml');
+        const xml = await readFile((await downloaded.path())!, 'utf8');
+        expect(xml).toContain('<name>RT overlap</name>');
+        expect(xml).toContain(`<revision>${channel.revision}</revision>`);
+        expect(xml).toContain('<dependencyIds><string>original-upstream</string></dependencyIds>');
+        expect(xml).not.toContain('later-upstream');
+    } finally { releaseCatalog(); }
+});

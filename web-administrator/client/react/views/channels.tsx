@@ -417,16 +417,17 @@ async function readBackupChannels(xml: string, libraries: Element[] | false, ass
 }
 
 export async function exportSavedChannel(channel: { id: string; name?: string; revision?: number }, assertSession: () => void, editorXml?: string) {
-    const libraries = await chooseExportLibraries([channel.id], assertSession);
+    const { id, name, revision: savedRevision } = channel;
+    const edges = editorXml === undefined ? undefined : structuredClone(channelDependencyState(channel).dependencies.current?.initial);
+    const libraries = await chooseExportLibraries([id], assertSession);
     assertSession();
     if (libraries == null) return;
-    const xml = editorXml ?? await api.getXml(`/channels/${encodeURIComponent(channel.id)}`, libraries ? { includeCodeTemplateLibraries: true } : undefined);
+    const xml = editorXml ?? await api.getXml(`/channels/${encodeURIComponent(id)}`, libraries ? { includeCodeTemplateLibraries: true } : undefined);
     const [saved] = await readBackupChannels(xml, libraries, assertSession, editorXml !== undefined);
-    if (!saved || saved.querySelector(':scope > id')?.textContent !== channel.id) throw new Error('The selected channel was not returned by the engine.');
+    if (!saved || saved.querySelector(':scope > id')?.textContent !== id) throw new Error('The selected channel was not returned by the engine.');
     if (editorXml !== undefined) {
         const revision = saved.querySelector(':scope > revision');
-        if (revision && channel.revision != null) revision.textContent = String(channel.revision);
-        const edges = channelDependencyState(channel).dependencies.current?.initial;
+        if (revision && savedRevision != null) revision.textContent = String(savedRevision);
         if (edges) {
             const doc = saved.ownerDocument;
             let data = saved.querySelector(':scope > exportData');
@@ -435,7 +436,7 @@ export async function exportSavedChannel(channel: { id: string; name?: string; r
                 let field = data.querySelector(':scope > ' + tag);
                 if (!field) data.appendChild(field = doc.createElement(tag));
                 field.replaceChildren();
-                for (const edge of edges) if (edge[from] === channel.id) {
+                for (const edge of edges) if (edge[from] === id) {
                     const member = doc.createElement('string');
                     member.textContent = edge[to];
                     field.appendChild(member);
@@ -444,7 +445,8 @@ export async function exportSavedChannel(channel: { id: string; name?: string; r
         }
     }
     assertSession();
-    await saveFile(`${channel.name || channel.id}.xml`, 'application/xml', () => serializeChannelExport(saved), assertSession);
+    const savedName = editorXml === undefined ? name : saved.querySelector(':scope > name')?.textContent;
+    await saveFile(`${savedName || id}.xml`, 'application/xml', () => serializeChannelExport(saved), assertSession);
 }
 
 function parseImportDocument(xml: string, invalidFileMessage: string): XMLDocument {
@@ -1279,7 +1281,7 @@ export function ChannelsView() {
         try {
             const file = await pickFile('.xml,.json');
             assertSession();
-            if (!file) return;
+            if (!file || !mountedRef.current) return;
             const content = String(file.content || '').trim();
             const root = content.startsWith('<') ? parseImportDocument(content, 'Not a valid channel XML file').documentElement : null;
             if (root && root.tagName !== 'channel' && !root.tagName.endsWith('.InvalidChannel')) {
@@ -1290,6 +1292,7 @@ export function ChannelsView() {
             let openSavedId: string | undefined;
             const existingChannels = await api.channels.list();
             assertSession();
+            if (!mountedRef.current) return;
             if (root) {
                 const allowDraft = root.tagName === 'channel' && !root.getAttribute('class')?.endsWith('.InvalidChannel');
                 const [channel] = standaloneChannelReader(root, true)(root);
@@ -1352,6 +1355,7 @@ export function ChannelsView() {
             else await refresh();
         } catch (e: any) {
             try { assertSession(); } catch { return; }
+            if (!mountedRef.current) return;
             toast(e.message, 'error');
             await refresh();
         } finally { importBusyRef.current = false; }
