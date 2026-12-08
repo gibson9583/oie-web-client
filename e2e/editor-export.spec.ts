@@ -192,7 +192,8 @@ test('a clean editor exports its opened channel with the chosen library definiti
     const file = page.waitForEvent('download');
     await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
     const downloaded = await file;
-    expect(downloaded.suggestedFilename()).toBe('RT opened.xml');
+    // Linux WebKit replaces spaces in the browser-suggested filename.
+    expect(downloaded.suggestedFilename()).toMatch(/^RT[ _]opened\.xml$/);
     const xml = await readFile((await downloaded.path())!, 'utf8');
     expect(xml).toContain('<name>RT opened</name>');
     expect(xml).toContain('<dependencyIds><string>upstream</string></dependencyIds>');
@@ -259,7 +260,7 @@ test('a different save receipt cannot replace the configuration the editor submi
     const file = page.waitForEvent('download');
     await page.getByRole('dialog', { name: 'Export Channel', exact: true }).getByRole('button', { name: 'Save and Export', exact: true }).click();
     const downloaded = await file;
-    expect(downloaded.suggestedFilename()).toBe('My save.xml');
+    expect(downloaded.suggestedFilename()).toMatch(/^My[ _]save\.xml$/);
     const xml = await readFile((await downloaded.path())!, 'utf8');
     expect(xml).toContain('<name>My save</name>');
     expect(xml).toContain('<revision>4</revision>');
@@ -306,7 +307,7 @@ test('an editor export keeps its name, revision and dependencies while libraries
         const file = page.waitForEvent('download');
         releaseCatalog();
         const downloaded = await file;
-        expect(downloaded.suggestedFilename()).toBe('RT overlap.xml');
+        expect(downloaded.suggestedFilename()).toMatch(/^RT[ _]overlap\.xml$/);
         const xml = await readFile((await downloaded.path())!, 'utf8');
         expect(xml).toContain('<name>RT overlap</name>');
         expect(xml).toContain(`<revision>${channel.revision}</revision>`);
