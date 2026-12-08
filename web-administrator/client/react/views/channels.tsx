@@ -26,7 +26,7 @@ import { explainLoad, loadErrorMessage } from '../load-error.js';
 
 import { useEffect, useRef, useState } from 'react';
 import { h, icon, toast, confirmDialog, promptDialog, contextMenu, modal, errorModal, select, field, textInput, saveFile, pickFile, fmtDate } from '@oie/web-ui';
-import api, { newChannel, uuid } from '@oie/web-api';
+import api, { ApiError, newChannel, uuid } from '@oie/web-api';
 import * as store from '../../core/store.js';
 import { captureEngineSession } from '../../core/engine-fetch.js';
 import { channelDraftFromXml } from '../../core/channel-draft-xml.js';
@@ -297,6 +297,13 @@ async function resolveImportName(name: any, id: any, existing: any, assertSessio
     return { id: idClash ? tempId : id, name, revision: 0, overwrite: false };
 }
 
+function channelImportData(channel: Element) {
+    // Before 3.5, bundled libraries and dependencies were direct channel fields.
+    const version = channel.getAttribute('version');
+    if (version && compareVersions(version, '3.5.0') < 0) return channel;
+    return channel.querySelector(':scope > exportData') ?? (version ? null : channel);
+}
+
 function bundledLibrariesFromXml(elements: Element[]) {
     const version = store.getState('serverVersion') || '4.5.2';
     return elements.flatMap(element => readLibraryImport(element, version));
@@ -352,11 +359,12 @@ function hasResourceAssignments(channel: Element) {
     return [...channel.querySelectorAll('resourceIds > entry')].some(entry => !entry.closest('exportData'));
 }
 
-async function refreshBackupResources(channels: Element[], assertSession: () => void, { bestEffort = false } = {}) {
+async function refreshBackupResources(channels: Element[], assertSession: () => void, onUnavailable?: (error: unknown) => Promise<void>) {
     if (!channels.some(hasResourceAssignments)) return;
-    const resources = await readResourceNames().catch(error => {
-        if (bestEffort) return null;
-        throw new Error(`Could not verify resource assignments. ${loadErrorMessage(error, 'server resources', 'resources')}`, { cause: error });
+    const resources = await readResourceNames().catch(async error => {
+        assertSession();
+        await onUnavailable?.(error);
+        return null;
     });
     assertSession();
     if (resources) for (const channel of channels) remapResourceIds(channel, resources);
@@ -415,7 +423,7 @@ async function readBackupChannels(xml: string, libraries: Element[] | false, ass
         // libraries enabled for new channels unless the channel is explicitly excluded.
         includeExportLibraries(channels, libraries);
     }
-    await refreshBackupResources(channels, assertSession, { bestEffort: true });
+    await refreshBackupResources(channels, assertSession);
     return entries.map(channel => originals.get(channel) ?? channel);
 }
 
@@ -540,8 +548,7 @@ async function importChannelElement(channelEl: Element, existing: any, {
     if (prepareResources && !await prepareResources()) return false;
     assertSession();
 
-    // Before 3.5 the same collections were direct children of the channel.
-    const exportData = legacy && checkVersion ? channelEl : directChild('exportData');
+    const exportData = channelImportData(channelEl);
     const libsContainer = exportData?.querySelector(':scope > codeTemplateLibraries');
     if (resolved.id !== id) {
         // Re-point bundled libraries from the old channel id to the new one.
@@ -1276,6 +1283,17 @@ export function ChannelsView() {
         });
     }
 
+    async function prepareImportResources(channels: Element[], assertSession: () => void) {
+        await refreshBackupResources(channels, assertSession, async error => {
+            // Swing suppresses permission denials when refreshing resources for an import.
+            if (!mountedRef.current || (error instanceof ApiError && error.status === 403)) return;
+            await alertInformation(`The import will keep the resource assignments from the backup.\n\n${loadErrorMessage(error, 'server resources', 'resources')}`,
+                'Error Loading Resources');
+        });
+        assertSession();
+        return mountedRef.current;
+    }
+
     async function importTask() {
         if (importBusyRef.current) return;
         let assertSession: () => void;
@@ -1301,10 +1319,7 @@ export function ChannelsView() {
                 const [channel] = standaloneChannelReader(root, true)(root);
                 const imported = await importChannelElement(channel, existingChannels, {
                     allowDraft, assertSession, importIds,
-                    prepareResources: async () => {
-                        await refreshBackupResources([channel], assertSession);
-                        return mountedRef.current;
-                    }
+                    prepareResources: () => prepareImportResources([channel], assertSession)
                 });
                 if (!imported) return;
                 draft = imported.draft;
@@ -1696,10 +1711,8 @@ export function ChannelsView() {
                     else reservedChannels.push(resolved);
                 }
             }
-            // Resolve resources for the whole group before any write can leave a partial restore.
-            await refreshBackupResources(preparedChannelElements, assertSession);
-            assertSession();
-            if (!mountedRef.current) return;
+            // Read the catalog once so every member uses the same resource definitions.
+            if (!await prepareImportResources(preparedChannelElements, assertSession)) return;
             const imported: { group: any; replacedId?: string }[] = [];
             let plannedGroups: any[] = structuredClone(baselineGroups);
 
@@ -1707,8 +1720,9 @@ export function ChannelsView() {
             for (const { embeddedChannels } of parsed) {
                 for (const embedded of embeddedChannels) {
                     if (!embedded.isDefinition || failedChannelIds.has(embedded.id)) continue;
-                    const elements = [...embedded.element.querySelectorAll('exportData > codeTemplateLibraries > codeTemplateLibrary')];
-                    const libraries = bundledLibrariesFromXml(elements);
+                    const data = channelImportData(embedded.element);
+                    const elements = data?.querySelectorAll(':scope > codeTemplateLibraries > codeTemplateLibrary') ?? [];
+                    const libraries = bundledLibrariesFromXml([...elements]);
                     for (const library of libraries) {
                         const enabled = api.asList(library.enabledChannelIds, 'string').map(id => preparedChannels.get(String(id))?.id || String(id));
                         library.enabledChannelIds = enabled.length ? { string: [...new Set(enabled)] } : '';
