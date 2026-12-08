@@ -1,4 +1,5 @@
 import { channelScalar } from './channel-xml.js';
+import { compareVersions } from './import-guard.js';
 import { parseMessageDocument, readXStreamElement } from './message-xml.js';
 import { decodeChannelTemplates, encodeChannelTemplates } from './oie.js';
 import { toXStreamXml } from './xstream-xml.js';
@@ -115,12 +116,40 @@ function restoreChildOrder(element: Element, original: Element) {
     element.replaceChildren(fragment);
 }
 
+// Swing runs FilterTransformerElement.migrate3_7_0 before edits. Record that
+// migration on each item so the engine does not append a second enabled field.
+function migrateLegacyElementEnabled(channel: Element) {
+    function migrateElements(collection: Element) {
+        for (const item of collection.children) {
+            if (item.tagName === 'null' || item.hasAttribute('reference')) continue;
+            if (compareVersions(item.getAttribute('version') ?? '3.0.0', '3.7.0') < 0) {
+                if (!item.querySelector(':scope > enabled')) {
+                    const enabled = item.ownerDocument.createElement('enabled');
+                    enabled.textContent = 'true';
+                    item.appendChild(enabled);
+                }
+                item.setAttribute('version', '3.7.0');
+            }
+            if (item.tagName === 'com.mirth.connect.model.IteratorRule' || item.tagName === 'com.mirth.connect.model.IteratorStep') {
+                const children = item.querySelector(':scope > properties > children');
+                if (children) migrateElements(children);
+            }
+        }
+    }
+    for (const collection of channel.querySelectorAll(
+        ':scope > sourceConnector > :is(filter, transformer, responseTransformer) > elements, ' +
+        ':scope > destinationConnectors > connector > :is(filter, transformer, responseTransformer) > elements')) {
+        migrateElements(collection);
+    }
+}
+
 /** Keep native XML provenance alongside the editable channel. Ancestor cycles
     retain their XStream markers so the editor can use JSON-shaped state. */
 export function channelDraftFromXml(element: Element): {
     model: Model; serialize: (submitted: Model) => string;
 } {
     const root = element.cloneNode(true) as Element;
+    migrateLegacyElementEnabled(root);
     const references = referenceTargets(root);
     const sharedOwners = new Set(references.values());
     const sourceOf = new WeakMap<Model, Element>();
@@ -231,6 +260,8 @@ export function channelDraftFromXml(element: Element): {
             if (source) ancestors.delete(source);
         }
         visit(output, model, root, ['channel']);
+        // Newly added items can inherit the archived channel's version.
+        migrateLegacyElementEnabled(output);
         referenceTargets(output);
         return serializeXStreamNode(output);
     }

@@ -143,6 +143,52 @@ test('a legacy SMB backup keeps the Swing migration defaults when opened and sav
     expect(posted[0].body?.match(/<smbMaxVersion>SMB311<\/smbMaxVersion>/g)).toHaveLength(2);
 });
 
+test('a 3.6 draft saves disabled and newly added steps after the Swing migration', async ({ page }) => {
+    const channel = makeChannel('legacy-step');
+    channel['@version'] = '3.6.0';
+    const stepType = 'com.mirth.connect.plugins.javascriptstep.JavaScriptStep';
+    const ruleType = 'com.mirth.connect.plugins.javascriptrule.JavaScriptRule';
+    channel.sourceConnector.transformer.elements = {
+        [stepType]: { name: 'Archived step', sequenceNumber: '0', script: 'var restored = true;' }
+    };
+    channel.sourceConnector.filter.elements = {
+        [ruleType]: { '@version': '3.6.0', name: 'Archived rule', sequenceNumber: '0', script: 'return true;', operator: 'NONE' }
+    };
+    const posted: ChannelWrite[] = [];
+    await setup(page, {
+        'GET /channels/legacy-step': () => posted[0]?.body ?? null,
+        'POST /channels': (request: Request) => { posted.push(channelWrite(request)); return true; }
+    });
+    await importFile(page, fixtureXml('channel', channel), 'Import Channel');
+    await page.getByRole('dialog', { name: 'Select an Option', exact: true })
+        .getByRole('button', { name: 'Yes', exact: true }).click();
+    await page.getByRole('tab', { name: 'Source', exact: true }).click();
+    await page.getByRole('button', { name: 'Edit Transformer (1)', exact: true }).click();
+    const archived = page.locator('tr[data-path="0"] input[type=checkbox]');
+    await expect(archived).toBeChecked();
+    await archived.uncheck();
+    await page.getByRole('button', { name: 'Add New Step', exact: true }).first().click();
+    await page.getByRole('dialog', { name: 'Add Step' }).getByText('JavaScript', { exact: true }).click();
+    await page.getByRole('button', { name: 'Back to Channel', exact: true }).click();
+    expect(posted).toHaveLength(0);
+    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    await expect.poll(() => posted).toHaveLength(1);
+    const elements = await page.evaluate(({ xml, stepType, ruleType }) => {
+        const doc = new DOMParser().parseFromString(xml ?? '', 'application/xml');
+        const read = (type: string) => Array.from(doc.getElementsByTagName(type), item => ({
+            version: item.getAttribute('version'),
+            enabled: Array.from(item.querySelectorAll(':scope > enabled'), field => field.textContent)
+        }));
+        return { steps: read(stepType), rules: read(ruleType) };
+    }, { xml: posted[0].body, stepType, ruleType });
+    expect(elements.steps).toEqual([
+        { version: '3.7.0', enabled: ['false'] },
+        { version: '3.7.0', enabled: ['true'] }
+    ]);
+    expect(elements.rules).toEqual([{ version: '3.7.0', enabled: ['true'] }]);
+    expect(posted[0].body).toContain('<channel version="3.6.0">');
+});
+
 test('Import Channel rejects an engine XML channel list without writing channels', async ({ page }) => {
     const writes: string[] = [];
     page.on('request', request => {
