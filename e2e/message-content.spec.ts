@@ -179,12 +179,15 @@ test('the HL7v2 tree uses the delimiter configured for each stored stage', async
         'GET /channels/c-started/messages/12345': message,
         'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
             transformer: {
-                inboundProperties: { serializationProperties: { segmentDelimiter: '#', convertLineBreaks: false } },
+                inboundProperties: { serializationProperties: { segmentDelimiter: '#', convertLineBreaks: true } },
                 outboundProperties: { deserializationProperties: { segmentDelimiter: '%' } }
             }
         } } },
-        ...Object.fromEntries([['#', SERIALIZED_HL7], ['%', encodedXml]].map(([delimiter, data]) => [
-            `POST /datatypes/_serialize?dataType=HL7V2&props=${encodeURIComponent(`segmentDelimiter=${delimiter}\nconvertLineBreaks=false`)}`,
+        ...Object.fromEntries([
+            ['segmentDelimiter=#\nconvertLineBreaks=true', SERIALIZED_HL7],
+            ['segmentDelimiter=%\nconvertLineBreaks=false', encodedXml]
+        ].map(([properties, data]) => [
+            `POST /datatypes/_serialize?dataType=HL7V2&props=${encodeURIComponent(properties)}`,
             (req: { postData: () => string }) => {
                 payloads.push(req.postData());
                 return { format: 'xml', data };
@@ -208,6 +211,61 @@ test('the HL7v2 tree uses the delimiter configured for each stored stage', async
         await page.keyboard.press('Escape');
     }
     expect(payloads).toEqual([raw, encoded]);
+});
+
+test('the HL7v2 tree keeps a hyphenated MSH facility in a CR-delimited message', async ({ page }) => {
+    const raw = 'MSH|^~\\&|TEST|ACME-LAB|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1\rPID|1||||SAMPLE^PERSON';
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2'),
+        'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
+            transformer: { inboundProperties: { serializationProperties: { segmentDelimiter: '\\r', convertLineBreaks: true } } }
+        } } },
+        'POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D%5Cr%0AconvertLineBreaks%3Dtrue': {
+            format: 'xml', data: SERIALIZED_HL7.replace('<MSH.4.1>SENDER</MSH.4.1>', '<MSH.4.1>ACME-LAB</MSH.4.1>')
+        }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    const filter = dialog.getByRole('searchbox', { name: 'Filter fields' });
+    await filter.fill('MSH.4');
+    await expect(dialog.getByRole('gridcell', { name: 'ACME-LAB', exact: true })).toBeVisible();
+    await filter.fill('PID.5');
+    await expect(dialog.getByRole('gridcell', { name: 'SAMPLE^PERSON', exact: true })).toBeVisible();
+});
+
+test('the Raw HL7v2 tree honors Convert Line Breaks for mixed segment boundaries', async ({ page }) => {
+    const raw = 'MSH|^~\\&|TEST|SENDER|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1#PID|1||||SAMPLE^PERSON\rNTE|1||note';
+    const payloads: string[] = [];
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2'),
+        'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
+            transformer: { inboundProperties: { serializationProperties: {
+                '@class': 'com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties',
+                segmentDelimiter: '#', convertLineBreaks: true
+            } } }
+        } } },
+        'POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D%23%0AconvertLineBreaks%3Dtrue': (req: { postData: () => string }) => {
+            payloads.push(req.postData());
+            return { format: 'xml', data: SERIALIZED_HL7.replace('</HL7Message>',
+                '<NTE><NTE.1><NTE.1.1>1</NTE.1.1></NTE.1><NTE.2/><NTE.3><NTE.3.1>note</NTE.3.1></NTE.3></NTE></HL7Message>') };
+        }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    const filter = dialog.getByRole('searchbox', { name: 'Filter fields' });
+    await filter.fill('PID.5');
+    await expect(dialog.getByRole('gridcell', { name: 'SAMPLE^PERSON', exact: true })).toBeVisible();
+    await filter.fill('NTE.3');
+    await expect(dialog.getByRole('gridcell', { name: 'note', exact: true })).toBeVisible();
+    expect(payloads).toEqual([raw]);
 });
 
 test('the HL7v2 tree uses stored segment boundaries after a delimiter change', async ({ page }) => {

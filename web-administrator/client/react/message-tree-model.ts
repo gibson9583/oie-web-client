@@ -22,16 +22,33 @@ function fitsSegmentBoundaries(text: string, separator: string, delimiter: strin
     });
 }
 
-export function storedHl7Framing(body: string, configured?: string) {
+function mshVersionStart(text: string, separator: string, fieldsStart: number) {
+    if (text.slice(0, 3).toUpperCase() !== 'MSH') return fieldsStart;
+    // The header parser leaves the cursor at MSH.3. A recognizable MSH.12
+    // gives us evidence that earlier values belong to this header.
+    let start = fieldsStart;
+    for (let field = 3; field < 12; field++) {
+        const end = text.indexOf(separator, start);
+        if (end < 0) return fieldsStart;
+        start = end + 1;
+    }
+    return /^\d+\.\d+/.test(text.slice(start)) && !/[\r\n]/.test(text.slice(0, start))
+        ? start : fieldsStart;
+}
+
+export function storedHl7Framing(body: string, configured?: string, convertLineBreaks = false) {
     const text = body.trim();
     const header = hl7Header(text);
-    const fallback = { segmentDelimiter: configured, inferred: false };
+    const fallback = { segmentDelimiter: configured, convertLineBreaks, inferred: false };
     // The OIE reader uses the standard field separator for headerless segments.
     if (!header && (!SEGMENT_NAME.test(text.slice(0, 3)) || text[3] !== '|')) return fallback;
 
     const configuredChars = decodeSegmentDelimiter(configured ?? '\\r');
     const { fieldSeparator: separator, encodingCharacters: encoding, fieldsStart } =
         header ?? { fieldSeparator: '|', encodingCharacters: '^~\\&', fieldsStart: 4 };
+    const versionStart = header ? mshVersionStart(text, separator, fieldsStart) : fieldsStart;
+    const configuredBoundary = (delimiter: string) => configuredChars.includes(delimiter)
+        || (convertLineBreaks && (delimiter === '\r' || delimiter === '\n'));
     const observed = new Set<string>();
     // A segment boundary precedes a three-character ID and the header's field
     // separator. Ignore punctuation that HL7 itself uses within fields.
@@ -41,18 +58,22 @@ export function storedHl7Framing(body: string, configured?: string) {
         let delimiter = text[start - 1];
         if (delimiter === '\n' && text[start - 2] === '\r') delimiter = '\r';
         if (delimiter !== separator && !encoding.includes(delimiter)
-            && (configuredChars.includes(delimiter) || /[^A-Z0-9 ]/i.test(delimiter))) observed.add(delimiter);
+            && (configuredBoundary(delimiter) || (start > versionStart && /[^A-Z0-9 ]/i.test(delimiter)))) observed.add(delimiter);
     }
 
-    if ([...observed].every(delimiter => configuredChars.includes(delimiter))
-        && fitsSegmentBoundaries(text, separator, configuredChars)) return fallback;
+    if ([...observed].every(configuredBoundary)) {
+        // Match the engine's CR/LF normalization for input stages when checking
+        // the saved settings. Send the original payload to the serializer.
+        const normalized = convertLineBreaks ? text.replace(/\r\n?|\n/g, () => configuredChars) : text;
+        if (fitsSegmentBoundaries(normalized, separator, configuredChars)) return fallback;
+    }
 
     const inferred = [...observed].join('');
     if ((observed.size === 1 || inferred === '\r\n' || inferred === '\n\r')
         && fitsSegmentBoundaries(text, separator, inferred)) {
         const segmentDelimiter = inferred.replace(/[\x00-\x1f\x7f]/g,
             char => '0x' + char.charCodeAt(0).toString(16).padStart(2, '0'));
-        return { segmentDelimiter, inferred: true };
+        return { segmentDelimiter, convertLineBreaks: false, inferred: true };
     }
     // A stored message does not carry the delimiter configuration it used.
     // Leave the payload in Text when different interpretations fit the wire.

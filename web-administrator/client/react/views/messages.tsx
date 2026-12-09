@@ -879,12 +879,15 @@ async function serializeStoredHl7(body: string, channelId: string, connectorId: 
         const isSource = connectorId === 0;
         const connector = isSource ? channel?.sourceConnector
             : destinationsOf(channel).find(item => Number(item.metaDataId) === connectorId);
-        const props = hl7StageProperties(connector, isSource, stage) as { segmentDelimiter?: string } | undefined;
-        const framing = storedHl7Framing(body, props?.segmentDelimiter);
+        const props = hl7StageProperties(connector, isSource, stage) as
+            { segmentDelimiter?: string; convertLineBreaks?: boolean | string } | undefined;
+        // Only serialization properties specify input line-break conversion.
+        // Stages already encoded by the engine retain literal field line breaks.
+        const convertLineBreaks = props?.convertLineBreaks === true || props?.convertLineBreaks === 'true';
+        const framing = storedHl7Framing(body, props?.segmentDelimiter, convertLineBreaks);
         if (!framing) return { serialized: null, framingAmbiguous: true };
-        // Interpret the stored framing without splitting literal field line breaks.
         const serialized = await serializeTemplate('HL7V2', {
-            segmentDelimiter: framing.segmentDelimiter, convertLineBreaks: false
+            segmentDelimiter: framing.segmentDelimiter, convertLineBreaks: framing.convertLineBreaks
         }, body);
         assertSession();
         let notice: string | undefined;
