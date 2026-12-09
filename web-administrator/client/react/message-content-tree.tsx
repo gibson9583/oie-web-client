@@ -27,24 +27,28 @@ interface MessageContentTreeProps {
     body: string;
     serialized: SerializedTemplate | null | undefined;
     hidden: boolean;
-    channelSettingsUnavailable?: boolean;
+    framingAmbiguous?: boolean;
+    notice?: string;
     onRetry: () => void;
 }
 
-export function MessageContentTree({ kind, body, serialized, hidden, channelSettingsUnavailable, onRetry }: MessageContentTreeProps) {
+export function MessageContentTree({ kind, body, serialized, hidden, framingAmbiguous, notice, onRetry }: MessageContentTreeProps) {
     const tree = useMemo(() => parseContentTree(kind, body, serialized), [kind, body, serialized]);
+    const failure = kind === 'hl7v2'
+        ? (framingAmbiguous ? 'The stored HL7v2 segment delimiter could not be determined. Open Text to inspect the payload.'
+            : 'The engine could not build this HL7v2 tree.')
+        : 'This payload could not be parsed as ' + kind.toUpperCase() + '.';
 
     return (
         <section className="mtree message-content-tree" aria-label="Message tree" hidden={hidden}>
             {kind === 'hl7v2' && serialized === undefined ? <p className="mt-note" role="status">Building message tree…</p>
                 : tree ? <>
-                    {kind === 'hl7v2' && channelSettingsUnavailable &&
-                        <p className="mt-note">Using default HL7v2 settings. The channel settings are unavailable.</p>}
+                    {notice && <p className="mt-note">{notice}</p>}
                     <MessageTreeRows {...tree} />
                 </>
                 : <div className="mt-note" role="status">
-                    {kind === 'hl7v2' ? 'The engine could not build this HL7v2 tree.' : 'This payload could not be parsed as ' + kind.toUpperCase() + '.'}
-                    {kind === 'hl7v2' && <button className="btn btn-sm ml-2" type="button" onClick={onRetry}>Retry</button>}
+                    {failure}
+                    {kind === 'hl7v2' && !framingAmbiguous && <button className="btn btn-sm ml-2" type="button" onClick={onRetry}>Retry</button>}
                 </div>}
         </section>
     );

@@ -22,6 +22,18 @@ const span = (cls, text, tooltip) => {
     return el;
 };
 /* ---- type detection --------------------------------------------------------- */
+export function hl7Header(text) {
+    if (!/^(?:MSH|FHS|BHS)\S/i.test(text))
+        return null;
+    const fieldSeparator = text[3];
+    const end = text.indexOf(fieldSeparator, 4);
+    if (end < 7 || end > 9)
+        return null;
+    const encodingCharacters = text.slice(4, end);
+    if (/[\r\n]/.test(encodingCharacters))
+        return null;
+    return { fieldSeparator, encodingCharacters, fieldsStart: end + 1 };
+}
 export function detectType(text, dataType) {
     const dt = String(dataType || '').toUpperCase();
     if (dt.includes('HL7V2') || dt === 'HL7')
@@ -38,7 +50,7 @@ export function detectType(text, dataType) {
     if (t.startsWith('{') || t.startsWith('['))
         return 'json';
     // ER7: a 3-char segment name followed by a field separator.
-    if (/^(?:MSH|FHS|BHS)([^\w\s])[^\r\n]{3,5}\1/.test(t)
+    if (hl7Header(t)
         || /^MSH[|^]/.test(t) || /^[A-Z][A-Z0-9]{2}[|\r\n]/.test(t))
         return 'hl7v2';
     return 'text';

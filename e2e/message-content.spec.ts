@@ -128,7 +128,7 @@ test('the full-screen HL7v2 tree reuses serialization and retries through Web Su
         'GET /channels/c-started/messages/12345': withRawStage(hl7, 'HL7V2'),
         'GET /webplugins': { __status: 404 },
         'GET /extensions/websupport/webplugins': [],
-        'POST /extensions/websupport/datatypes/_serialize?dataType=HL7V2': async (req: { postData: () => string }) => {
+        'POST /extensions/websupport/datatypes/_serialize?dataType=HL7V2&props=convertLineBreaks%3Dfalse': async (req: { postData: () => string }) => {
             payloads.push(req.postData());
             if (payloads.length === 1) {
                 await pending;
@@ -168,7 +168,9 @@ test('the HL7v2 tree uses the delimiter configured for each stored stage', async
     const msh = 'MSH|^~\\&|TEST|SENDER|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1';
     const pid = 'PID|1||||SAMPLE^PERSON';
     const raw = msh + '#' + pid;
-    const encoded = msh + '%' + pid;
+    const encoded = msh + '%' + pid + '%NTE|1||Line 1\nLine 2';
+    const encodedXml = SERIALIZED_HL7.replace('</HL7Message>',
+        '<NTE><NTE.1><NTE.1.1>1</NTE.1.1></NTE.1><NTE.2/><NTE.3><NTE.3.1>Line 1&#10;Line 2</NTE.3.1></NTE.3></NTE></HL7Message>');
     const message = withRawStage(raw, 'HL7V2').replace(/<encoded>[\s\S]*?<\/encoded>/, () =>
         `<encoded><content>${escapePayload(encoded)}</content><dataType>HL7V2</dataType></encoded>`);
     const payloads: string[] = [];
@@ -181,11 +183,11 @@ test('the HL7v2 tree uses the delimiter configured for each stored stage', async
                 outboundProperties: { deserializationProperties: { segmentDelimiter: '%' } }
             }
         } } },
-        ...Object.fromEntries(['segmentDelimiter=#\nconvertLineBreaks=false', 'segmentDelimiter=%'].map(props => [
-            `POST /datatypes/_serialize?dataType=HL7V2&props=${encodeURIComponent(props)}`,
+        ...Object.fromEntries([['#', SERIALIZED_HL7], ['%', encodedXml]].map(([delimiter, data]) => [
+            `POST /datatypes/_serialize?dataType=HL7V2&props=${encodeURIComponent(`segmentDelimiter=${delimiter}\nconvertLineBreaks=false`)}`,
             (req: { postData: () => string }) => {
                 payloads.push(req.postData());
-                return { format: 'xml', data: SERIALIZED_HL7 };
+                return { format: 'xml', data };
             }
         ]))
     });
@@ -198,15 +200,56 @@ test('the HL7v2 tree uses the delimiter configured for each stored stage', async
         await dialog.getByRole('radio', { name: 'Tree View' }).click();
         await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('PID.5');
         await expect(dialog.getByRole('gridcell', { name: 'SAMPLE^PERSON', exact: true })).toBeVisible();
+        if (stage === 'Encoded') {
+            await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('NTE.3');
+            await expect(dialog.getByRole('gridcell', { name: 'Line 1 Line 2' }).locator('.mt-text'))
+                .toHaveAttribute('title', 'Line 1\nLine 2');
+        }
         await page.keyboard.press('Escape');
     }
     expect(payloads).toEqual([raw, encoded]);
 });
 
+test('the HL7v2 tree uses stored segment boundaries after a delimiter change', async ({ page }) => {
+    const raw = 'MSH|^~\\&|TEST|SENDER|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1#PID|1||||SAMPLE^PERSON';
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2'),
+        'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
+            transformer: { inboundProperties: { serializationProperties: { segmentDelimiter: '%', convertLineBreaks: true } } }
+        } } },
+        'POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D%23%0AconvertLineBreaks%3Dfalse': {
+            format: 'xml', data: SERIALIZED_HL7
+        }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await expect(dialog.getByText('The segment delimiter was inferred from the stored message.')).toBeVisible();
+    await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('PID.5');
+    await expect(dialog.getByRole('gridcell', { name: 'SAMPLE^PERSON', exact: true })).toBeVisible();
+});
+
+test('an ambiguous stored HL7v2 delimiter leaves the original text available', async ({ page }) => {
+    const raw = 'MSH|^~\\&|TEST|SENDER|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1#PID|1%NTE|1||note';
+    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2') });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await expect(dialog.getByRole('status')).toContainText('The stored HL7v2 segment delimiter could not be determined.');
+    await expect(dialog.getByRole('treegrid')).toHaveCount(0);
+    await dialog.getByRole('radio', { name: 'Text', exact: true }).click();
+    await expect(dialog.locator('pre')).toHaveText(raw);
+});
+
 test('the source response tree recognizes an ACK with an alternate field separator', async ({ page }) => {
     // An OIE 4.6.0 ACK preserves the incoming field separator. The stored source
     // Response has no dataType, even when the raw stage has one.
-    const ack = 'MSH*^~\\&*RECV*FAC*TEST*SENDER*20261209**ACK^A01^ACK*20261209*P*2.5.1\rMSA*AA*TREE001';
+    const ack = 'MSH_^~\\&_RECV_FAC_TEST_SENDER_20261209__ACK^A01^ACK_20261209_P_2.5.1\rMSA_AA_TREE001';
     const response = `<response><status>SENT</status><message>${escapePayload(ack)}</message></response>`;
     const message = XML.replace('</connectorMessage>',
         `<response><content>${escapePayload(response)}</content></response></connectorMessage>`);
@@ -215,7 +258,7 @@ test('the source response tree recognizes an ACK with an alternate field separat
         ...fixtures,
         'GET /channels/c-started/messages/12345': message,
         'GET /channels/c-started': { __status: 403 },
-        'POST /datatypes/_serialize?dataType=HL7V2': (req: { postData: () => string }) => {
+        'POST /datatypes/_serialize?dataType=HL7V2&props=convertLineBreaks%3Dfalse': (req: { postData: () => string }) => {
             payloads.push(req.postData());
             return { format: 'xml', data: '<HL7Message><MSA><MSA.1><MSA.1.1>AA</MSA.1.1></MSA.1></MSA></HL7Message>' };
         }
@@ -228,7 +271,7 @@ test('the source response tree recognizes an ACK with an alternate field separat
     await dialog.getByRole('radio', { name: 'Tree View' }).click();
     await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('MSA.1');
     await expect(dialog.getByRole('gridcell', { name: 'AA', exact: true })).toBeVisible();
-    await expect(dialog.getByText('Using default HL7v2 settings. The channel settings are unavailable.')).toBeVisible();
+    await expect(dialog.getByText('Using the default HL7v2 segment delimiter. The channel settings are unavailable.')).toBeVisible();
     expect(payloads).toEqual([ack]);
 });
 

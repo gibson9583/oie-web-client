@@ -1,5 +1,64 @@
 /* Shared XML/JSON nodes and field rows for the transformer and message browser. */
 
+import { hl7Header } from '../core/content-highlight.js';
+
+const SEGMENT_NAME = /^[A-Z][A-Z0-9]{2}$/i;
+const DELIMITER_ESCAPES: Record<string, string> = { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+
+function decodeSegmentDelimiter(value: string) {
+    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) return value.slice(1, -1);
+    // OIE's StringUtil.unescape accepts standard escapes and hexadecimal bytes.
+    return value.replace(/\\([bfnrt])/g, (_, name: string) => DELIMITER_ESCAPES[name])
+        .replace(/0x([0-9a-fA-F]{2})/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+}
+
+function fitsSegmentBoundaries(text: string, separator: string, delimiter: string) {
+    if (!delimiter) return false;
+    // The non-strict OIE reader splits on each character in segmentDelimiter.
+    const chars = delimiter.split('').map(char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+    return text.split(new RegExp(`[${chars.join('')}]+`)).every(part => {
+        const segment = part.trimStart();
+        return !segment || (SEGMENT_NAME.test(segment.slice(0, 3)) && (segment[3] === separator || segment.length === 3));
+    });
+}
+
+export function storedHl7Framing(body: string, configured?: string) {
+    const text = body.trim();
+    const header = hl7Header(text);
+    const fallback = { segmentDelimiter: configured, inferred: false };
+    // The OIE reader uses the standard field separator for headerless segments.
+    if (!header && (!SEGMENT_NAME.test(text.slice(0, 3)) || text[3] !== '|')) return fallback;
+
+    const configuredChars = decodeSegmentDelimiter(configured ?? '\\r');
+    const { fieldSeparator: separator, encodingCharacters: encoding, fieldsStart } =
+        header ?? { fieldSeparator: '|', encodingCharacters: '^~\\&', fieldsStart: 4 };
+    const observed = new Set<string>();
+    // A segment boundary precedes a three-character ID and the header's field
+    // separator. Ignore punctuation that HL7 itself uses within fields.
+    for (let field = text.indexOf(separator, fieldsStart); field >= 0; field = text.indexOf(separator, field + 1)) {
+        const start = field - 3;
+        if (start < fieldsStart || !SEGMENT_NAME.test(text.slice(start, field))) continue;
+        let delimiter = text[start - 1];
+        if (delimiter === '\n' && text[start - 2] === '\r') delimiter = '\r';
+        if (delimiter !== separator && !encoding.includes(delimiter)
+            && (configuredChars.includes(delimiter) || /[^A-Z0-9 ]/i.test(delimiter))) observed.add(delimiter);
+    }
+
+    if ([...observed].every(delimiter => configuredChars.includes(delimiter))
+        && fitsSegmentBoundaries(text, separator, configuredChars)) return fallback;
+
+    const inferred = [...observed].join('');
+    if ((observed.size === 1 || inferred === '\r\n' || inferred === '\n\r')
+        && fitsSegmentBoundaries(text, separator, inferred)) {
+        const segmentDelimiter = inferred.replace(/[\x00-\x1f\x7f]/g,
+            char => '0x' + char.charCodeAt(0).toString(16).padStart(2, '0'));
+        return { segmentDelimiter, inferred: true };
+    }
+    // A stored message does not carry the delimiter configuration it used.
+    // Leave the payload in Text when different interpretations fit the wire.
+    return null;
+}
+
 interface MessageTreeNode {
     label: string;
     name: string;
