@@ -128,7 +128,7 @@ test('the full-screen HL7v2 tree reuses serialization and retries through Web Su
         'GET /channels/c-started/messages/12345': withRawStage(hl7, 'HL7V2'),
         'GET /webplugins': { __status: 404 },
         'GET /extensions/websupport/webplugins': [],
-        'POST /extensions/websupport/datatypes/_serialize?dataType=HL7V2&props=convertLineBreaks%3Dfalse': async (req: { postData: () => string }) => {
+        'POST /extensions/websupport/datatypes/_serialize?dataType=HL7V2': async (req: { postData: () => string }) => {
             payloads.push(req.postData());
             if (payloads.length === 1) {
                 await pending;
@@ -268,9 +268,9 @@ test('the Raw HL7v2 tree honors Convert Line Breaks for mixed segment boundaries
     expect(payloads).toEqual([raw]);
 });
 
-test('validated HL7v2 framing preserves delimiter-like punctuation throughout the payload', async ({ page }) => {
-    const raw = 'MSH|^~\\&|TEST|ACME-LAB|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1\rPID|1||||SAMPLE^PERSON'
-        + '\rPV1|1|I|UNIT-ICU|A\rNTE|1||ZONE:OPS|A';
+test('a configured custom HL7v2 delimiter preserves punctuation in field values', async ({ page }) => {
+    const raw = 'MSH|^~\\&|TEST|ACME-LAB|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1#PID|1||||SAMPLE^PERSON'
+        + '#PV1|1|I|UNIT-ICU|A#NTE|1||ZONE:OPS|A';
     const data = SERIALIZED_HL7.replace('<MSH.4.1>SENDER</MSH.4.1>', '<MSH.4.1>ACME-LAB</MSH.4.1>')
         .replace('</HL7Message>', '<PV1><PV1.1><PV1.1.1>1</PV1.1.1></PV1.1><PV1.2><PV1.2.1>I</PV1.2.1></PV1.2>'
             + '<PV1.3><PV1.3.1>UNIT-ICU</PV1.3.1></PV1.3><PV1.4><PV1.4.1>A</PV1.4.1></PV1.4></PV1>'
@@ -280,7 +280,10 @@ test('validated HL7v2 framing preserves delimiter-like punctuation throughout th
     await mockEngine(page, {
         ...fixtures,
         'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2'),
-        'POST /datatypes/_serialize?dataType=HL7V2&props=convertLineBreaks%3Dfalse': (req: { postData: () => string }) => {
+        'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
+            transformer: { inboundProperties: { serializationProperties: { segmentDelimiter: '#', convertLineBreaks: false } } }
+        } } },
+        'POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D%23%0AconvertLineBreaks%3Dfalse': (req: { postData: () => string }) => {
             payloads.push(req.postData());
             return { format: 'xml', data };
         }
@@ -298,16 +301,19 @@ test('validated HL7v2 framing preserves delimiter-like punctuation throughout th
     expect(payloads).toEqual([raw]);
 });
 
-test('the HL7v2 tree uses stored segment boundaries after a delimiter change', async ({ page }) => {
-    const raw = 'MSH|^~\\&|TEST|SENDER|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1#PID|1||||SAMPLE%VALUE^PERSON';
+test('a historical headerless HL7v2 message uses the current delimiter like Swing', async ({ page }) => {
+    const raw = 'OBX|1|ST|CODE||LAB|mg/dL|||||F#NTE|1||comment';
+    const payloads: string[] = [];
     await mockEngine(page, {
         ...fixtures,
         'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2'),
         'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
-            transformer: { inboundProperties: { serializationProperties: { segmentDelimiter: '%', convertLineBreaks: true } } }
+            transformer: { inboundProperties: { serializationProperties: { segmentDelimiter: '\\r', convertLineBreaks: false } } }
         } } },
-        'POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D%23%0AconvertLineBreaks%3Dfalse': {
-            format: 'xml', data: SERIALIZED_HL7.replace('<PID.5.1>SAMPLE</PID.5.1>', '<PID.5.1>SAMPLE%VALUE</PID.5.1>')
+        'POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D%5Cr%0AconvertLineBreaks%3Dfalse': (req: { postData: () => string }) => {
+            payloads.push(req.postData());
+            // The OIE 4.6.0 serializer parses the old # separator as part of OBX.11 using CR.
+            return { format: 'xml', data: '<HL7Message><OBX><OBX.11><OBX.11.1>F#NTE</OBX.11.1></OBX.11></OBX></HL7Message>' };
         }
     });
     await page.goto('/messages/c-started');
@@ -315,41 +321,9 @@ test('the HL7v2 tree uses stored segment boundaries after a delimiter change', a
     await page.getByRole('button', { name: 'Full Screen' }).click();
     const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
     await dialog.getByRole('radio', { name: 'Tree View' }).click();
-    await expect(dialog.getByText('The segment delimiter was inferred from the stored message.')).toBeVisible();
-    await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('PID.5');
-    await expect(dialog.getByRole('gridcell', { name: 'SAMPLE%VALUE^PERSON', exact: true })).toBeVisible();
-});
-
-test('an ambiguous stored HL7v2 delimiter leaves the original text available', async ({ page }) => {
-    const raw = 'MSH|^~\\&|TEST|SENDER|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1#PID|1%NTE|1||note';
-    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2') });
-    await page.goto('/messages/c-started');
-    await page.getByText('12345', { exact: true }).click();
-    await page.getByRole('button', { name: 'Full Screen' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
-    await dialog.getByRole('radio', { name: 'Tree View' }).click();
-    await expect(dialog.getByRole('status')).toContainText('The stored HL7v2 segment delimiter could not be determined.');
-    await expect(dialog.getByRole('treegrid')).toHaveCount(0);
-    await dialog.getByRole('radio', { name: 'Text', exact: true }).click();
-    await expect(dialog.locator('pre')).toHaveText(raw);
-});
-
-test('historical HL7v2 framing remains ambiguous when the saved delimiter would split a field', async ({ page }) => {
-    const raw = 'MSH|^~\\&|TEST|SENDER|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1#OBX|1|ST|SAT||50%SAT|ratio|||||F';
-    await mockEngine(page, {
-        ...fixtures,
-        'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2'),
-        'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
-            transformer: { inboundProperties: { serializationProperties: { segmentDelimiter: '%', convertLineBreaks: true } } }
-        } } }
-    });
-    await page.goto('/messages/c-started');
-    await page.getByText('12345', { exact: true }).click();
-    await page.getByRole('button', { name: 'Full Screen' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
-    await dialog.getByRole('radio', { name: 'Tree View' }).click();
-    await expect(dialog.getByRole('status')).toContainText('The stored HL7v2 segment delimiter could not be determined.');
-    await expect(dialog.getByRole('treegrid')).toHaveCount(0);
+    await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('OBX.11');
+    await expect(dialog.getByRole('gridcell', { name: 'F#NTE', exact: true })).toBeVisible();
+    expect(payloads).toEqual([raw]);
     await dialog.getByRole('radio', { name: 'Text', exact: true }).click();
     await expect(dialog.locator('pre')).toHaveText(raw);
 });
@@ -359,7 +333,7 @@ test('a headerless HL7v2 segment keeps delimiters inside its values', async ({ p
     await mockEngine(page, {
         ...fixtures,
         'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2'),
-        'POST /datatypes/_serialize?dataType=HL7V2&props=convertLineBreaks%3Dfalse': {
+        'POST /datatypes/_serialize?dataType=HL7V2': {
             format: 'xml', data: '<HL7Message><OBX><OBX.5><OBX.5.1>LAB-ABC</OBX.5.1></OBX.5>'
                 + '<OBX.6><OBX.6.1>mg/dL</OBX.6.1></OBX.6></OBX></HL7Message>'
         }

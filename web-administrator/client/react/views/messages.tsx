@@ -74,7 +74,6 @@ import { messageImportDialog } from './message-import-dialog.js';
 import { readMessageFiles } from '../../core/message-import-files.js';
 import { usePaletteContext } from '../palette-context.js';
 import { MessageContentTree } from '../message-content-tree.js';
-import { storedHl7Framing } from '../message-tree-model.js';
 
 /* Criteria-panel width below which the criteria fold into the Filters popover. */
 const CRITERIA_INLINE_MIN = 760;
@@ -847,7 +846,6 @@ function sameStageRef(a: any, b: any) {
 
 interface StoredHl7Tree {
     serialized: SerializedTemplate | null;
-    framingAmbiguous?: boolean;
     notice?: string;
 }
 type SerializationRequest = Promise<StoredHl7Tree | null>;
@@ -856,16 +854,24 @@ type LoadSerialization = (previous?: SerializationRequest) => SerializationReque
 function hl7StageProperties(connector: WireConnector | undefined, isSource: boolean, stage: string, generatedAck: boolean) {
     const transformer = connector?.transformer;
     const responseTransformer = connector?.responseTransformer;
-    // Encoded messages use the outbound delimiter. Generated source ACKs have
-    // a separate delimiter in the inbound data type's response settings.
-    if (stage === 'encoded' || stage === 'sent') return transformer?.outboundProperties?.deserializationProperties;
-    if (stage === 'response') {
-        if (!isSource) return responseTransformer?.inboundProperties?.serializationProperties;
-        return generatedAck ? transformer?.inboundProperties?.responseGenerationProperties
+    if (stage === 'response' && !isSource) return responseTransformer?.inboundProperties?.serializationProperties;
+
+    // The Swing template tree passes the configured input properties straight
+    // to the engine serializer. For emitted stages, use their output delimiter
+    // and retain any literal line breaks inside fields.
+    let outputProperties;
+    if (stage === 'encoded' || stage === 'sent') {
+        outputProperties = transformer?.outboundProperties?.deserializationProperties;
+    } else if (stage === 'response') {
+        outputProperties = generatedAck ? transformer?.inboundProperties?.responseGenerationProperties
             : transformer?.inboundProperties?.deserializationProperties;
+    } else if (stage === 'processedResponse' && !isSource) {
+        outputProperties = responseTransformer?.outboundProperties?.deserializationProperties;
+    } else {
+        return transformer?.inboundProperties?.serializationProperties;
     }
-    if (stage === 'processedResponse' && !isSource) return responseTransformer?.outboundProperties?.deserializationProperties;
-    return transformer?.inboundProperties?.serializationProperties;
+    const { segmentDelimiter } = (outputProperties ?? {}) as { segmentDelimiter?: string };
+    return { segmentDelimiter, convertLineBreaks: false };
 }
 
 async function serializeStoredHl7(body: string, channelId: string, connectorId: number, stage: string, generatedAck: boolean): SerializationRequest {
@@ -883,20 +889,10 @@ async function serializeStoredHl7(body: string, channelId: string, connectorId: 
         const isSource = connectorId === 0;
         const connector = isSource ? channel?.sourceConnector
             : destinationsOf(channel).find(item => Number(item.metaDataId) === connectorId);
-        const props = hl7StageProperties(connector, isSource, stage, generatedAck) as
-            { segmentDelimiter?: string; convertLineBreaks?: boolean | string } | undefined;
-        // Only serialization properties specify input line-break conversion.
-        // Stages already encoded by the engine retain literal field line breaks.
-        const convertLineBreaks = props?.convertLineBreaks === true || props?.convertLineBreaks === 'true';
-        const framing = storedHl7Framing(body, props?.segmentDelimiter, convertLineBreaks);
-        if (!framing) return { serialized: null, framingAmbiguous: true };
-        const serialized = await serializeTemplate('HL7V2', {
-            segmentDelimiter: framing.segmentDelimiter, convertLineBreaks: framing.convertLineBreaks
-        }, body);
+        const props = hl7StageProperties(connector, isSource, stage, generatedAck);
+        const serialized = await serializeTemplate('HL7V2', props, body);
         assertSession();
-        let notice: string | undefined;
-        if (framing.inferred) notice = 'The segment delimiter was inferred from the stored message.';
-        else if (!connector) notice = 'Using the default HL7v2 segment delimiter. The channel settings are unavailable.';
+        const notice = connector ? undefined : 'Using the default HL7v2 segment delimiter. The channel settings are unavailable.';
         return { serialized, notice };
     } catch {
         return null;
@@ -1018,7 +1014,7 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
             <pre className="content-pre flex-1 min-h-[108px] max-h-none m-2.5" ref={preRef} hidden={showTree} />
             {allowTree && visitedTree &&
                 <MessageContentTree kind={treeKind} body={body} serialized={serialized} hidden={!showTree}
-                    framingAmbiguous={result?.framingAmbiguous} notice={result?.notice}
+                    notice={result?.notice}
                     onRetry={() => setRetry(serialization?.request)} />}
         </div>
     );

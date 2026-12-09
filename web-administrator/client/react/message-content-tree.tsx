@@ -27,16 +27,14 @@ interface MessageContentTreeProps {
     body: string;
     serialized: SerializedTemplate | null | undefined;
     hidden: boolean;
-    framingAmbiguous?: boolean;
     notice?: string;
     onRetry: () => void;
 }
 
-export function MessageContentTree({ kind, body, serialized, hidden, framingAmbiguous, notice, onRetry }: MessageContentTreeProps) {
+export function MessageContentTree({ kind, body, serialized, hidden, notice, onRetry }: MessageContentTreeProps) {
     const tree = useMemo(() => parseContentTree(kind, body, serialized), [kind, body, serialized]);
     const failure = kind === 'hl7v2'
-        ? (framingAmbiguous ? 'The stored HL7v2 segment delimiter could not be determined. Open Text to inspect the payload.'
-            : 'The engine could not build this HL7v2 tree.')
+        ? 'The engine could not build this HL7v2 tree.'
         : 'This payload could not be parsed as ' + kind.toUpperCase() + '.';
 
     return (
@@ -48,7 +46,7 @@ export function MessageContentTree({ kind, body, serialized, hidden, framingAmbi
                 </>
                 : <div className="mt-note" role="status">
                     {failure}
-                    {kind === 'hl7v2' && !framingAmbiguous && <button className="btn btn-sm ml-2" type="button" onClick={onRetry}>Retry</button>}
+                    {kind === 'hl7v2' && <button className="btn btn-sm ml-2" type="button" onClick={onRetry}>Retry</button>}
                 </div>}
         </section>
     );
