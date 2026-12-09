@@ -34,6 +34,21 @@ function withRawStage(payload: string, dataType: string) {
         `<raw><content>${escapePayload(payload)}</content><dataType>${dataType}</dataType></raw>`);
 }
 
+const destination = { metaDataId: 1, connectorName: 'Test Sender', status: 'SENT' };
+const fixturesWithDestination = {
+    ...fixtures,
+    'GET /channels/c-started/messages': { list: { message: [{
+        ...row(12345), connectorMessages: { entry: [row(12345).connectorMessages.entry, { int: 1, connectorMessage: destination }] }
+    }] } }
+};
+
+function withDestinationResponse(message: string, response: string, dataType: string) {
+    return message.replace('</connectorMessages>', () => '<entry><int>1</int><connectorMessage>'
+        + `<metaDataId>1</metaDataId><connectorName>${destination.connectorName}</connectorName><status>SENT</status>`
+        + `<response><content>${escapePayload(response)}</content><dataType>${dataType}</dataType></response>`
+        + '</connectorMessage></entry></connectorMessages>');
+}
+
 test('the full-screen message tree filters XML fields and keeps the text view available', async ({ page }) => {
     const payload = '<order id="123"><items><item>alpha</item><item>beta</item></items><constructor>kept</constructor></order>';
     await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(payload, 'XML') });
@@ -85,9 +100,8 @@ test('the full-screen message tree filters XML fields and keeps the text view av
 test('the full-screen message tree inspects a JSON response body and falls back for malformed XML', async ({ page }) => {
     const response = '<response><status>SENT</status><statusMessage>Complete</statusMessage>'
         + '<message>{"items":[{"state":"accepted","count":9223372036854775807}]}</message></response>';
-    const message = withRawStage('<broken>', 'XML').replace('</connectorMessage>',
-        `<response><content>${response.replaceAll('<', '&lt;').replaceAll('>', '&gt;')}</content></response></connectorMessage>`);
-    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': message });
+    const message = withDestinationResponse(withRawStage('<broken>', 'XML'), response, 'JSON');
+    await mockEngine(page, { ...fixturesWithDestination, 'GET /channels/c-started/messages/12345': message });
     await page.goto('/messages/c-started');
     await page.getByText('12345', { exact: true }).click();
     await page.getByRole('button', { name: 'Full Screen' }).click();
@@ -98,9 +112,10 @@ test('the full-screen message tree inspects a JSON response body and falls back 
     await expect(dialog.locator('pre')).toContainText('<broken>');
     await dialog.getByRole('button', { name: 'Close' }).last().click();
 
+    await page.getByRole('cell', { name: destination.connectorName, exact: true }).click();
     await page.getByRole('tab', { name: 'Response', exact: true }).click();
     await page.getByRole('button', { name: 'Full Screen' }).click();
-    dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Response' });
+    dialog = page.getByRole('dialog', { name: 'Message 12345 — Test Sender — Response' });
     await dialog.getByRole('radio', { name: 'Tree View' }).click();
     await expect(dialog.getByText('Complete')).toBeVisible();
     const tree = dialog.getByRole('region', { name: 'Message tree' });
@@ -111,6 +126,7 @@ test('the full-screen message tree inspects a JSON response body and falls back 
     await expect(tree.getByText('statusMessage')).toHaveCount(0);
     await dialog.getByRole('button', { name: 'Close' }).last().click();
 
+    await page.getByRole('cell', { name: '12345', exact: true }).click();
     await page.getByRole('tab', { name: 'Processed Raw', exact: true }).click();
     await page.getByRole('button', { name: 'Full Screen' }).click();
     dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Processed Raw' });
@@ -350,68 +366,65 @@ test('a headerless HL7v2 segment keeps delimiters inside its values', async ({ p
     await expect(dialog.getByRole('gridcell', { name: 'mg/dL', exact: true })).toBeVisible();
 });
 
-test('a generated source ACK uses the response generation delimiter', async ({ page }) => {
-    const ack = 'MSH|^~\\&|RECV|FAC|TEST|SENDER|20261209115900||ACK^A01^ACK|20261209115900|P|2.5.1 MSA|AA|TREE001 ';
-    const response = '<response><status>SENT</status><statusMessage>HL7v2 ACK successfully generated.</statusMessage>'
-        + `<message>${escapePayload(ack)}</message></response>`;
-    const message = XML.replace('</connectorMessage>',
-        `<response><content>${escapePayload(response)}</content></response></connectorMessage>`);
-    const payloads: string[] = [];
-    await mockEngine(page, {
-        ...fixtures,
-        'GET /channels/c-started/messages/12345': message,
-        'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
-            transformer: { inboundProperties: {
-                responseGenerationProperties: { segmentDelimiter: '0x20' },
-                deserializationProperties: { segmentDelimiter: '\\r' }
-            } }
-        } } },
-        'POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D0x20%0AconvertLineBreaks%3Dfalse': (req: { postData: () => string }) => {
-            payloads.push(req.postData());
-            return { format: 'xml', data: '<HL7Message><MSA><MSA.1><MSA.1.1>AA</MSA.1.1></MSA.1></MSA></HL7Message>' };
-        }
-    });
-    await page.goto('/messages/c-started');
-    await page.getByText('12345', { exact: true }).click();
-    await page.getByRole('tab', { name: 'Response', exact: true }).click();
-    await page.getByRole('button', { name: 'Full Screen' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Response' });
-    await dialog.getByRole('radio', { name: 'Tree View' }).click();
-    await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('MSA.1');
-    await expect(dialog.getByRole('gridcell', { name: 'AA', exact: true })).toBeVisible();
-    expect(payloads).toEqual([ack]);
-});
-
-test('the source response tree recognizes an ACK with an alternate field separator', async ({ page }) => {
-    // An OIE 4.6.0 ACK preserves the incoming field separator. The stored source
-    // Response has no dataType, even when the raw stage has one.
-    const ack = 'MSH_^~\\&_RECV_FAC_TEST_SENDER_20261209__ACK^A01^ACK_20261209_P_2.5.1\rMSA_AA_TREE001';
+test('a typed HL7v2 destination response uses the configured input settings', async ({ page }) => {
+    const ack = 'MSH_^~\\&_RECV_FAC_TEST_SENDER_20261209__ACK^A01^ACK_20261209_P_2.5.1#MSA_AA_TREE001';
     const response = `<response><status>SENT</status><message>${escapePayload(ack)}</message></response>`;
-    const message = XML.replace('</connectorMessage>',
-        `<response><content>${escapePayload(response)}</content></response></connectorMessage>`);
     const payloads: string[] = [];
     await mockEngine(page, {
-        ...fixtures,
-        'GET /channels/c-started/messages/12345': message,
-        'GET /channels/c-started': { __status: 403 },
-        'POST /datatypes/_serialize?dataType=HL7V2&props=convertLineBreaks%3Dfalse': (req: { postData: () => string }) => {
+        ...fixturesWithDestination,
+        'GET /channels/c-started/messages/12345': withDestinationResponse(XML, response, 'HL7V2'),
+        'GET /channels/c-started': '<channel><id>c-started</id><destinationConnectors><connector><metaDataId>1</metaDataId>'
+            + '<responseTransformer><inboundProperties><serializationProperties>'
+            + '<segmentDelimiter>#</segmentDelimiter><convertLineBreaks>false</convertLineBreaks>'
+            + '</serializationProperties></inboundProperties></responseTransformer></connector></destinationConnectors></channel>',
+        'POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D%23%0AconvertLineBreaks%3Dfalse': (req: { postData: () => string }) => {
             payloads.push(req.postData());
             return { format: 'xml', data: '<HL7Message><MSA><MSA.1><MSA.1.1>AA</MSA.1.1></MSA.1></MSA></HL7Message>' };
         }
     });
     await page.goto('/messages/c-started');
-    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('cell', { name: destination.connectorName, exact: true }).click();
     await page.getByRole('tab', { name: 'Response', exact: true }).click();
     await page.getByRole('button', { name: 'Full Screen' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Response' });
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Test Sender — Response' });
     await dialog.getByRole('radio', { name: 'Tree View' }).click();
     await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('MSA.1');
     await expect(dialog.getByRole('gridcell', { name: 'AA', exact: true })).toBeVisible();
-    await expect(dialog.getByText('Using the default HL7v2 segment delimiter. The channel settings are unavailable.')).toBeVisible();
     expect(payloads).toEqual([ack]);
 });
 
-test('the full-screen tree preserves missing HL7v2 component and subcomponent positions', async ({ page }) => {
+test('RAW and untyped responses stay in Text even when their bodies look structured', async ({ page }) => {
+    // OIE 4.6.0 stores source Response without a dataType, including generated ACKs.
+    const ack = 'MSH_^~\\&_RECV_FAC_TEST_SENDER_20261209__ACK^A01^ACK_20261209_P_2.5.1\rMSA_AA_TREE001';
+    const sourceResponse = '<response><status>SENT</status><statusMessage>HL7v2 ACK successfully generated.</statusMessage>'
+        + `<message>${escapePayload(ack)}</message></response>`;
+    const message = XML.replace('</connectorMessage>', () => `<response><content>${escapePayload(sourceResponse)}</content></response></connectorMessage>`);
+    const rawResponse = '<response><status>SENT</status><message>{"items":[1]}</message></response>';
+    const serializerCalls: string[] = [];
+    page.on('request', request => {
+        if (new URL(request.url()).pathname.endsWith('/datatypes/_serialize')) serializerCalls.push(request.url());
+    });
+    await mockEngine(page, {
+        ...fixturesWithDestination,
+        'GET /channels/c-started/messages/12345': withDestinationResponse(message, rawResponse, 'RAW')
+    });
+    await page.goto('/messages/c-started');
+    for (const [cell, connector, expectedText] of [
+        ['12345', 'Source', 'MSA_AA_TREE001'],
+        [destination.connectorName, destination.connectorName, '"items"']
+    ]) {
+        await page.getByRole('cell', { name: cell, exact: true }).click();
+        await page.getByRole('tab', { name: 'Response', exact: true }).click();
+        await page.getByRole('button', { name: 'Full Screen' }).click();
+        const dialog = page.getByRole('dialog', { name: `Message 12345 — ${connector} — Response` });
+        await expect(dialog.locator('pre')).toContainText(expectedText);
+        await expect(dialog.getByRole('radio', { name: 'Tree View' })).toHaveCount(0);
+        await page.keyboard.press('Escape');
+    }
+    expect(serializerCalls).toEqual([]);
+});
+
+test('XML-typed HL7Message payloads show their literal node hierarchy', async ({ page }) => {
     const transformed = SERIALIZED_HL7.replace('<PID.5.2>PERSON</PID.5.2>',
         '<PID.5.3><PID.5.3.2>PERSON</PID.5.3.2></PID.5.3>');
     const message = XML.replace(/<transformed>[\s\S]*?<\/transformed>/, () =>
@@ -425,8 +438,12 @@ test('the full-screen tree preserves missing HL7v2 component and subcomponent po
     await dialog.getByRole('radio', { name: 'Tree View' }).click();
     const tree = dialog.getByRole('region', { name: 'Message tree' });
     await tree.getByRole('searchbox', { name: 'Filter fields' }).fill('PID.');
-    await expect(tree.getByRole('gridcell', { name: 'SAMPLE^^&PERSON', exact: true })).toBeVisible();
-    await expect(tree.getByRole('gridcell', { name: 'PID.1.1', exact: true })).toHaveCount(0);
+    await expect(tree.getByRole('gridcell', { name: 'PID.1.1', exact: true })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'PID.5', exact: true })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'PID.5.3.2', exact: true })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'PERSON', exact: true })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'SAMPLE^^&PERSON', exact: true })).toHaveCount(0);
+    await expect(tree.getByRole('columnheader', { name: 'Name', exact: true })).toHaveCount(0);
 });
 
 test('message XML preserves the real engine fixture and nested map contract', async ({ page }) => {

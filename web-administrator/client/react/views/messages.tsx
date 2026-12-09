@@ -851,7 +851,7 @@ interface StoredHl7Tree {
 type SerializationRequest = Promise<StoredHl7Tree | null>;
 type LoadSerialization = (previous?: SerializationRequest) => SerializationRequest;
 
-function hl7StageProperties(connector: WireConnector | undefined, isSource: boolean, stage: string, generatedAck: boolean) {
+function hl7StageProperties(connector: WireConnector | undefined, isSource: boolean, stage: string) {
     const transformer = connector?.transformer;
     const responseTransformer = connector?.responseTransformer;
     if (stage === 'response' && !isSource) return responseTransformer?.inboundProperties?.serializationProperties;
@@ -863,8 +863,7 @@ function hl7StageProperties(connector: WireConnector | undefined, isSource: bool
     if (stage === 'encoded' || stage === 'sent') {
         outputProperties = transformer?.outboundProperties?.deserializationProperties;
     } else if (stage === 'response') {
-        outputProperties = generatedAck ? transformer?.inboundProperties?.responseGenerationProperties
-            : transformer?.inboundProperties?.deserializationProperties;
+        outputProperties = transformer?.inboundProperties?.deserializationProperties;
     } else if (stage === 'processedResponse' && !isSource) {
         outputProperties = responseTransformer?.outboundProperties?.deserializationProperties;
     } else {
@@ -874,7 +873,7 @@ function hl7StageProperties(connector: WireConnector | undefined, isSource: bool
     return { segmentDelimiter, convertLineBreaks: false };
 }
 
-async function serializeStoredHl7(body: string, channelId: string, connectorId: number, stage: string, generatedAck: boolean): SerializationRequest {
+async function serializeStoredHl7(body: string, channelId: string, connectorId: number, stage: string): SerializationRequest {
     try {
         const assertSession = captureEngineSession();
         let channel: WireChannel | null;
@@ -889,7 +888,7 @@ async function serializeStoredHl7(body: string, channelId: string, connectorId: 
         const isSource = connectorId === 0;
         const connector = isSource ? channel?.sourceConnector
             : destinationsOf(channel).find(item => Number(item.metaDataId) === connectorId);
-        const props = hl7StageProperties(connector, isSource, stage, generatedAck);
+        const props = hl7StageProperties(connector, isSource, stage);
         const serialized = await serializeTemplate('HL7V2', props, body);
         assertSession();
         const notice = connector ? undefined : 'Using the default HL7v2 segment delimiter. The channel settings are unavailable.';
@@ -917,6 +916,20 @@ const CONTENT_VIEW_OPTIONS = [
     { value: 'tree', label: 'Tree View' }
 ];
 
+function storedTreeKind(dataType: string | null | undefined) {
+    switch (dataType?.toUpperCase()) {
+        case 'XML':
+        case 'HL7V3':
+            return 'xml';
+        case 'JSON':
+            return 'json';
+        case 'HL7V2':
+            return 'hl7v2';
+        default:
+            return null;
+    }
+}
+
 /* Highlighted content viewer with optional pretty-printing and HL7v2 tooltips.
    renderHighlighted paints imperatively into the <pre> behind a ref. */
 function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScreen, treeEligible = true,
@@ -925,15 +938,10 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
     // body shows only the inner message payload (often empty).
     const env = useMemo(() => responseEnvelope ? parseResponse(content) : null, [content, responseEnvelope]);
     const body = env ? (env.message || '') : content;
-    const generatedAck = env?.statusMessage === 'HL7v2 ACK successfully generated.'
-        || env?.statusMessage === 'HL7v2 NACK successfully generated.';
     const kind = detectType(body, dataType);
-    // Some stages already hold XML or JSON. Inspect the displayed content
-    // before using the connector's data-type hint, as Swing does for highlighting.
-    const detected = detectType(body);
-    const treeKind = detected === 'xml' || detected === 'json' ? detected : kind;
-    const allowTree = fullScreen && treeEligible && treeKind !== 'text' && body.trim() !== ''
-        && (!responseEnvelope || env !== null);
+    const treeKind = storedTreeKind(dataType);
+    const hasBody = body.trim() !== '' && (!responseEnvelope || env !== null);
+    const allowTree = fullScreen && treeEligible && treeKind !== null && hasBody;
     const [view, setView] = useState('text');
     const [visitedTree, setVisitedTree] = useState(false);
     const loadSerialization = useMemo<LoadSerialization>(() => {
@@ -941,10 +949,10 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
         let request: SerializationRequest | undefined;
         return previous => {
             // Replace only the request whose result the operator is retrying.
-            if (!request || request === previous) request = serializeStoredHl7(body, channelId, connectorId, stage, generatedAck);
+            if (!request || request === previous) request = serializeStoredHl7(body, channelId, connectorId, stage);
             return request;
         };
-    }, [body, channelId, connectorId, stage, generatedAck, sharedSerialization]);
+    }, [body, channelId, connectorId, stage, sharedSerialization]);
     const [serialization, setSerialization] = useState<{
         load: LoadSerialization;
         request: SerializationRequest;
@@ -969,14 +977,14 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
 
     // The same HL7 serialization supplies tooltips and the tree in the popout.
     useEffect(() => {
-        if (kind !== 'hl7v2' || !body.trim()) return;
+        if (treeKind !== 'hl7v2' || !treeEligible || !hasBody) return;
         let stale = false;
         const request = loadSerialization(retry);
         request.then(result => {
             if (!stale) setSerialization({ load: loadSerialization, request, result });
         });
         return () => { stale = true; };
-    }, [kind, body, loadSerialization, retry]);
+    }, [treeKind, treeEligible, hasBody, loadSerialization, retry]);
 
     return (
         <div className="flex flex-col min-h-0 h-full">
