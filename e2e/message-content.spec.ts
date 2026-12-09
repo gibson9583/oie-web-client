@@ -174,6 +174,7 @@ test('the full-screen HL7v2 tree reuses serialization and retries through Web Su
     await mockEngine(page, {
         ...fixtures,
         'GET /channels/c-started/messages/12345': withRawStage(hl7, 'HL7V2'),
+        'GET /channels/c-started': { __status: 403 },
         'GET /webplugins': { __status: 404 },
         'GET /extensions/websupport/webplugins': [],
         'POST /extensions/websupport/datatypes/_serialize?dataType=HL7V2': async (req: { postData: () => string }) => {
@@ -202,6 +203,7 @@ test('the full-screen HL7v2 tree reuses serialization and retries through Web Su
     await dialog.getByRole('radio', { name: 'Tree View' }).click();
     await dialog.getByRole('button', { name: 'Retry', exact: true }).click();
     const tree = dialog.getByRole('region', { name: 'Message tree' });
+    await expect(tree.getByText('Parsed with engine defaults because the channel settings are unavailable.')).toBeVisible();
     await tree.getByRole('searchbox', { name: 'Filter fields' }).fill('Patient Name');
     await expect(tree.getByRole('gridcell', { name: 'SAMPLE^PERSON', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
@@ -292,30 +294,52 @@ test('strict Encoded HL7v2 uses HAPI framing even with a custom outbound delimit
     expect(requests).toEqual([encoded]);
 });
 
-test('the HL7v2 tree leaves historical messages in Text when saved framing conflicts', async ({ page }) => {
-    const ack = 'MSH|^~\\&|RECV|FAC|TEST|SENDER|20261209||ACK^A01^ACK|CONTROL|P|2.5.1#MSA|AA|TREE001#';
-    const serializerCalls: string[] = [];
-    page.on('request', request => {
-        if (new URL(request.url()).pathname.endsWith('/datatypes/_serialize')) serializerCalls.push(request.url());
+for (const { name, body, convertLineBreaks, data, patientName } of [
+    {
+        name: 'lets the engine parse CRLF with line break conversion off',
+        body: '\r\nPID|1||||SAMPLE^PERSON\r\n',
+        convertLineBreaks: false,
+        data: SERIALIZED_HL7,
+        patientName: 'SAMPLE^PERSON'
+    },
+    {
+        name: 'labels the current parse of historical mixed framing',
+        body: '\rPID|1||||SAMPLE^PERSON#NTE|1||follow-up',
+        convertLineBreaks: true,
+        // With the currently saved CR delimiter, OIE 4.6.0 reads the old # boundary as data.
+        data: SERIALIZED_HL7.replace('PERSON</PID.5.2></PID.5>', 'PERSON#NTE</PID.5.2></PID.5>'
+            + '<PID.6><PID.6.1>1</PID.6.1></PID.6><PID.7/><PID.8><PID.8.1>follow-up</PID.8.1></PID.8>'),
+        patientName: 'SAMPLE^PERSON#NTE'
+    }
+]) {
+    test(`the HL7v2 tree ${name}`, async ({ page }) => {
+        const raw = 'MSH|^~\\&|TEST|SENDER|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1' + body;
+        const payloads: string[] = [];
+        await mockEngine(page, {
+            ...fixtures,
+            'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2'),
+            'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
+                transformer: { inboundProperties: { serializationProperties: { segmentDelimiter: '\\r', convertLineBreaks } } }
+            } } },
+            [`POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D%5Cr%0AconvertLineBreaks%3D${convertLineBreaks}`]:
+                (req: { postData: () => string }) => {
+                    payloads.push(req.postData());
+                    return { format: 'xml', data };
+                }
+        });
+        await page.goto('/messages/c-started');
+        await page.getByText('12345', { exact: true }).click();
+        await page.getByRole('button', { name: 'Full Screen' }).click();
+        const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+        await dialog.getByRole('radio', { name: 'Tree View' }).click();
+        await expect(dialog.getByText('Parsed with current channel settings. Historical messages may have used different settings.')).toBeVisible();
+        await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('PID.5');
+        await expect(dialog.getByRole('gridcell', { name: patientName, exact: true })).toBeVisible();
+        await dialog.getByRole('radio', { name: 'Text', exact: true }).click();
+        await expect(dialog.locator('pre')).toHaveText(raw);
+        expect(payloads).toEqual([raw]);
     });
-    await mockEngine(page, {
-        ...fixtures,
-        'GET /channels/c-started/messages/12345': withRawStage(ack, 'HL7V2'),
-        'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
-            transformer: { inboundProperties: { serializationProperties: { segmentDelimiter: '\\r', convertLineBreaks: false } } }
-        } } }
-    });
-    await page.goto('/messages/c-started');
-    await page.getByText('12345', { exact: true }).click();
-    await page.getByRole('button', { name: 'Full Screen' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
-    await dialog.getByRole('radio', { name: 'Tree View' }).click();
-    await expect(dialog.getByRole('status')).toContainText('segment boundaries do not match');
-    await expect(dialog.getByRole('grid')).toHaveCount(0);
-    await dialog.getByRole('radio', { name: 'Text', exact: true }).click();
-    await expect(dialog.locator('pre')).toHaveText(ack);
-    expect(serializerCalls).toEqual([]);
-});
+}
 
 test('the HL7v2 tree keeps a hyphenated MSH facility in a CR-delimited message', async ({ page }) => {
     const raw = 'MSH|^~\\&|TEST|ACME-LAB|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1\rPID|1||||SAMPLE^PERSON';
@@ -405,7 +429,7 @@ test('a configured custom HL7v2 delimiter preserves punctuation in field values'
     expect(payloads).toEqual([raw]);
 });
 
-test('a historical headerless HL7v2 message warns when its framing is uncertain', async ({ page }) => {
+test('a historical headerless HL7v2 message displays the current engine parse', async ({ page }) => {
     const raw = 'OBX|1|ST|CODE||LAB|mg/dL|||||F#NTE|1||comment';
     const payloads: string[] = [];
     await mockEngine(page, {
@@ -426,7 +450,7 @@ test('a historical headerless HL7v2 message warns when its framing is uncertain'
     const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
     await dialog.getByRole('radio', { name: 'Tree View' }).click();
     await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('OBX.11');
-    await expect(dialog.getByText('The segment boundaries of this headerless HL7v2 message could not be verified.', { exact: false })).toBeVisible();
+    await expect(dialog.getByText('Parsed with current channel settings. Historical messages may have used different settings.')).toBeVisible();
     await expect(dialog.getByRole('gridcell', { name: 'F#NTE', exact: true })).toBeVisible();
     expect(payloads).toEqual([raw]);
     await dialog.getByRole('radio', { name: 'Text', exact: true }).click();

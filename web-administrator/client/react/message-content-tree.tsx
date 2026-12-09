@@ -25,16 +25,13 @@ interface MessageContentTreeProps {
     body: string;
     serialized: SerializedTemplate | null | undefined;
     hidden: boolean;
-    framingMismatch?: boolean;
     notice?: string;
     onRetry: () => void;
 }
 
-export function MessageContentTree({ kind, body, serialized, hidden, framingMismatch, notice, onRetry }: MessageContentTreeProps) {
+export function MessageContentTree({ kind, body, serialized, hidden, notice, onRetry }: MessageContentTreeProps) {
     const tree = useMemo(() => parseContentTree(kind, body, serialized), [kind, body, serialized]);
-    const failure = framingMismatch
-        ? 'The stored HL7v2 segment boundaries do not match the available channel settings. Use Text to inspect this message.'
-        : kind === 'hl7v2'
+    const failure = kind === 'hl7v2'
         ? 'The engine could not build this HL7v2 tree.'
         : 'This payload could not be parsed as ' + kind.toUpperCase() + '.';
 

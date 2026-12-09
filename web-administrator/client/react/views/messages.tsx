@@ -74,7 +74,6 @@ import { messageImportDialog } from './message-import-dialog.js';
 import { readMessageFiles } from '../../core/message-import-files.js';
 import { usePaletteContext } from '../palette-context.js';
 import { MessageContentTree } from '../message-content-tree.js';
-import { storedHl7Framing } from '../stored-hl7.js';
 
 /* Criteria-panel width below which the criteria fold into the Filters popover. */
 const CRITERIA_INLINE_MIN = 760;
@@ -847,8 +846,7 @@ function sameStageRef(a: any, b: any) {
 
 interface StoredHl7Tree {
     serialized: SerializedTemplate | null;
-    framingMismatch?: boolean;
-    notice?: string;
+    notice: string;
 }
 type SerializationRequest = Promise<StoredHl7Tree | null>;
 type LoadSerialization = (previous?: SerializationRequest) => SerializationRequest;
@@ -871,7 +869,8 @@ function hl7StageProperties(connector: WireConnector | undefined, isSource: bool
     } else {
         return transformer?.inboundProperties?.serializationProperties;
     }
-    const { segmentDelimiter, useStrictParser } = (outputProperties ?? {}) as {
+    if (!outputProperties || !Object.keys(outputProperties).length) return undefined;
+    const { segmentDelimiter, useStrictParser } = outputProperties as {
         segmentDelimiter?: string; useStrictParser?: boolean | string;
     };
     // Strict output comes from HAPI's encoder, which writes CR regardless of
@@ -898,13 +897,13 @@ async function serializeStoredHl7(body: string, channelId: string, connectorId: 
         const connector = isSource ? channel?.sourceConnector
             : destinationsOf(channel).find(item => Number(item.metaDataId) === connectorId);
         const props = hl7StageProperties(connector, isSource, stage);
-        const framing = storedHl7Framing(body, props);
-        if (framing === 'mismatch') return { serialized: null, framingMismatch: true };
+        // Stored content has no parser settings snapshot. Use the engine's
+        // parse of the original body and tell the operator which settings it used.
         const serialized = await serializeTemplate('HL7V2', props, body);
         assertSession();
-        const notice = framing === 'uncertain'
-            ? 'The segment boundaries of this headerless HL7v2 message could not be verified. Check the original message in Text.'
-            : connector ? undefined : 'Using the default HL7v2 segment delimiter. The channel settings are unavailable.';
+        const notice = props && Object.keys(props).length
+            ? 'Parsed with current channel settings. Historical messages may have used different settings.'
+            : 'Parsed with engine defaults because the channel settings are unavailable.';
         return { serialized, notice };
     } catch {
         return null;
@@ -1035,7 +1034,7 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
             <pre className="content-pre flex-1 min-h-[108px] max-h-none m-2.5" ref={preRef} hidden={showTree} />
             {allowTree && visitedTree &&
                 <MessageContentTree kind={treeKind} body={body} serialized={serialized} hidden={!showTree}
-                    framingMismatch={result?.framingMismatch} notice={result?.notice}
+                    notice={result?.notice}
                     onRetry={() => setRetry(serialization?.request)} />}
         </div>
     );
