@@ -1,6 +1,6 @@
 import { describeTargets } from '../action-targets.js';
 import { loadErrorMessage } from '../load-error.js';
-import { channelEditState, loadChannelForEdit } from '../../core/channel-save.js';
+import { channelEditState, loadChannelForEdit, savedChannelXml } from '../../core/channel-save.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
 import { channelEditorOrigin } from '../channel-editor-return.js';
 import { persistChannelEdits, confirmLibraryOverwrite, channelSessionActive } from '../channel-persistence.js';
@@ -2872,7 +2872,18 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         let assertSession: () => void;
         try { assertSession = captureEngineSession(); } catch { return; }
         try {
-            await saveFile(`${channel.name || channel.id}.json`, 'application/json', () => JSON.stringify({ channel }, null, 2), assertSession);
+            const sessionActive = channelSessionActive();
+            const current = () => sessionActive() && mountedRef.current && store.getState('editingChannel') === channel;
+            if (isDirty()) {
+                if (!platform.checkTask('channelEdit', 'doSaveChannel')) throw new Error('Saving this channel before export requires Save Channel permission.');
+                const agreed = await confirmDialog('Export Channel', 'Save your changes before exporting this channel?', { okLabel: 'Save and Export' });
+                if (!agreed || !current() || !await save()) return;
+            }
+            const { exportSavedChannel } = await import('./channels.js');
+            if (current()) await exportSavedChannel(channel, () => {
+                assertSession();
+                if (!current()) throw new Error('Channel editor closed');
+            }, savedChannelXml(channel));
         } catch (e: any) {
             try { assertSession(); } catch { return; }
             toast(`Export failed: ${e.message}`, 'error');

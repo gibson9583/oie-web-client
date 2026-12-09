@@ -16,11 +16,11 @@
  * attributes and any properties contributed by server-side plugins.
  */
 import * as oie from './oie.js';
-import { channelTagElements, parseChannelXml, parseChannelListXml } from './channel-xml.js';
+import { channelScalar, channelTagElements, parseChannelXml, parseChannelListXml } from './channel-xml.js';
 import { requiresXStreamCharacterReferences, toXStreamXml } from './xstream-xml.js';
 import { API_BASE } from './deployment.js';
 import { engineFetch, assertEngineResponse, captureEngineSession } from './engine-fetch.js';
-import { parseMessageDocument, parseMessageXml, parseMessageListXml } from './message-xml.js';
+import { parseMessageDocument, parseMessageXml, parseMessageListXml, readXStreamElement } from './message-xml.js';
 const BASE = API_BASE;
 const listeners = { sessionExpired: [], engineUnknown: [] };
 let sessionExpiredFired = false;
@@ -309,12 +309,13 @@ export function post(path, body, { params, contentType = 'application/json', wra
     if (body !== undefined && body !== null && typeof body !== 'string' && !(body instanceof FormData)) {
         payload = stringifyEngineJson(wrapKey ? { [wrapKey]: body } : body);
     }
-    return send(BASE + path + qs(params), {
+    const response = send(BASE + path + qs(params), {
         method: 'POST',
         headers: headers(body instanceof FormData ? undefined : contentType, accept),
         credentials: 'same-origin',
         body: payload ?? null
     }, { raw, noAuthHandler, timeoutMs });
+    return raw && accept === 'application/xml' ? response.then(nativeXmlText) : response;
 }
 export function put(path, body, { params, contentType = 'application/json', wrapKey, accept, raw, timeoutMs } = {}) {
     let payload = body;
@@ -331,14 +332,22 @@ export function put(path, body, { params, contentType = 'application/json', wrap
    consume raw application/xml bodies. These helpers skip all client-side
    (de)serialization so import/export round-trips are byte-faithful. */
 export async function getXml(path, params, opts) {
-    const xml = await send(BASE + path + qs(params), {
-        method: 'GET',
+    const ids = params?.channelId;
+    const batch = path === '/channels' && Array.isArray(ids) && ids.length > 100;
+    const url = batch ? '/channels/_getChannels' + qs({ ...params, channelId: undefined }) : path + qs(params);
+    const xml = await send(BASE + url, {
+        method: batch ? 'POST' : 'GET',
+        body: batch ? toXStreamXml('set', { string: ids }, 'channel IDs') : undefined,
         headers: {
             'Accept': 'application/xml',
+            ...(batch ? { 'Content-Type': 'application/xml' } : {}),
             'X-Requested-With': 'OpenIntegrationEngine-WebAdmin'
         },
         credentials: 'same-origin'
     }, { ...opts, raw: true });
+    return nativeXmlText(xml);
+}
+function nativeXmlText(xml) {
     // ObjectXMLSerializer retries cyclic graphs in reference mode after writing
     // this delimiter. The same bytes inside CDATA, comments or PIs are data.
     const restart = '|__>==INVALID==<__|';
@@ -487,17 +496,19 @@ const hasResponseName = (value, test, parent = '') => Array.isArray(value)
     : !!value && typeof value === 'object' && Object.entries(value).some(([key, child]) => responseName(key, parent) && test(child) || hasResponseName(child, test, key));
 // Preserve native character references wherever they occur in a channel,
 // including scripts and extension settings carried through an unrelated edit.
-function needsNativeChannelXml(value) {
+function needsNativeXml(value) {
     if (typeof value === 'string')
         return requiresXStreamCharacterReferences(value);
-    return value != null && typeof value === 'object' && Object.values(value).some(needsNativeChannelXml);
+    return value != null && typeof value === 'object' && Object.values(value).some(needsNativeXml);
 }
 function channelWire(channel) {
-    const body = oie.encodeChannelTemplates(cloneJson(channel));
+    const body = typeof channel === 'string' ? parseChannelXml(channel) : oie.encodeChannelTemplates(cloneJson(channel));
     if (hasResponseName(body, value => typeof value === 'string' && /[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/u.test(value))) {
         throw new Error('This response name contains a character the engine cannot reload. Choose a different response name.');
     }
-    if (!needsNativeChannelXml(body))
+    if (typeof channel === 'string')
+        return { body: channel, options: { contentType: 'application/xml' } };
+    if (!needsNativeXml(body))
         return { body, options: { wrapKey: 'channel' } };
     return { body: toXStreamXml('channel', body, 'channel', { allowXStreamCharacterReferences: true }),
         options: { contentType: 'application/xml' } };
@@ -577,11 +588,15 @@ export const channels = {
     // Transformer templates are base64-wrapped on the wire (engine
     // Base64StringConverter); decode on read and re-encode a clone on write so
     // the in-memory channel keeps plain-text templates. See oie.ts.
-    async get(channelId) {
+    async get(channelId, captureXml) {
         const assertSession = captureEngineSession();
         const xml = await getXml(`/channels/${enc(channelId)}`);
         assertSession();
-        return xml ? oie.decodeChannelTemplates(parseChannelXml(xml)) : null;
+        if (!xml)
+            return null;
+        const channel = oie.decodeChannelTemplates(parseChannelXml(xml));
+        captureXml?.(xml);
+        return channel;
     },
     tags: (channelId) => getXml(`/channels/${enc(channelId)}`).then(xml => parseChannelTagsXml(xml, channelId)),
     create: (channel) => {
@@ -606,11 +621,26 @@ export const channels = {
     setEnabled: (channelId, enabled) => post(`/channels/${enc(channelId)}/enabled/${enabled}`),
     setInitialState: (channelId, state) => post(`/channels/${enc(channelId)}/initialState/${state}`)
 };
+function engineFormPart(root, value) {
+    if (needsNativeXml(value)) {
+        const xml = toXStreamXml(root, value, 'backup', { allowXStreamCharacterReferences: true });
+        return new Blob([xml], { type: 'application/xml' });
+    }
+    return new Blob([stringifyEngineJson({ [root]: value })], { type: 'application/json' });
+}
 export const channelGroups = {
-    list: () => get('/channelgroups').then(v => asList(v, 'channelGroup')),
+    list: async () => {
+        const root = parseMessageDocument(await getXml('/channelgroups')).documentElement;
+        const groups = root.tagName === 'channelGroup' ? [root] : [...root.children];
+        if ((root.tagName !== 'channelGroup' && root.tagName !== 'list')
+            || groups.some(group => group.tagName !== 'channelGroup' || !group.querySelector(':scope > id')?.textContent)) {
+            throw new Error('Engine returned invalid channel group XML.');
+        }
+        return groups.map(group => readXStreamElement(group, (node, value) => node.parentElement === group && node.tagName === 'revision' ? Number(value) : channelScalar(node, value)));
+    },
     bulkUpdate: (groups, removedIds = [], override = false) => {
         const form = new FormData();
-        form.append('channelGroups', new Blob([stringifyEngineJson({ set: { channelGroup: groups } })], { type: 'application/json' }));
+        form.append('channelGroups', engineFormPart('set', { channelGroup: groups }));
         form.append('removedChannelGroupIds', new Blob([stringifyEngineJson({ set: { string: removedIds } })], { type: 'application/json' }));
         return post('/channelgroups/_bulkUpdate', form, { params: { override } });
     }
@@ -840,11 +870,10 @@ export const codeTemplates = {
     updateLibraries: (libraries, override = true) => put('/codeTemplateLibraries', { codeTemplateLibrary: libraries }, { wrapKey: 'list', params: { override } }),
     bulkUpdate: (libraries, updatedCodeTemplates = [], removedLibraryIds = [], removedCodeTemplateIds = [], override = true) => {
         const form = new FormData();
-        const part = (name, value) => form.append(name, new Blob([stringifyEngineJson(value)], { type: 'application/json' }));
-        part('libraries', { list: { codeTemplateLibrary: libraries } });
-        part('updatedCodeTemplates', { list: { codeTemplate: updatedCodeTemplates } });
-        part('removedLibraryIds', { set: { string: removedLibraryIds } });
-        part('removedCodeTemplateIds', { set: { string: removedCodeTemplateIds } });
+        form.append('libraries', engineFormPart('list', { codeTemplateLibrary: libraries }));
+        form.append('updatedCodeTemplates', engineFormPart('list', { codeTemplate: updatedCodeTemplates }));
+        form.append('removedLibraryIds', engineFormPart('set', { string: removedLibraryIds }));
+        form.append('removedCodeTemplateIds', engineFormPart('set', { string: removedCodeTemplateIds }));
         return post('/codeTemplateLibraries/_bulkUpdate', form, { params: { override } });
     }
 };

@@ -321,7 +321,8 @@ const TEMPLATE_KEYS = ['inboundTemplate', 'outboundTemplate'] as const;
 
 function b64DecodeUtf8(b64: unknown): string {
     const bin = atob(String(b64).replace(/\s+/g, ''));
-    return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+    // Match the engine's UTF-8 string conversion, which preserves a leading U+FEFF.
+    return new TextDecoder('utf-8', { ignoreBOM: true }).decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
 }
 
 function b64EncodeUtf8(str: string): string {

@@ -78,7 +78,7 @@ async function setup(page: Page, channels: any[] = [], overrides: Record<string,
             return { codeTemplateLibrarySaveResult: { librariesSuccess: true, overrideNeeded: false, codeTemplateResults: {} } };
         },
         'PUT /channels/*': (request: any) => { events.push('import'); writes.push(request.postDataJSON().channel); return true; },
-        'POST /channels': (request: any) => { events.push('clone'); writes.push(request.postDataJSON().channel); return true; },
+        'POST /channels': (request: any) => { events.push('create'); writes.push(request.postDataJSON().channel); return true; },
         ...overrides,
     });
     await page.goto('/channels');
@@ -87,12 +87,15 @@ async function setup(page: Page, channels: any[] = [], overrides: Record<string,
 }
 
 for (const wrapped of [false, true]) {
-    test(`JSON channel import normalizes all Delimited sides before PUT (${wrapped ? 'wrapped' : 'bare'})`, async ({ page }) => {
+    test(`JSON channel import normalizes all Delimited sides when the draft is saved (${wrapped ? 'wrapped' : 'bare'})`, async ({ page }) => {
         const { writes } = await setup(page);
         const channel = legacyChannel();
         if (!wrapped) channel.destinationConnectors.connector = channel.destinationConnectors.connector[0];
         await importFile(page, channel, wrapped);
-        await expect(page.getByText('Imported delimited.json', { exact: true })).toBeVisible();
+        await expect(page).toHaveURL(/\/channels\/copy-delimited\/edit/);
+        expect(writes).toHaveLength(0);
+        await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+        await expect(page.getByText('Saved Legacy Delimited', { exact: true })).toBeVisible();
         expect(writes).toHaveLength(1);
         expect(Array.isArray(writes[0].destinationConnectors.connector)).toBe(wrapped);
         expectNormalized(writes[0]);
@@ -113,8 +116,11 @@ test('invalid JSON response arrays prevent library writes; corrected import can 
     channel.destinationConnectors.connector[0].responseTransformer.outboundProperties.deserializationProperties.columnWidths = null;
     await importFile(page, channel);
     await page.getByRole('dialog', { name: 'Import Channel', exact: true }).getByRole('button', { name: 'Yes', exact: true }).click();
-    await expect(page.getByText('Imported delimited.json', { exact: true })).toBeVisible();
-    expect(events).toEqual(['library', 'import']);
+    await expect(page).toHaveURL(/\/channels\/copy-delimited\/edit/);
+    expect(events).toEqual(['library']);
+    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    await expect(page.getByText('Saved Legacy Delimited', { exact: true })).toBeVisible();
+    expect(events).toEqual(['library', 'create']);
     expectNormalized(writes[0]);
     expect(writes[0].exportData).not.toHaveProperty('codeTemplateLibraries');
 });
@@ -137,19 +143,24 @@ test('JSON import remains session-bound while awaiting bundled-library choice', 
 
 test('failed JSON channel write retries with the same normalized payload', async ({ page }) => {
     const attempts: any[] = [];
-    await setup(page, [], { 'PUT /channels/*': (request: any) => {
+    await setup(page, [], { 'POST /channels': (request: any) => {
         attempts.push(request.postDataJSON().channel);
         return attempts.length === 1 ? { __status: 500, body: 'channel write failed' } : true;
     } });
     const channel = legacyChannel();
     await importFile(page, channel);
+    const save = page.getByRole('button', { name: 'Save Changes', exact: true });
+    await save.click();
     const error = page.getByRole('dialog', { name: 'Error', exact: true });
     await expect(error).toContainText('channel write failed');
     await error.getByRole('button', { name: 'Close', exact: true }).last().click();
-    await importFile(page, channel);
-    await expect(page.getByText('Imported delimited.json', { exact: true })).toBeVisible();
+    await save.click();
+    await page.getByRole('dialog', { name: 'Creation Outcome Unknown' }).getByRole('button', { name: 'Retry Creation' }).click();
+    await expect(page.getByText('Saved Legacy Delimited', { exact: true })).toBeVisible();
     expect(attempts).toHaveLength(2);
-    expect(attempts[1]).toEqual(attempts[0]);
+    expect(attempts[1].id).toBe(attempts[0].id);
+    expect(attempts[1].sourceConnector).toEqual(attempts[0].sourceConnector);
+    expect(attempts[1].destinationConnectors).toEqual(attempts[0].destinationConnectors);
     expectNormalized(attempts[1]);
 });
 

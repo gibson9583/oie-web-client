@@ -150,6 +150,9 @@ for (const scenario of [
     { name: 'conservatively retries after a replacement password connection fails before commit', commit: false, history: false },
 ]) {
     test(`Welcome ${scenario.name}`, async ({ page }) => {
+        // The history case submits six passwords and dismisses five error dialogs.
+        // Linux WebKit can exhaust the default budget before the final submission.
+        if (scenario.history) test.setTimeout(60_000);
         let authed = false;
         let upstreamPassword = 'OriginalPassword';
         let profileWrites = 0;

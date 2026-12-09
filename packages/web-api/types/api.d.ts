@@ -74,15 +74,15 @@ export interface UsersApi {
 export interface ChannelsApi {
     list(channelIds?: string | string[], pollingOnly?: boolean): Promise<WireChannel[]>;
     /** Returns the raw engine shape, or null when the engine returns no channel. */
-    get(channelId: string): Promise<WireChannel | null>;
+    get(channelId: string, captureXml?: (xml: string) => void): Promise<WireChannel | null>;
     tags(channelId: string): Promise<ChannelTag[]>;
-    create(channel: WireChannel | Channel | OieObject): Promise<Json>;
+    create(channel: WireChannel | Channel | OieObject | string): Promise<Json>;
     /**
      * `override=false` enables the engine's Swing-parity conflict check: the save
      * is rejected (body "false") when the channel changed after `startEdit` (when
      * the user opened it for editing). Callers prompt, then retry override=true.
      */
-    update(channelId: string, channel: WireChannel | Channel | OieObject, override?: boolean, startEdit?: Date | string): Promise<Json>;
+    update(channelId: string, channel: WireChannel | Channel | OieObject | string, override?: boolean, startEdit?: Date | string): Promise<Json>;
     remove(channelId: string): Promise<Json>;
     /** Map of channel id → name. */
     idsAndNames(): Promise<OieObject>;

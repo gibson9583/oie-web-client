@@ -1,10 +1,16 @@
 import api from './api.js';
+import { channelDraftFromXml } from './channel-draft-xml.js';
+import { parseMessageDocument } from './message-xml.js';
+import { toXStreamXml } from './xstream-xml.js';
 import { encodeChannelTemplates } from './oie.js';
 import { captureEngineSession } from './engine-fetch.js';
 import { normalizeChannelDataTypeArrays } from './datatype-arrays.js';
 import type { ChannelTag } from './wire-types.js';
 
-type EditState = { isNew: boolean; baseline: string | null; workingBaseline: string | null; saving: boolean; creationAttempts?: any[] };
+type EditState = {
+    isNew: boolean; baseline: string | null; workingBaseline: string | null; saving: boolean; creationAttempts?: any[];
+    imported?: boolean; serialize?: (submitted: any) => string; savedSnapshot?: string | object;
+};
 const sessions = new WeakMap<object, EditState>();
 const clone = (value: any): any => JSON.parse(JSON.stringify(value));
 
@@ -80,11 +86,21 @@ function fingerprint(channel: any): string {
         ? Object.fromEntries(Object.keys(node).sort().map(key => [key, node[key]])) : node);
 }
 
+async function readEditorChannel(id: string) {
+    let xml: string | undefined;
+    const model = await api.channels.get(id, value => { xml = value; });
+    if (model && xml && /\sreference\s*=/.test(xml)) {
+        const element = parseMessageDocument(xml).documentElement;
+        if (element.querySelector('[reference]')) return { ...channelDraftFromXml(element), xml };
+    }
+    return { model, xml, serialize: undefined };
+}
+
 export async function loadChannelForEdit(id: string): Promise<any> {
-    const channel = await api.channels.get(id);
+    const { model: channel, xml, serialize } = await readEditorChannel(id);
     if (!channel || channel.id !== id) throw new Error(`Channel ${id} was not found.`);
     const baseline = fingerprint(channel);
-    sessions.set(channel, { isNew: false, baseline, workingBaseline: baseline, saving: false });
+    sessions.set(channel, { isNew: false, baseline, workingBaseline: baseline, saving: false, serialize, savedSnapshot: xml ?? clone(channel) });
     return channel;
 }
 
@@ -97,6 +113,19 @@ export function channelEditState(channel: any, isNew = false): EditState {
         sessions.set(channel, state);
     }
     return state;
+}
+
+export function beginImportedChannelEdit(channel: object, serialize?: (submitted: any) => string) {
+    const state = channelEditState(channel, true);
+    state.imported = true;
+    state.serialize = serialize;
+}
+
+export function savedChannelXml(channel: object): string {
+    const snapshot = sessions.get(channel)?.savedSnapshot;
+    if (!snapshot) throw new Error('Save the channel before exporting it.');
+    return typeof snapshot === 'string' ? snapshot
+        : toXStreamXml('channel', encodeChannelTemplates(clone(snapshot)), 'channel', { allowXStreamCharacterReferences: true });
 }
 
 /** Read draft provenance without letting a route/query initialize a session. */
@@ -200,8 +229,20 @@ export async function saveChannelModel(channel: any, options: {
     state.saving = true;
     try {
         let current: any = null;
+        let currentXml: string | undefined;
+        const readCurrent = async () => {
+            const result = await readEditorChannel(channel.id);
+            currentXml = result.xml;
+            return result.model;
+        };
+        if (state.isNew && state.imported && !state.creationAttempts?.length) {
+            try { current = await readCurrent(); }
+            catch (error: any) { if (error.status !== 404) throw error; }
+            assertSession();
+            if (current && !savedByUser(current, options.userId) && !await confirm(options.confirmConflict())) return false;
+        }
         if (state.isNew && state.creationAttempts?.length) {
-            try { current = await api.channels.get(channel.id); }
+            try { current = await readCurrent(); }
             catch (e: any) { if (e.status !== 404) throw e; }
             assertSession();
             if (current) {
@@ -212,6 +253,7 @@ export async function saveChannelModel(channel: any, options: {
                 // Keep any edits made since then, but never POST another create.
                 state.isNew = false;
                 state.baseline = fingerprint(current);
+                state.savedSnapshot = currentXml ?? clone(current);
                 const acknowledged = clone(attempt);
                 acknowledged.revision = current.revision;
                 state.workingBaseline = fingerprint(acknowledged);
@@ -225,7 +267,7 @@ export async function saveChannelModel(channel: any, options: {
         let conflict = false;
         if (!state.isNew) {
             if (!state.baseline) throw new Error('Cannot verify the original channel. Reopen it before saving.');
-            current = current || await api.channels.get(channel.id);
+            current = current || await readCurrent();
             assertSession();
             if (!current || current.id !== channel.id) throw new Error('The channel was removed. Reopen the channel list before saving.');
             conflict = fingerprint(current) !== state.baseline;
@@ -255,18 +297,20 @@ export async function saveChannelModel(channel: any, options: {
         const stamp = Date.now();
         metadata.lastModified = { time: stamp, timezone: metadata.lastModified?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' };
         if (options.userId !== undefined && options.userId !== null) metadata.userId = Number(options.userId);
-        submitted.revision = state.isNew ? (Number(channel.revision) || 0) : (Number(current.revision) || 0) + 1;
+        const creating = state.isNew && !current;
+        submitted.revision = creating ? (Number(channel.revision) || 0) : (Number(current.revision) || 0) + 1;
+        const body = state.serialize ? state.serialize(submitted) : submitted;
         let accepted: any;
-        if (state.isNew) {
+        if (creating) {
             state.creationAttempts = [...(state.creationAttempts || []), submitted];
-            accepted = await api.channels.create(submitted);
+            accepted = await api.channels.create(body);
             assertSession();
             if (String(accepted) === 'false') state.creationAttempts = state.creationAttempts.filter(attempt => attempt !== submitted);
         }
         else {
             const startEdit = new Date(Math.ceil((Number.isFinite(previousTime) ? previousTime : Date.now()) / 1000) * 1000);
             accepted = await updateChannelWithConflict(channel.id,
-                override => api.channels.update(channel.id, submitted, override, override ? undefined : startEdit),
+                override => api.channels.update(channel.id, body, override, override ? undefined : startEdit),
                 { ...options, assertSession });
             if (!accepted) return false;
         }
@@ -279,16 +323,18 @@ export async function saveChannelModel(channel: any, options: {
         (channel.exportData = channel.exportData || {}).metadata = metadata;
         if (credentialRepair && unchangedDuringWrite) repairFileCredentials(channel);
         state.baseline = fingerprint({ ...submitted, revision: channel.revision });
+        state.savedSnapshot = body;
         // The engine can retain the old revision for a metadata-only save and
         // normalize model fields. Rebase only a receipt carrying our save stamp;
         // a newer writer's model must never become this draft's clean baseline.
         try {
-            const persisted = await api.channels.get(channel.id);
+            const persisted = await readCurrent();
             assertSession();
             if (persisted && persisted.id === channel.id && modifiedTime(persisted) === stamp
                 && (persisted.revision === channel.revision || persisted.revision === current?.revision)) {
                 channel.revision = persisted.revision;
                 state.baseline = fingerprint(persisted);
+                state.savedSnapshot = currentXml ?? clone(persisted);
             }
         } catch {
             // An ordinary readback failure does not undo the accepted write.

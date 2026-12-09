@@ -80,6 +80,7 @@ export async function mockEngine(page: any, overrides = {}) {
         }
         if (wantsXml
             && (path === '/server/globalScripts' || path === '/server/channelTags'
+                || ['/channelgroups', '/server/resources', '/codeTemplateLibraries'].includes(path)
                 || /^\/channels(?:\/[^/]+)?$/.test(path) || /^\/channels\/[^/]+\/status$/.test(path) || /^\/channels\/[^/]+\/messages(?:\/[^/]+)?$/.test(path))) {
             if (path === '/channels') {
                 const list = fx && Object.hasOwn(fx, 'list') ? fx.list : fx;

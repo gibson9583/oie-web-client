@@ -48,7 +48,7 @@
     },
     "brace-expansion": "5.0.12",
     "minimatch": "11.0.10",
-    "dompurify": "3.4.17"
+    "dompurify": "3.5.1"
   },
   "engines": {
     "node": "^22.23.4 || ^24.22.1 || ^26.12.1"

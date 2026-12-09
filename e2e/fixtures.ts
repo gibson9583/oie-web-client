@@ -61,6 +61,9 @@ export const DEFAULT_FIXTURES = {
     'GET /server/channelTags': { set: {} },
     'GET /server/channelDependencies': '',
     'GET /server/channelMetadata': {},
+    'GET /server/resources': { list: { 'com.mirth.connect.plugins.directoryresource.DirectoryResourceProperties': {
+        id: 'Default Resource', name: '[Default Resource]', type: 'Directory', pluginPointName: 'Directory Resource', directory: 'custom-lib'
+    } } },
 
     // Dashboard + channels.
     'GET /channels/statuses': { list: { dashboardStatus: SAMPLE_STATUSES } },
@@ -80,7 +83,7 @@ export const DEFAULT_FIXTURES = {
     'PUT /channels/*': true,
     'GET /channels': { list: { channel: SAMPLE_CHANNELS } },
     'GET /channels/idsAndNames': {},
-    'GET /channelgroups': '',
+    'GET /channelgroups': { list: { channelGroup: [] } },
 
     // Users view.
     'GET /users': { list: { user: SAMPLE_USERS } },

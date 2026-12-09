@@ -292,15 +292,26 @@ test('a reopened panel reads the saved template after its pending PUT completes'
     await expect(picker.locator('option')).toHaveText([...predefined, 'Copy']);
 });
 
-test('a sender sharing its entire property bean cannot save an empty connection template', async ({ page }) => {
+test('editing a shared JMS sender preserves the other sender settings', async ({ page }) => {
     const channel = makeChannel('shared', { destination: { transportName: 'JMS Sender', properties: CASES.find(c => c.name === 'JMS Sender')!.properties() } });
     const owner = channel.destinationConnectors.connector[0];
-    channel.destinationConnectors.connector.push({ ...owner, metaDataId: '2', name: 'Shared sender',
+    owner.properties.username = 'first sender';
+    channel.nextMetaDataId = 3;
+    channel.destinationConnectors.connector.push({ ...owner, metaDataId: 2, name: 'Shared sender',
         properties: { '@reference': '../../connector/properties' } });
-    await mockEngine(page, { 'GET /channels/shared': { channel } });
+    await mockEngine(page, { 'GET /channels/shared': { channel }, 'PUT /channels/shared': true });
     await page.goto('/channels/shared/edit');
     await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
     await page.locator('.dest-grid').getByRole('cell', { name: 'JMS Sender', exact: true }).nth(1).click();
-    await expect(page.getByText('These connection settings are shared.', { exact: false })).toBeVisible();
-    await expect(page.getByRole('combobox', { name: 'Connection Template' })).toHaveCount(0);
+    await expect(page.getByRole('combobox', { name: 'Connection Template' })).toBeVisible();
+    const username = page.locator('[data-fkey="username"]');
+    await expect(username).toHaveValue('first sender');
+    await username.fill('second sender');
+    const write = page.waitForRequest(request => request.method() === 'PUT' && new URL(request.url()).pathname === '/api/channels/shared');
+    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    const usernames = await page.evaluate(xml => {
+        const doc = new DOMParser().parseFromString(xml, 'application/xml');
+        return [...doc.querySelectorAll('destinationConnectors > connector > properties > username')].map(field => field.textContent);
+    }, (await write).postData()!);
+    expect(usernames).toEqual(['first sender', 'second sender']);
 });
