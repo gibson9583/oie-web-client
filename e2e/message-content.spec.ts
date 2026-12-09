@@ -25,10 +25,13 @@ const SERIALIZED_HL7 = '<?xml version="1.0" encoding="UTF-8"?><HL7Message>'
     + '<PID><PID.1><PID.1.1>1</PID.1.1></PID.1><PID.2></PID.2><PID.3></PID.3><PID.4></PID.4>'
     + '<PID.5><PID.5.1>SAMPLE</PID.5.1><PID.5.2>PERSON</PID.5.2></PID.5></PID></HL7Message>';
 
+function escapePayload(payload: string) {
+    return payload.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('\r', '&#xd;');
+}
+
 function withRawStage(payload: string, dataType: string) {
-    const escaped = payload.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('\r', '&#xd;');
     return XML.replace(/<raw>[\s\S]*?<\/raw>/, () =>
-        `<raw><content>${escaped}</content><dataType>${dataType}</dataType></raw>`);
+        `<raw><content>${escapePayload(payload)}</content><dataType>${dataType}</dataType></raw>`);
 }
 
 test('the full-screen message tree filters XML fields and keeps the text view available', async ({ page }) => {
@@ -153,19 +156,97 @@ test('the full-screen HL7v2 tree reuses serialization and retries through Web Su
     const tree = dialog.getByRole('region', { name: 'Message tree' });
     await tree.getByRole('searchbox', { name: 'Filter fields' }).fill('Patient Name');
     await expect(tree.getByRole('gridcell', { name: 'SAMPLE^PERSON', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('Patient Name');
+    await expect(tree.getByRole('gridcell', { name: 'SAMPLE^PERSON', exact: true })).toBeVisible();
     expect(payloads).toEqual([hl7, hl7]);
 });
 
-test('the full-screen tree reads an XML-typed HL7v2 stage as HL7v2 fields', async ({ page }) => {
-    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(SERIALIZED_HL7, 'XML') });
+test('the HL7v2 tree uses the delimiter configured for each stored stage', async ({ page }) => {
+    const msh = 'MSH|^~\\&|TEST|SENDER|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1';
+    const pid = 'PID|1||||SAMPLE^PERSON';
+    const raw = msh + '#' + pid;
+    const encoded = msh + '%' + pid;
+    const message = withRawStage(raw, 'HL7V2').replace(/<encoded>[\s\S]*?<\/encoded>/, () =>
+        `<encoded><content>${escapePayload(encoded)}</content><dataType>HL7V2</dataType></encoded>`);
+    const payloads: string[] = [];
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': message,
+        'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
+            transformer: {
+                inboundProperties: { serializationProperties: { segmentDelimiter: '#', convertLineBreaks: false } },
+                outboundProperties: { deserializationProperties: { segmentDelimiter: '%' } }
+            }
+        } } },
+        ...Object.fromEntries(['segmentDelimiter=#\nconvertLineBreaks=false', 'segmentDelimiter=%'].map(props => [
+            `POST /datatypes/_serialize?dataType=HL7V2&props=${encodeURIComponent(props)}`,
+            (req: { postData: () => string }) => {
+                payloads.push(req.postData());
+                return { format: 'xml', data: SERIALIZED_HL7 };
+            }
+        ]))
+    });
     await page.goto('/messages/c-started');
     await page.getByText('12345', { exact: true }).click();
+    for (const stage of ['Raw', 'Encoded']) {
+        await page.getByRole('tab', { name: stage, exact: true }).click();
+        await page.getByRole('button', { name: 'Full Screen' }).click();
+        const dialog = page.getByRole('dialog', { name: `Message 12345 — Source — ${stage}` });
+        await dialog.getByRole('radio', { name: 'Tree View' }).click();
+        await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('PID.5');
+        await expect(dialog.getByRole('gridcell', { name: 'SAMPLE^PERSON', exact: true })).toBeVisible();
+        await page.keyboard.press('Escape');
+    }
+    expect(payloads).toEqual([raw, encoded]);
+});
+
+test('the source response tree recognizes an ACK with an alternate field separator', async ({ page }) => {
+    // An OIE 4.6.0 ACK preserves the incoming field separator. The stored source
+    // Response has no dataType, even when the raw stage has one.
+    const ack = 'MSH*^~\\&*RECV*FAC*TEST*SENDER*20261209**ACK^A01^ACK*20261209*P*2.5.1\rMSA*AA*TREE001';
+    const response = `<response><status>SENT</status><message>${escapePayload(ack)}</message></response>`;
+    const message = XML.replace('</connectorMessage>',
+        `<response><content>${escapePayload(response)}</content></response></connectorMessage>`);
+    const payloads: string[] = [];
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': message,
+        'GET /channels/c-started': { __status: 403 },
+        'POST /datatypes/_serialize?dataType=HL7V2': (req: { postData: () => string }) => {
+            payloads.push(req.postData());
+            return { format: 'xml', data: '<HL7Message><MSA><MSA.1><MSA.1.1>AA</MSA.1.1></MSA.1></MSA></HL7Message>' };
+        }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('tab', { name: 'Response', exact: true }).click();
     await page.getByRole('button', { name: 'Full Screen' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Response' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('MSA.1');
+    await expect(dialog.getByRole('gridcell', { name: 'AA', exact: true })).toBeVisible();
+    await expect(dialog.getByText('Using default HL7v2 settings. The channel settings are unavailable.')).toBeVisible();
+    expect(payloads).toEqual([ack]);
+});
+
+test('the full-screen tree preserves missing HL7v2 component and subcomponent positions', async ({ page }) => {
+    const transformed = SERIALIZED_HL7.replace('<PID.5.2>PERSON</PID.5.2>',
+        '<PID.5.3><PID.5.3.2>PERSON</PID.5.3.2></PID.5.3>');
+    const message = XML.replace(/<transformed>[\s\S]*?<\/transformed>/, () =>
+        `<transformed><content>${escapePayload(transformed)}</content><dataType>XML</dataType></transformed>`);
+    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': message });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('tab', { name: 'Transformed', exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Transformed' });
     await dialog.getByRole('radio', { name: 'Tree View' }).click();
     const tree = dialog.getByRole('region', { name: 'Message tree' });
     await tree.getByRole('searchbox', { name: 'Filter fields' }).fill('PID.');
-    await expect(tree.getByRole('gridcell', { name: 'SAMPLE^PERSON', exact: true })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'SAMPLE^^&PERSON', exact: true })).toBeVisible();
     await expect(tree.getByRole('gridcell', { name: 'PID.1.1', exact: true })).toHaveCount(0);
 });
 

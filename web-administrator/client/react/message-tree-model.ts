@@ -126,7 +126,19 @@ function numberedChildren(node: MessageTreeNode) {
 function joinedValue(node: MessageTreeNode, seps: Hl7Separators | null): string | null {
     const sep = seps && numberedChildren(node) && [null, seps.component, seps.subcomponent][node.name.split('.').length - 1];
     if (!sep) return null;
-    return node.children.map(c => (c.value ?? (c.children.length ? joinedValue(c, seps) : null)) ?? '').join(sep);
+    const parts: string[] = [];
+    let previousPosition = 0;
+    for (const child of node.children) {
+        const position = Number(child.name.slice(node.name.length + 1));
+        // Keep the component rows without rendering a huge gap for arbitrary XML.
+        if (!Number.isInteger(position) || position < 1 || position > 10_000) return null;
+        const missing = Math.max(0, position - previousPosition - 1);
+        const value = child.value ?? joinedValue(child, seps);
+        if (value === null && child.children.length) return null;
+        parts.push(sep.repeat(missing) + (value ?? ''));
+        previousPosition = position;
+    }
+    return parts.join(sep);
 }
 
 // The non-strict HL7 v2 serializer stores every simple field as a lone `.1`

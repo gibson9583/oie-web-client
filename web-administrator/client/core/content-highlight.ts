@@ -41,7 +41,8 @@ export function detectType(text: unknown, dataType?: string | null): ContentKind
     if (t.startsWith('<')) return 'xml';
     if (t.startsWith('{') || t.startsWith('[')) return 'json';
     // ER7: a 3-char segment name followed by a field separator.
-    if (/^MSH[|^]/.test(t) || /^[A-Z][A-Z0-9]{2}[|\r\n]/.test(t)) return 'hl7v2';
+    if (/^(?:MSH|FHS|BHS)([^\w\s])[^\r\n]{3,5}\1/.test(t)
+        || /^MSH[|^]/.test(t) || /^[A-Z][A-Z0-9]{2}[|\r\n]/.test(t)) return 'hl7v2';
     return 'text';
 }
 

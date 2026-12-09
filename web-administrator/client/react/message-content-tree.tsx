@@ -27,16 +27,21 @@ interface MessageContentTreeProps {
     body: string;
     serialized: SerializedTemplate | null | undefined;
     hidden: boolean;
+    channelSettingsUnavailable?: boolean;
     onRetry: () => void;
 }
 
-export function MessageContentTree({ kind, body, serialized, hidden, onRetry }: MessageContentTreeProps) {
+export function MessageContentTree({ kind, body, serialized, hidden, channelSettingsUnavailable, onRetry }: MessageContentTreeProps) {
     const tree = useMemo(() => parseContentTree(kind, body, serialized), [kind, body, serialized]);
 
     return (
         <section className="mtree message-content-tree" aria-label="Message tree" hidden={hidden}>
             {kind === 'hl7v2' && serialized === undefined ? <p className="mt-note" role="status">Building message tree…</p>
-                : tree ? <MessageTreeRows {...tree} />
+                : tree ? <>
+                    {kind === 'hl7v2' && channelSettingsUnavailable &&
+                        <p className="mt-note">Using default HL7v2 settings. The channel settings are unavailable.</p>}
+                    <MessageTreeRows {...tree} />
+                </>
                 : <div className="mt-note" role="status">
                     {kind === 'hl7v2' ? 'The engine could not build this HL7v2 tree.' : 'This payload could not be parsed as ' + kind.toUpperCase() + '.'}
                     {kind === 'hl7v2' && <button className="btn btn-sm ml-2" type="button" onClick={onRetry}>Retry</button>}

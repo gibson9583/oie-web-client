@@ -47,6 +47,9 @@ import { routeUrl } from '../../core/deployment.js';
 import { getPref, PREF_DEFAULTS } from '../../core/prefs.js';
 import { serializeTemplate } from '../../core/serialize.js';
 import type { SerializedTemplate } from '../../core/serialize.js';
+import { ApiError } from '../../core/api.js';
+import { destinationsOf } from '../../core/oie.js';
+import type { WireChannel, WireConnector } from '../../core/wire-types.js';
 import { createZip } from '../../core/zip.js';
 import { createCodeEditor, createColumnManager } from '@oie/web-ui';
 import { platform } from '../../core/platform.js';
@@ -841,10 +844,47 @@ function sameStageRef(a: any, b: any) {
    the body — never the XML envelope itself. (parseResponse lives in
    core/xstream.js with the rest of the engine-value decoding.) */
 
-/* Highlighted content viewer: syntax colors, optional pretty-print, copy,
-   and (for HL7) field-name tooltips enriched from the serializer sidecar.
-   renderHighlighted paints imperatively into the <pre> behind a ref — the
-   same escape hatch as Monaco hosts; everything around it is state. */
+type StoredHl7Tree = SerializedTemplate & { channelSettingsUnavailable: boolean };
+type SerializationRequest = Promise<StoredHl7Tree | null>;
+type LoadSerialization = (previous?: SerializationRequest) => SerializationRequest;
+
+function hl7StageProperties(connector: WireConnector | undefined, isSource: boolean, stage: string) {
+    const transformer = connector?.transformer;
+    const responseTransformer = connector?.responseTransformer;
+    // Encoded messages and generated ACKs use the outbound delimiters.
+    if (stage === 'encoded' || stage === 'sent') return transformer?.outboundProperties?.deserializationProperties;
+    if (stage === 'response') return isSource ? transformer?.inboundProperties?.deserializationProperties
+        : responseTransformer?.inboundProperties?.serializationProperties;
+    if (stage === 'processedResponse' && !isSource) return responseTransformer?.outboundProperties?.deserializationProperties;
+    return transformer?.inboundProperties?.serializationProperties;
+}
+
+async function serializeStoredHl7(body: string, channelId: string, connectorId: number, stage: string): SerializationRequest {
+    try {
+        const assertSession = captureEngineSession();
+        let channel: WireChannel | null;
+        try {
+            channel = await api.channels.get(channelId);
+        } catch (error) {
+            // Message-view permission can be granted independently of channel-view permission.
+            if (!(error instanceof ApiError) || (error.status !== 403 && error.status !== 404)) throw error;
+            channel = null;
+        }
+        assertSession();
+        const isSource = connectorId === 0;
+        const connector = isSource ? channel?.sourceConnector
+            : destinationsOf(channel).find(item => Number(item.metaDataId) === connectorId);
+        const props = hl7StageProperties(connector, isSource, stage) as
+            { segmentDelimiter?: string; convertLineBreaks?: boolean } | undefined;
+        const { segmentDelimiter, convertLineBreaks } = props ?? {};
+        const result = await serializeTemplate('HL7V2', { segmentDelimiter, convertLineBreaks }, body);
+        assertSession();
+        return result && { ...result, channelSettingsUnavailable: !connector };
+    } catch {
+        return null;
+    }
+}
+
 interface ContentViewProps {
     content: string;
     dataType?: string | null;
@@ -852,7 +892,10 @@ interface ContentViewProps {
     popoutTitle?: string;
     fullScreen?: boolean;
     treeEligible?: boolean;
-    initialSerialization?: Promise<SerializedTemplate | null> | null;
+    channelId?: string;
+    connectorId?: number;
+    stage?: string;
+    sharedSerialization?: LoadSerialization;
 }
 
 const CONTENT_VIEW_OPTIONS = [
@@ -860,7 +903,10 @@ const CONTENT_VIEW_OPTIONS = [
     { value: 'tree', label: 'Tree View' }
 ];
 
-function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScreen, treeEligible = true, initialSerialization }: ContentViewProps) {
+/* Highlighted content viewer with optional pretty-printing and HL7v2 tooltips.
+   renderHighlighted paints imperatively into the <pre> behind a ref. */
+function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScreen, treeEligible = true,
+    channelId = '', connectorId = 0, stage = '', sharedSerialization }: ContentViewProps) {
     // Response stages: unwrap the Response envelope — banner shows the status,
     // body shows only the inner message payload (often empty).
     const env = useMemo(() => responseEnvelope ? parseResponse(content) : null, [content, responseEnvelope]);
@@ -874,9 +920,23 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
         && (!responseEnvelope || env !== null);
     const [view, setView] = useState('text');
     const [visitedTree, setVisitedTree] = useState(false);
-    const [serialized, setSerialized] = useState<SerializedTemplate | null>();
-    const [serializeAttempt, setSerializeAttempt] = useState(0);
-    const serialization = useRef<Promise<SerializedTemplate | null>>(null);
+    const loadSerialization = useMemo<LoadSerialization>(() => {
+        if (sharedSerialization) return sharedSerialization;
+        let request: SerializationRequest | undefined;
+        return previous => {
+            // Replace only the request whose result the operator is retrying.
+            if (!request || request === previous) request = serializeStoredHl7(body, channelId, connectorId, stage);
+            return request;
+        };
+    }, [body, channelId, connectorId, stage, sharedSerialization]);
+    const [serialization, setSerialization] = useState<{
+        load: LoadSerialization;
+        request: SerializationRequest;
+        result: StoredHl7Tree | null;
+    }>();
+    const [retry, setRetry] = useState<SerializationRequest>();
+    const serialized = serialization?.load === loadSerialization && serialization.request !== retry
+        ? serialization.result : undefined;
     const showTree = allowTree && view === 'tree';
 
     // Pretty-print known structured types (XML/JSON) by default — gated on the
@@ -894,14 +954,12 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
     useEffect(() => {
         if (kind !== 'hl7v2' || !body.trim()) return;
         let stale = false;
-        const request = serializeAttempt === 0 && initialSerialization
-            ? initialSerialization : serializeTemplate('HL7V2', {}, body);
-        serialization.current = request;
-        request.then(res => {
-            if (!stale) setSerialized(res);
+        const request = loadSerialization(retry);
+        request.then(result => {
+            if (!stale) setSerialization({ load: loadSerialization, request, result });
         });
         return () => { stale = true; };
-    }, [kind, body, serializeAttempt, initialSerialization]);
+    }, [kind, body, loadSerialization, retry]);
 
     return (
         <div className="flex flex-col min-h-0 h-full">
@@ -921,7 +979,7 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
                 {popoutTitle && (
                     <button className="btn btn-sm" title="Open full screen"
                         onClick={() => openContentPopout(popoutTitle, {
-                            content, dataType, responseEnvelope, treeEligible, initialSerialization: serialization.current
+                            content, dataType, responseEnvelope, treeEligible, sharedSerialization: loadSerialization
                         })}>
                         <Icon name="popout" />Full Screen
                     </button>
@@ -939,7 +997,8 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
             <pre className="content-pre flex-1 min-h-[108px] max-h-none m-2.5" ref={preRef} hidden={showTree} />
             {allowTree && visitedTree &&
                 <MessageContentTree kind={treeKind} body={body} serialized={serialized} hidden={!showTree}
-                    onRetry={() => { setSerialized(undefined); setSerializeAttempt(attempt => attempt + 1); }} />}
+                    channelSettingsUnavailable={serialized?.channelSettingsUnavailable}
+                    onRetry={() => setRetry(serialization?.request)} />}
         </div>
     );
 }
@@ -1361,7 +1420,7 @@ function ConnectorTabs({ message, cm, channelId, channelName, platform, anchor, 
         defs.push({
             label, contentType: comparable.get(key) ?? null,
             node: <ContentView content={content} dataType={dataType} responseEnvelope={responseEnvelope}
-                treeEligible={!destinationSent}
+                treeEligible={!destinationSent} channelId={channelId} connectorId={Number(cm.metaDataId)} stage={key}
                 popoutTitle={`Message ${message.messageId} — ${connectorLabel} — ${label}`} />
         });
     }
