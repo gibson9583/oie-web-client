@@ -214,6 +214,27 @@ test('the full-screen HL7v2 tree reuses serialization and retries through Web Su
     expect(payloads).toEqual([hl7, hl7]);
 });
 
+test('HL7v2 stays in Text when channel settings are unavailable and framing is ambiguous', async ({ page }) => {
+    const hl7 = 'MSH|^~\\&|TEST|SENDER|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1#PID|1||||SAMPLE^PERSON';
+    const serializationRequests: string[] = [];
+    page.on('request', request => {
+        if (new URL(request.url()).pathname.endsWith('/datatypes/_serialize')) serializationRequests.push(request.url());
+    });
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': withRawStage(hl7, 'HL7V2'),
+        'GET /channels/c-started': { __status: 204 }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    await expect(dialog.getByRole('status')).toHaveText('Tree View is unavailable because the HL7v2 segment boundaries are unclear.');
+    await expect(dialog.getByRole('radio', { name: 'Tree View' })).toHaveCount(0);
+    await expect(dialog.locator('pre')).toHaveText(hl7);
+    expect(serializationRequests).toEqual([]);
+});
+
 test('the HL7v2 tree uses the delimiter configured for each stored stage', async ({ page }) => {
     const msh = 'MSH|^~\\&|TEST|SENDER|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1';
     const pid = 'PID|1||||SAMPLE^PERSON';
@@ -462,7 +483,10 @@ test('a headerless HL7v2 segment keeps delimiters inside its values', async ({ p
     await mockEngine(page, {
         ...fixtures,
         'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2'),
-        'POST /datatypes/_serialize?dataType=HL7V2': {
+        'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
+            transformer: { inboundProperties: { serializationProperties: { segmentDelimiter: '\\r' } } }
+        } } },
+        'POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D%5Cr': {
             format: 'xml', data: '<HL7Message><OBX><OBX.5><OBX.5.1>LAB-ABC</OBX.5.1></OBX.5>'
                 + '<OBX.6><OBX.6.1>mg/dL</OBX.6.1></OBX.6></OBX></HL7Message>'
         }

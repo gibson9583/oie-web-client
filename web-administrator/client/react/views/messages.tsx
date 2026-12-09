@@ -39,7 +39,7 @@ import * as Collapsible from '@radix-ui/react-collapsible';
 import { h, toast, cornerToast, modal, confirmDialog, promptDialog, checkbox, select, fmtDate, fmtNumber, saveFile, pickFile, contextMenu } from '@oie/web-ui';
 import api from '@oie/web-api';
 import { messageStatusTag } from '@oie/web-api';
-import { renderHighlighted, detectType } from '../../core/content-highlight.js';
+import { renderHighlighted, detectType, hl7Header } from '../../core/content-highlight.js';
 import type { Hl7Descriptions } from '../../core/content-highlight.js';
 import { formatSentProperties } from '../../core/sent-format.js';
 import { mappingEntries, messageIdString, sourceMessageReferences, parseResponse, toDisplayString } from '../../core/xstream.js';
@@ -846,7 +846,8 @@ function sameStageRef(a: any, b: any) {
 
 interface StoredHl7Tree {
     serialized: SerializedTemplate | null;
-    notice: string;
+    notice?: string;
+    uncertainFraming?: boolean;
 }
 type SerializationRequest = Promise<StoredHl7Tree | null>;
 type LoadSerialization = (previous?: SerializationRequest) => SerializationRequest;
@@ -881,6 +882,26 @@ function hl7StageProperties(connector: WireConnector | undefined, isSource: bool
     return { segmentDelimiter, convertLineBreaks: false };
 }
 
+function supportsDefaultHl7Framing(body: string) {
+    const segments = body.trim().split(/\r\n|\r|\n/).filter(Boolean);
+    const header = hl7Header(segments[0] ?? '');
+    const separator = header?.fieldSeparator ?? '|';
+    const encoding = header?.encodingCharacters ?? '^~\\&';
+    return segments.every(segment => {
+        const fields = segment.split(separator);
+        if (!/^[A-Z][A-Z0-9]{2}$/.test(fields[0])) return false;
+        const isHeader = /^(MSH|BHS|FHS)$/.test(fields[0]);
+        if (isHeader && !hl7Header(segment)) return false;
+
+        // Punctuation followed by a segment ID and a field separator can be a
+        // custom segment boundary. The default parser would treat it as data.
+        return !fields.slice(isHeader ? 2 : 1, -1).some(field => {
+            const boundary = field.match(/([^\p{L}\p{N}\s])[A-Z][A-Z0-9]{2}$/u)?.[1];
+            return boundary !== undefined && !encoding.includes(boundary);
+        });
+    });
+}
+
 async function serializeStoredHl7(body: string, channelId: string, connectorId: number, stage: string): SerializationRequest {
     try {
         const assertSession = captureEngineSession();
@@ -897,11 +918,15 @@ async function serializeStoredHl7(body: string, channelId: string, connectorId: 
         const connector = isSource ? channel?.sourceConnector
             : destinationsOf(channel).find(item => Number(item.metaDataId) === connectorId);
         const props = hl7StageProperties(connector, isSource, stage);
+        const hasSettings = !!props && Object.keys(props).some(key => !key.startsWith('@'));
+        if (!hasSettings && !supportsDefaultHl7Framing(body)) {
+            return { serialized: null, uncertainFraming: true };
+        }
         // Stored content has no parser settings snapshot. Use the engine's
         // parse of the original body and tell the operator which settings it used.
         const serialized = await serializeTemplate('HL7V2', props, body);
         assertSession();
-        const notice = props && Object.keys(props).length
+        const notice = hasSettings
             ? 'Parsed with current channel settings. Historical messages may have used different settings.'
             : 'Parsed with engine defaults because the channel settings are unavailable.';
         return { serialized, notice };
@@ -953,7 +978,6 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
     const kind = detectType(body, dataType);
     const treeKind = storedTreeKind(dataType);
     const hasBody = body.trim() !== '' && (!responseEnvelope || env !== null);
-    const allowTree = fullScreen && treeEligible && treeKind !== null && hasBody;
     const [view, setView] = useState('text');
     const [visitedTree, setVisitedTree] = useState(false);
     const loadSerialization = useMemo<LoadSerialization>(() => {
@@ -974,6 +998,7 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
     const result = serialization?.load === loadSerialization && serialization.request !== retry
         ? serialization.result : undefined;
     const serialized = result === undefined ? undefined : result?.serialized ?? null;
+    const allowTree = fullScreen && treeEligible && treeKind !== null && hasBody && !result?.uncertainFraming;
     const showTree = allowTree && view === 'tree';
 
     // Pretty-print known structured types (XML/JSON) by default — gated on the
@@ -1023,6 +1048,9 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
                 )}
                 <button className="btn btn-sm" onClick={() => copyText(body)}><Icon name="copy" />Copy</button>
             </div>
+            {fullScreen && result?.uncertainFraming && (
+                <div className="content-banner" role="status">Tree View is unavailable because the HL7v2 segment boundaries are unclear.</div>
+            )}
             {env && (
                 <div className="content-banner">
                     <StatusTag status={env.status} />
