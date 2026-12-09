@@ -853,18 +853,22 @@ interface StoredHl7Tree {
 type SerializationRequest = Promise<StoredHl7Tree | null>;
 type LoadSerialization = (previous?: SerializationRequest) => SerializationRequest;
 
-function hl7StageProperties(connector: WireConnector | undefined, isSource: boolean, stage: string) {
+function hl7StageProperties(connector: WireConnector | undefined, isSource: boolean, stage: string, generatedAck: boolean) {
     const transformer = connector?.transformer;
     const responseTransformer = connector?.responseTransformer;
-    // Encoded messages and generated ACKs use the outbound delimiters.
+    // Encoded messages use the outbound delimiter. Generated source ACKs have
+    // a separate delimiter in the inbound data type's response settings.
     if (stage === 'encoded' || stage === 'sent') return transformer?.outboundProperties?.deserializationProperties;
-    if (stage === 'response') return isSource ? transformer?.inboundProperties?.deserializationProperties
-        : responseTransformer?.inboundProperties?.serializationProperties;
+    if (stage === 'response') {
+        if (!isSource) return responseTransformer?.inboundProperties?.serializationProperties;
+        return generatedAck ? transformer?.inboundProperties?.responseGenerationProperties
+            : transformer?.inboundProperties?.deserializationProperties;
+    }
     if (stage === 'processedResponse' && !isSource) return responseTransformer?.outboundProperties?.deserializationProperties;
     return transformer?.inboundProperties?.serializationProperties;
 }
 
-async function serializeStoredHl7(body: string, channelId: string, connectorId: number, stage: string): SerializationRequest {
+async function serializeStoredHl7(body: string, channelId: string, connectorId: number, stage: string, generatedAck: boolean): SerializationRequest {
     try {
         const assertSession = captureEngineSession();
         let channel: WireChannel | null;
@@ -879,7 +883,7 @@ async function serializeStoredHl7(body: string, channelId: string, connectorId: 
         const isSource = connectorId === 0;
         const connector = isSource ? channel?.sourceConnector
             : destinationsOf(channel).find(item => Number(item.metaDataId) === connectorId);
-        const props = hl7StageProperties(connector, isSource, stage) as
+        const props = hl7StageProperties(connector, isSource, stage, generatedAck) as
             { segmentDelimiter?: string; convertLineBreaks?: boolean | string } | undefined;
         // Only serialization properties specify input line-break conversion.
         // Stages already encoded by the engine retain literal field line breaks.
@@ -925,6 +929,8 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
     // body shows only the inner message payload (often empty).
     const env = useMemo(() => responseEnvelope ? parseResponse(content) : null, [content, responseEnvelope]);
     const body = env ? (env.message || '') : content;
+    const generatedAck = env?.statusMessage === 'HL7v2 ACK successfully generated.'
+        || env?.statusMessage === 'HL7v2 NACK successfully generated.';
     const kind = detectType(body, dataType);
     // Some stages already hold XML or JSON. Inspect the displayed content
     // before using the connector's data-type hint, as Swing does for highlighting.
@@ -939,10 +945,10 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
         let request: SerializationRequest | undefined;
         return previous => {
             // Replace only the request whose result the operator is retrying.
-            if (!request || request === previous) request = serializeStoredHl7(body, channelId, connectorId, stage);
+            if (!request || request === previous) request = serializeStoredHl7(body, channelId, connectorId, stage, generatedAck);
             return request;
         };
-    }, [body, channelId, connectorId, stage, sharedSerialization]);
+    }, [body, channelId, connectorId, stage, generatedAck, sharedSerialization]);
     const [serialization, setSerialization] = useState<{
         load: LoadSerialization;
         request: SerializationRequest;

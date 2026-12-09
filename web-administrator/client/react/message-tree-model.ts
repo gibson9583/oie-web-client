@@ -50,11 +50,12 @@ export function storedHl7Framing(body: string, configured?: string, convertLineB
     // Send the original payload to the serializer.
     const normalized = convertLineBreaks ? text.replace(/\r\n?|\n/g, () => configuredChars) : text;
     const configuredSegments = countFramedSegments(normalized, separator, configuredChars);
-    // A valid configured split is stronger evidence than punctuation inside fields.
-    // A single segment cannot confirm that the configured delimiter is in use.
-    if (configuredSegments > 1) return fallback;
+    // Preserve confirmed line framing even when an ordinary field ends in "-ABC".
+    if (configuredSegments > 1 && /^[\r\n]+$/.test(configuredChars)) return fallback;
 
     const versionStart = header ? mshVersionStart(text, separator, fieldsStart) : fieldsStart;
+    const configuredBoundary = (delimiter: string) => configuredChars.includes(delimiter)
+        || (convertLineBreaks && (delimiter === '\r' || delimiter === '\n'));
     const observed = new Set<string>();
     // A segment boundary precedes a three-character ID and the header's field
     // separator. Ignore punctuation that HL7 itself uses within fields.
@@ -63,10 +64,20 @@ export function storedHl7Framing(body: string, configured?: string, convertLineB
         if (start < fieldsStart || !SEGMENT_NAME.test(text.slice(start, field))) continue;
         let delimiter = text[start - 1];
         if (delimiter === '\n' && text[start - 2] === '\r') delimiter = '\r';
+        // A headerless single segment has no evidence for an unconfigured
+        // printable delimiter. Its values can contain segment-shaped suffixes.
+        if (!header && configuredSegments === 1 && !/[\x00-\x1f\x7f]/.test(delimiter)) continue;
         if (delimiter !== separator && !encoding.includes(delimiter)
-            && (configuredChars.includes(delimiter) || (start > versionStart && /[^A-Z0-9 ]/i.test(delimiter)))) observed.add(delimiter);
+            && (configuredBoundary(delimiter) || (start > versionStart && /[^A-Z0-9 ]/i.test(delimiter)))) observed.add(delimiter);
     }
 
+    if (configuredSegments > 1) {
+        // The current custom delimiter can split an old field into something
+        // that also looks like a segment. Refuse to choose between viable splits.
+        const competingBoundary = [...observed].some(delimiter =>
+            !configuredBoundary(delimiter) && countFramedSegments(text, separator, delimiter) > 1);
+        return competingBoundary ? null : fallback;
+    }
     if (!observed.size && configuredSegments === 1) return fallback;
 
     const inferred = [...observed].join('');

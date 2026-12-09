@@ -334,6 +334,80 @@ test('an ambiguous stored HL7v2 delimiter leaves the original text available', a
     await expect(dialog.locator('pre')).toHaveText(raw);
 });
 
+test('historical HL7v2 framing remains ambiguous when the saved delimiter would split a field', async ({ page }) => {
+    const raw = 'MSH|^~\\&|TEST|SENDER|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1#OBX|1|ST|SAT||50%SAT|ratio|||||F';
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2'),
+        'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
+            transformer: { inboundProperties: { serializationProperties: { segmentDelimiter: '%', convertLineBreaks: true } } }
+        } } }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await expect(dialog.getByRole('status')).toContainText('The stored HL7v2 segment delimiter could not be determined.');
+    await expect(dialog.getByRole('treegrid')).toHaveCount(0);
+    await dialog.getByRole('radio', { name: 'Text', exact: true }).click();
+    await expect(dialog.locator('pre')).toHaveText(raw);
+});
+
+test('a headerless HL7v2 segment keeps delimiters inside its values', async ({ page }) => {
+    const raw = 'OBX|1|ST|CODE||LAB-ABC|mg/dL|||||F';
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2'),
+        'POST /datatypes/_serialize?dataType=HL7V2&props=convertLineBreaks%3Dfalse': {
+            format: 'xml', data: '<HL7Message><OBX><OBX.5><OBX.5.1>LAB-ABC</OBX.5.1></OBX.5>'
+                + '<OBX.6><OBX.6.1>mg/dL</OBX.6.1></OBX.6></OBX></HL7Message>'
+        }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    const filter = dialog.getByRole('searchbox', { name: 'Filter fields' });
+    await filter.fill('OBX.5');
+    await expect(dialog.getByRole('gridcell', { name: 'LAB-ABC', exact: true })).toBeVisible();
+    await filter.fill('OBX.6');
+    await expect(dialog.getByRole('gridcell', { name: 'mg/dL', exact: true })).toBeVisible();
+});
+
+test('a generated source ACK uses the response generation delimiter', async ({ page }) => {
+    const ack = 'MSH|^~\\&|RECV|FAC|TEST|SENDER|20261209115900||ACK^A01^ACK|20261209115900|P|2.5.1 MSA|AA|TREE001 ';
+    const response = '<response><status>SENT</status><statusMessage>HL7v2 ACK successfully generated.</statusMessage>'
+        + `<message>${escapePayload(ack)}</message></response>`;
+    const message = XML.replace('</connectorMessage>',
+        `<response><content>${escapePayload(response)}</content></response></connectorMessage>`);
+    const payloads: string[] = [];
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': message,
+        'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
+            transformer: { inboundProperties: {
+                responseGenerationProperties: { segmentDelimiter: '0x20' },
+                deserializationProperties: { segmentDelimiter: '\\r' }
+            } }
+        } } },
+        'POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D0x20%0AconvertLineBreaks%3Dfalse': (req: { postData: () => string }) => {
+            payloads.push(req.postData());
+            return { format: 'xml', data: '<HL7Message><MSA><MSA.1><MSA.1.1>AA</MSA.1.1></MSA.1></MSA></HL7Message>' };
+        }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('tab', { name: 'Response', exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Response' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('MSA.1');
+    await expect(dialog.getByRole('gridcell', { name: 'AA', exact: true })).toBeVisible();
+    expect(payloads).toEqual([ack]);
+});
+
 test('the source response tree recognizes an ACK with an alternate field separator', async ({ page }) => {
     // An OIE 4.6.0 ACK preserves the incoming field separator. The stored source
     // Response has no dataType, even when the raw stage has one.
