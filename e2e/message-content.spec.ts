@@ -97,6 +97,38 @@ test('the full-screen message tree filters XML fields and keeps the text view av
     await expect(open).toBeFocused();
 });
 
+test('the message browser tree hides empty rows and expands or collapses a selected branch', async ({ page }) => {
+    const payload = '<order><items><item><name>alpha</name></item><empty/></items><notes><note>beta</note></notes></order>';
+    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(payload, 'XML') });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    const tree = dialog.getByRole('region', { name: 'Message tree' });
+    const items = tree.getByRole('row').filter({ has: page.getByRole('gridcell', { name: 'items', exact: true }) });
+    await items.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Expand All', exact: true }).click();
+    await expect(tree.getByRole('gridcell', { name: 'alpha', exact: true })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'beta', exact: true })).toHaveCount(0);
+
+    const hideEmpty = tree.getByRole('button', { name: 'Hide empty fields' });
+    await hideEmpty.click();
+    await expect(hideEmpty).toHaveAttribute('aria-pressed', 'true');
+    await expect(tree.getByRole('gridcell', { name: 'empty', exact: true })).toHaveCount(0);
+    await dialog.getByRole('radio', { name: 'Text', exact: true }).click();
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await expect(tree.getByRole('gridcell', { name: 'alpha', exact: true })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'empty', exact: true })).toHaveCount(0);
+    await hideEmpty.click();
+    await expect(hideEmpty).toHaveAttribute('aria-pressed', 'false');
+    await expect(tree.getByRole('gridcell', { name: 'empty', exact: true })).toBeVisible();
+    await items.focus();
+    await tree.getByRole('button', { name: 'Actions for items' }).press('Enter');
+    await page.getByRole('menuitem', { name: 'Collapse All', exact: true }).click();
+    await expect(tree.getByRole('gridcell', { name: 'alpha', exact: true })).toHaveCount(0);
+});
+
 test('the full-screen message tree inspects a JSON response body and falls back for malformed XML', async ({ page }) => {
     const response = '<response><status>SENT</status><statusMessage>Complete</statusMessage>'
         + '<message>{"items":[{"state":"accepted","count":9223372036854775807}]}</message></response>';
@@ -229,6 +261,62 @@ test('the HL7v2 tree uses the delimiter configured for each stored stage', async
     expect(payloads).toEqual([raw, encoded]);
 });
 
+test('strict Encoded HL7v2 uses HAPI framing even with a custom outbound delimiter saved', async ({ page }) => {
+    // OIE 4.6.0 strict output uses CR regardless of the configured delimiter.
+    const encoded = 'MSH|^~\\&|PDQ|HOSP|MPI|HOSP|202610251200||QBP^Q22^QBP_Q21|QRY001|P|2.5.1'
+        + '\rQPD|IHE PDQ Query|QRY001|@PID.5.1^DOE\rRCP|I\r';
+    const message = XML.replace(/<encoded>[\s\S]*?<\/encoded>/, () =>
+        `<encoded><content>${escapePayload(encoded)}</content><dataType>HL7V2</dataType></encoded>`);
+    const requests: string[] = [];
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': message,
+        'GET /channels/c-started': '<channel><id>c-started</id><sourceConnector><transformer>'
+            + '<outboundProperties><deserializationProperties><useStrictParser>true</useStrictParser>'
+            + '<segmentDelimiter>#</segmentDelimiter></deserializationProperties></outboundProperties></transformer></sourceConnector></channel>',
+        'POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D%5Cr%0AuseStrictParser%3Dtrue%0AconvertLineBreaks%3Dfalse': (request: { postData: () => string }) => {
+            requests.push(request.postData());
+            return { format: 'xml', data: '<QBP_Q21 xmlns="urn:hl7-org:v2xml"><QPD><QPD.1><CE.1>IHE PDQ Query</CE.1>'
+                + '</QPD.1></QPD><RCP><RCP.1>I</RCP.1></RCP></QBP_Q21>' };
+        }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('tab', { name: 'Encoded', exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Encoded' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('IHE PDQ Query');
+    await expect(dialog.getByRole('gridcell', { name: 'QPD.1', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('gridcell', { name: 'IHE PDQ Query', exact: true })).toBeVisible();
+    expect(requests).toEqual([encoded]);
+});
+
+test('the HL7v2 tree leaves historical messages in Text when saved framing conflicts', async ({ page }) => {
+    const ack = 'MSH|^~\\&|RECV|FAC|TEST|SENDER|20261209||ACK^A01^ACK|CONTROL|P|2.5.1#MSA|AA|TREE001#';
+    const serializerCalls: string[] = [];
+    page.on('request', request => {
+        if (new URL(request.url()).pathname.endsWith('/datatypes/_serialize')) serializerCalls.push(request.url());
+    });
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': withRawStage(ack, 'HL7V2'),
+        'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
+            transformer: { inboundProperties: { serializationProperties: { segmentDelimiter: '\\r', convertLineBreaks: false } } }
+        } } }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await expect(dialog.getByRole('status')).toContainText('segment boundaries do not match');
+    await expect(dialog.getByRole('grid')).toHaveCount(0);
+    await dialog.getByRole('radio', { name: 'Text', exact: true }).click();
+    await expect(dialog.locator('pre')).toHaveText(ack);
+    expect(serializerCalls).toEqual([]);
+});
+
 test('the HL7v2 tree keeps a hyphenated MSH facility in a CR-delimited message', async ({ page }) => {
     const raw = 'MSH|^~\\&|TEST|ACME-LAB|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1\rPID|1||||SAMPLE^PERSON';
     await mockEngine(page, {
@@ -317,7 +405,7 @@ test('a configured custom HL7v2 delimiter preserves punctuation in field values'
     expect(payloads).toEqual([raw]);
 });
 
-test('a historical headerless HL7v2 message uses the current delimiter like Swing', async ({ page }) => {
+test('a historical headerless HL7v2 message warns when its framing is uncertain', async ({ page }) => {
     const raw = 'OBX|1|ST|CODE||LAB|mg/dL|||||F#NTE|1||comment';
     const payloads: string[] = [];
     await mockEngine(page, {
@@ -338,6 +426,7 @@ test('a historical headerless HL7v2 message uses the current delimiter like Swin
     const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
     await dialog.getByRole('radio', { name: 'Tree View' }).click();
     await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('OBX.11');
+    await expect(dialog.getByText('The segment boundaries of this headerless HL7v2 message could not be verified.', { exact: false })).toBeVisible();
     await expect(dialog.getByRole('gridcell', { name: 'F#NTE', exact: true })).toBeVisible();
     expect(payloads).toEqual([raw]);
     await dialog.getByRole('radio', { name: 'Text', exact: true }).click();
