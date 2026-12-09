@@ -12,14 +12,14 @@ function decodeSegmentDelimiter(value: string) {
         .replace(/0x([0-9a-fA-F]{2})/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
 }
 
-function fitsSegmentBoundaries(text: string, separator: string, delimiter: string) {
-    if (!delimiter) return false;
+function countFramedSegments(text: string, separator: string, delimiter: string) {
+    if (!delimiter) return 0;
     // The non-strict OIE reader splits on each character in segmentDelimiter.
     const chars = delimiter.split('').map(char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
-    return text.split(new RegExp(`[${chars.join('')}]+`)).every(part => {
-        const segment = part.trimStart();
-        return !segment || (SEGMENT_NAME.test(segment.slice(0, 3)) && (segment[3] === separator || segment.length === 3));
-    });
+    const segments = text.split(new RegExp(`[${chars.join('')}]+`)).map(part => part.trimStart()).filter(Boolean);
+    const valid = segments.every(segment =>
+        SEGMENT_NAME.test(segment.slice(0, 3)) && (segment[3] === separator || segment.length === 3));
+    return valid ? segments.length : 0;
 }
 
 function mshVersionStart(text: string, separator: string, fieldsStart: number) {
@@ -46,9 +46,15 @@ export function storedHl7Framing(body: string, configured?: string, convertLineB
     const configuredChars = decodeSegmentDelimiter(configured ?? '\\r');
     const { fieldSeparator: separator, encodingCharacters: encoding, fieldsStart } =
         header ?? { fieldSeparator: '|', encodingCharacters: '^~\\&', fieldsStart: 4 };
+    // Match the engine's input normalization when checking the saved settings.
+    // Send the original payload to the serializer.
+    const normalized = convertLineBreaks ? text.replace(/\r\n?|\n/g, () => configuredChars) : text;
+    const configuredSegments = countFramedSegments(normalized, separator, configuredChars);
+    // A valid configured split is stronger evidence than punctuation inside fields.
+    // A single segment cannot confirm that the configured delimiter is in use.
+    if (configuredSegments > 1) return fallback;
+
     const versionStart = header ? mshVersionStart(text, separator, fieldsStart) : fieldsStart;
-    const configuredBoundary = (delimiter: string) => configuredChars.includes(delimiter)
-        || (convertLineBreaks && (delimiter === '\r' || delimiter === '\n'));
     const observed = new Set<string>();
     // A segment boundary precedes a three-character ID and the header's field
     // separator. Ignore punctuation that HL7 itself uses within fields.
@@ -58,19 +64,14 @@ export function storedHl7Framing(body: string, configured?: string, convertLineB
         let delimiter = text[start - 1];
         if (delimiter === '\n' && text[start - 2] === '\r') delimiter = '\r';
         if (delimiter !== separator && !encoding.includes(delimiter)
-            && (configuredBoundary(delimiter) || (start > versionStart && /[^A-Z0-9 ]/i.test(delimiter)))) observed.add(delimiter);
+            && (configuredChars.includes(delimiter) || (start > versionStart && /[^A-Z0-9 ]/i.test(delimiter)))) observed.add(delimiter);
     }
 
-    if ([...observed].every(configuredBoundary)) {
-        // Match the engine's CR/LF normalization for input stages when checking
-        // the saved settings. Send the original payload to the serializer.
-        const normalized = convertLineBreaks ? text.replace(/\r\n?|\n/g, () => configuredChars) : text;
-        if (fitsSegmentBoundaries(normalized, separator, configuredChars)) return fallback;
-    }
+    if (!observed.size && configuredSegments === 1) return fallback;
 
     const inferred = [...observed].join('');
     if ((observed.size === 1 || inferred === '\r\n' || inferred === '\n\r')
-        && fitsSegmentBoundaries(text, separator, inferred)) {
+        && countFramedSegments(text, separator, inferred) > 1) {
         const segmentDelimiter = inferred.replace(/[\x00-\x1f\x7f]/g,
             char => '0x' + char.charCodeAt(0).toString(16).padStart(2, '0'));
         return { segmentDelimiter, convertLineBreaks: false, inferred: true };
