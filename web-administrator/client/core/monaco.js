@@ -689,7 +689,7 @@ export function mountMonaco(monaco, editor, opts = {}) {
         }, 120);
     };
     const changeSub = instance.onDidChangeModelContent((e) => {
-        opts.onChange && opts.onChange(instance.getValue());
+        opts.onChange && opts.onChange(instance.getValue(), e.changes);
         if (lang === 'javascript')
             scheduleHighlight(e.changes);
     });

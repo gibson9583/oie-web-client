@@ -143,11 +143,70 @@ for (const fallback of [false, true]) {
         await page.keyboard.type('EDIT');
         await dialog.getByRole('button', { name: 'Process Message', exact: true }).click();
         await expect(dialog).toHaveCount(0);
-        const payload = await page.evaluate(xml => new DOMParser().parseFromString(xml, 'application/xml')
-            .querySelector('rawData')?.textContent, submitted);
+        const payload = await page.evaluate(async xml => {
+            const { parseMessageDocument } = await import(String('/core/message-xml.js'));
+            return parseMessageDocument(xml).querySelector('rawData')?.textContent;
+        }, submitted);
         expect(payload).toBe('EDIT' + raw);
     });
 }
+
+for (const fallback of [false, true]) {
+    test(`resending mixed line endings preserves the BOM and untouched separators in ${fallback ? 'the textarea' : 'Monaco'}`, async ({ page }) => {
+        if (fallback) await page.route('**/vendor/monaco/**', route => route.abort());
+        const raw = '\uFEFFone\rtwo\r\nthree\nfour';
+        let posted = '';
+        await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(raw, 'RAW'),
+            'POST /channels/c-started/messagesWithObj': (req: any) => { posted = req.postData(); return { long: 1 }; } });
+        await page.goto('/messages/c-started');
+        await page.getByRole('cell', { name: '12345', exact: true }).dblclick();
+        const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+        if (fallback) await expect(dialog.locator('textarea.ce-area')).toBeFocused();
+        else await expect(dialog.locator('.monaco-editor.focused')).toBeVisible();
+        await page.keyboard.type('added');
+        await page.keyboard.press('Enter');
+        await page.keyboard.press('ArrowDown');
+        await page.keyboard.type('edited-');
+        await dialog.getByRole('button', { name: 'Process Message' }).click();
+        await expect(dialog).toHaveCount(0);
+        const result = await page.evaluate(async xml => {
+            const { parseMessageDocument } = await import(String('/core/message-xml.js'));
+            return parseMessageDocument(xml).querySelector('rawData')?.textContent;
+        }, posted);
+        expect(result).toBe('\uFEFFadded\rone\redited-two\r\nthree\nfour');
+    });
+}
+
+test('an open resend draft survives a search refresh and preserves ordered source-map values', async ({ page }) => {
+    const ordered = '<list><int>10</int><string>middle</string><int>20</int></list>';
+    const message = withRawStage('ORIGINAL', 'RAW').replace(/<sourceMapContent>[\s\S]*?<\/sourceMapContent>/,
+        `<sourceMapContent><content class="map"><entry><string>values</string>${ordered}</entry></content></sourceMapContent>`);
+    let release!: () => void, refreshStarted = false;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const posts: string[] = [];
+    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': message,
+        'POST /channels/c-started/messagesWithObj': (req: any) => { posts.push(req.postData()); return { long: 1 }; } });
+    await page.goto('/messages/c-started');
+    const row = page.getByRole('cell', { name: '12345', exact: true });
+    await expect(row).toBeVisible();
+    await page.route(url => url.pathname.endsWith('/c-started/messages'), async route => {
+        refreshStarted = true;
+        await gate;
+        await route.fallback();
+    });
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect.poll(() => refreshStarted).toBe(true);
+    await row.dblclick();
+    const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+    await expect(dialog).toBeVisible();
+    release();
+    await expect(page.getByLabel('Message results', { exact: true })).toHaveAttribute('aria-busy', 'false');
+    await dialog.getByRole('button', { name: 'Process Message' }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toContain('<rawData>ORIGINAL</rawData>');
+    expect(posts[0]).toContain(ordered);
+});
 
 test('the full-screen message tree filters XML fields and keeps the text view available', async ({ page }) => {
     const payload = '<order id="123"><items><item>alpha</item><item>beta</item></items><constructor>kept</constructor></order>';

@@ -24,7 +24,7 @@ export interface CodeEditorOptions {
     detectIndentation?: boolean;
     /** Disable automatic typing assistance while retaining the chosen indentation. */
     literalInput?: boolean;
-    onChange?(value: string): void;
+    onChange?(value: string, changes?: readonly MonacoNs.editor.IModelContentChange[]): void;
     /** Corner toggle opening the full-screen code view. */
     maximizable?: boolean;
     popoutable?: boolean;

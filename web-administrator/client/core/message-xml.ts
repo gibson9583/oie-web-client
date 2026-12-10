@@ -3,6 +3,7 @@
    Parse its XML directly, preserving Java String values rather than guessing
    their type from their contents. Keep the same singleton/repeated-child and
    @attribute/$text shape consumed by the existing message/map viewers. */
+import { orderedXStreamChildren } from './xstream-xml.js';
 import type { Message } from './wire-types.js';
 
 type Value = string | number | boolean | null | ObjectValue;
@@ -97,12 +98,28 @@ export function readXStreamElement(node: Element, readScalar: (node: Element, te
     // __proto__ and constructor, as data without invoking object setters.
     const result: ObjectValue = Object.create(null);
     for (const attribute of node.attributes) result['@' + attribute.name] = attribute.value;
+    let previousTag: string | undefined;
+    let interleaved = false;
     for (const child of node.children) {
         const key = child.tagName;
+        if (key !== previousTag && Object.hasOwn(result, key)) interleaved = true;
+        previousTag = key;
         const value = readXStreamElement(child, readScalar);
         if (!Object.hasOwn(result, key)) result[key] = value;
         else if (Array.isArray(result[key])) (result[key] as Value[]).push(value);
         else result[key] = [result[key] as Value, value];
+    }
+    // The detail viewer keeps its grouped shape. Only a source-map value that
+    // can be copied into a new message needs a second, ordered representation.
+    if (interleaved && node.closest('connectorMessage > sourceMapContent')) {
+        const indices = new Map<string, number>();
+        orderedXStreamChildren.set(result, Array.from(node.children, child => {
+            const tag = child.tagName;
+            const index = indices.get(tag) ?? 0;
+            indices.set(tag, index + 1);
+            const group = result[tag];
+            return [tag, Array.isArray(group) ? group[index] : group];
+        }));
     }
     const text = Array.from(node.childNodes)
         .filter(child => child.nodeType === 3 || child.nodeType === 4)

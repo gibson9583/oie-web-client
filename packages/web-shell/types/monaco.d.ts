@@ -12,7 +12,7 @@ export interface UpgradeableEditor {
 export interface MonacoMountOptions {
     language?: string;
     readOnly?: boolean;
-    onChange?: (value: string) => void;
+    onChange?: (value: string, changes?: readonly MonacoNs.editor.IModelContentChange[]) => void;
     [extra: string]: any;
 }
 export declare function monacoFontFamily(): string;

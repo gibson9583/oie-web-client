@@ -48,7 +48,7 @@ export interface UpgradeableEditor {
 export interface MonacoMountOptions {
     language?: string;
     readOnly?: boolean;
-    onChange?: (value: string) => void;
+    onChange?: (value: string, changes?: readonly MonacoNs.editor.IModelContentChange[]) => void;
     [extra: string]: any;
 }
 
@@ -715,7 +715,7 @@ export function mountMonaco(monaco: Monaco, editor: UpgradeableEditor, opts: Mon
     };
 
     const changeSub = instance.onDidChangeModelContent((e) => {
-        opts.onChange && opts.onChange(instance.getValue());
+        opts.onChange && opts.onChange(instance.getValue(), e.changes);
         if (lang === 'javascript') scheduleHighlight(e.changes);
     });
     highlightReservedVars(monaco, instance);   // initial paint (whole document)

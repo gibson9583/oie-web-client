@@ -70,6 +70,7 @@ import { CompareChip } from '../compare-chip.jsx';
 import { CompareOverlay } from '../compare-overlay.jsx';
 import { openRemoveAllMessagesDialog } from '../remove-all-messages.js';
 import { withEditorSave } from '../save-lock.js';
+import { MessageDraftText } from './message-draft-text.js';
 import { messageImportDialog } from './message-import-dialog.js';
 import { readMessageFiles } from '../../core/message-import-files.js';
 import { usePaletteContext } from '../palette-context.js';
@@ -364,6 +365,7 @@ interface SendMessageDraft {
     metaDataId: number;
     sourceMap: OieObject[];
     dataType?: string;
+    isSelected(): boolean;
 }
 
 async function discoverSendMessage(platform: any, channelId: any, onSent: any, assertSession: () => void, draft?: SendMessageDraft) {
@@ -373,7 +375,8 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
         try { assertSession(); return true; }
         catch { return false; }
     };
-    if (!current()) return;
+    const canOpen = () => current() && (!draft || draft.isSelected());
+    if (!canOpen()) return;
     let connectors: any[] = [];
     try {
         // Swing's DashboardPanel.getDestinationConnectorNames uses deployed
@@ -382,9 +385,9 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
         // XML also preserves names such as "1e3" or "null" that XStream JSON
         // coerces to primitives. This is the same existing status endpoint.
         connectors = deployedConnectors(await api.getXml(`/channels/${encodeURIComponent(channelId)}/status`), channelId);
-        if (!current()) return;
+        if (!canOpen()) return;
     } catch (e: any) {
-        if (!current()) return;
+        if (!canOpen()) return;
         modal({
             title: 'Unable to Load Destinations',
             onClose: () => { closed = true; },
@@ -396,17 +399,18 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
     }
 
     const kind = draft && detectType(draft.raw, draft.dataType);
+    let payload = draft ? new MessageDraftText(draft.raw) : undefined;
     const editor = createCodeEditor({
-        value: draft?.raw ?? '', language: kind === 'text' ? 'plaintext' : kind,
+        onChange: (value, changes) => payload?.update(value, changes, editor.area?.selectionStart),
+        value: payload?.initialText ?? '', language: kind === 'text' ? 'plaintext' : kind,
         literalInput: !!draft, minHeight: '340px', placeholder: 'Raw message payload…'
     });
     // Initial textarea assignment leaves its caret at EOF. Set it before focus
     // and before the asynchronous Monaco upgrade hands off the selection.
     if (draft) editor.area?.setSelectionRange(0, 0);
-    let originalPayload = draft?.raw;
     function loadPayload(content: string) {
-        originalPayload = content;
-        editor.setValue(content);
+        payload = new MessageDraftText(content);
+        editor.setValue(payload.initialText);
     }
 
     /* ---- file open buttons -------------------------------------------------- */
@@ -530,19 +534,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
                 onClick: async () => {
                     if (sending || !current()) return false;
                     const edited = editor.getValue();
-                    // Text editors normalize line endings. Preserve stored bytes for an unchanged draft.
-                    let rawData = edited;
-                    if (originalPayload !== undefined) {
-                        const normalized = edited.replace(/\r\n?/g, '\n');
-                        if (normalized === originalPayload.replace(/\r\n?/g, '\n')) rawData = originalPayload;
-                        else {
-                            // Keep the original segment separator when editing a uniformly framed message.
-                            const separator = originalPayload.match(/\r\n|\r|\n/)?.[0];
-                            if (separator && !/[\r\n]/.test(originalPayload.split(separator).join(''))) {
-                                rawData = normalized.replaceAll('\n', separator);
-                            }
-                        }
-                    }
+                    const rawData = payload ? payload.raw(edited) : edited;
                     const selected = destRows.filter(d => (d.input as any).checked).map(d => d.metaDataId);
                     // Match Swing: all selected means all destinations deployed
                     // when processing starts, including any added while open.
@@ -2358,6 +2350,7 @@ export function MessagesView({ params, query }: any) {
     const lastParamsRef = useRef<any>({});
     // The displayed rows and every result operation share one successful search.
     const resultRef = useRef<any>(null);
+    const viewMounted = useRef(true);
     const searchPendingRef = useRef(false);
     const searchRef = useRef<any>(null);
     // Latest selection mirror: async detail loads guard against a stale row, and
@@ -3153,18 +3146,19 @@ export function MessagesView({ params, query }: any) {
         const message = await selection.detail;
         const assertCurrent = () => {
             assertSession();
-            if (selectedRef.current !== selection || !platform.checkTask('message', 'doSendMessage')) {
-                throw new Error('Message selection or permission changed');
+            if (!viewMounted.current || !platform.checkTask('message', 'doSendMessage')) {
+                throw new Error('Message browser closed or Send Message permission changed');
             }
         };
         try { assertCurrent(); } catch { return; }
-        if (!message) return;
+        if (!message || selectedRef.current !== selection) return;
         const cm = connectorMessageOf(message, metaDataId);
         if (cm?.raw?.content == null) {
             cornerToast('Raw content is unavailable for this connector message', 'warn');
             return;
         }
         await discoverSendMessage(platform, channelId, () => searchRef.current(false), assertCurrent, {
+            isSelected: () => selectedRef.current === selection,
             raw: String(cm.raw.content), dataType: cm.raw.dataType, metaDataId, sourceMap: api.asList((mapNode(cm.sourceMapContent) as OieObject | null)?.entry)
         });
     }
@@ -3431,6 +3425,7 @@ export function MessagesView({ params, query }: any) {
 
     useEffect(() => {
         let cancelled = false;
+        viewMounted.current = true;
         (async () => {
             if (channelId) {
                 try {
@@ -3471,6 +3466,7 @@ export function MessagesView({ params, query }: any) {
         // Invalidate searches and metadata discovery, including work started since mount.
         return () => {
             cancelled = true;
+            viewMounted.current = false;
             // eslint-disable-next-line react-hooks/exhaustive-deps -- invalidate the latest generation, not the mount-time value
             ++searchGenRef.current;
             // eslint-disable-next-line react-hooks/exhaustive-deps -- invalidate the latest generation, not the mount-time value

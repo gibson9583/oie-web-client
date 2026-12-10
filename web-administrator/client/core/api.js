@@ -17,7 +17,7 @@
  */
 import * as oie from './oie.js';
 import { channelScalar, channelTagElements, parseChannelXml, parseChannelListXml } from './channel-xml.js';
-import { requiresXStreamCharacterReferences, toXStreamXml } from './xstream-xml.js';
+import { orderedXStreamChildren, requiresXStreamCharacterReferences, toXStreamXml } from './xstream-xml.js';
 import { API_BASE } from './deployment.js';
 import { engineFetch, assertEngineResponse, captureEngineSession } from './engine-fetch.js';
 import { parseMessageDocument, parseMessageXml, parseMessageListXml, readXStreamElement } from './message-xml.js';
@@ -499,7 +499,7 @@ const hasResponseName = (value, test, parent = '') => Array.isArray(value)
 function needsNativeXml(value) {
     if (typeof value === 'string')
         return requiresXStreamCharacterReferences(value);
-    return value != null && typeof value === 'object' && Object.values(value).some(needsNativeXml);
+    return value != null && typeof value === 'object' && (orderedXStreamChildren.has(value) || Object.values(value).some(needsNativeXml));
 }
 function channelWire(channel) {
     const body = typeof channel === 'string' ? parseChannelXml(channel) : oie.encodeChannelTemplates(cloneJson(channel));
