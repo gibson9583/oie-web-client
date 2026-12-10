@@ -225,6 +225,41 @@ test('a matching invalid revision from another user still requires overwrite con
     expect(updates).toHaveLength(1);
 });
 
+for (const debug of [false, true]) {
+    test(`classic ${debug ? 'Debug Deploy' : 'Save and Deploy'} stops after a confirmed invalid import`, async ({ page }) => {
+        const { channel, placeholder } = missingJmsDraft();
+        const creates: ChannelWrite[] = [];
+        const deploys: string[] = [];
+        await setup(page, {
+            'GET /channels/missing-jms': () => creates.length ? placeholder() : null,
+            'POST /channels': (request: Request) => { creates.push(channelWrite(request)); return true; },
+            'POST /channels/_getSummary?ignoreNewChannels=true': () => invalidChannelSummary(creates[0].body!, 1),
+            'POST /channels/missing-jms/_deploy': (request: Request) => { deploys.push(request.url()); return ''; }
+        });
+        await importFile(page, fixtureXml('channel', channel), 'Import Channel');
+        const deploy = page.getByRole('button', { name: 'Deploy Channel', exact: true });
+        const warning = page.getByRole('dialog', { name: 'Warning', exact: true });
+        if (debug) {
+            await page.getByRole('button', { name: 'Debug Channel', exact: true }).click();
+            await page.getByRole('button', { name: 'Debug Deploy', exact: true }).click();
+        } else {
+            await deploy.click();
+            await page.getByRole('button', { name: 'Save and Deploy', exact: true }).click();
+        }
+        await expect(warning).toContainText('The engine saved "Missing JMS" as an invalid channel.');
+        await expect(page.getByRole('dialog', { name: 'Debug Channel Deploy Options', exact: true })).toHaveCount(0);
+        await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+        await expect(page).toHaveURL(/\/channels\/missing-jms\/edit/);
+        await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toHaveCount(0);
+        await expect(page.getByText(/^(Deploying Missing JMS|Deployed Missing JMS in debug mode)$/)).toHaveCount(0);
+
+        await deploy.click();
+        await expect(warning).toContainText('The engine saved "Missing JMS" as an invalid channel.');
+        expect(creates).toHaveLength(1);
+        expect(deploys).toEqual([]);
+    });
+}
+
 for (const action of ['Create Channel', 'Create & Deploy', 'Save on exit']) {
     test(`wizard warns when the engine saves an invalid import via ${action}`, async ({ page }) => {
         const { channel, jms, placeholder } = missingJmsDraft();
