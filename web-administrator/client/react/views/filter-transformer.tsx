@@ -64,7 +64,8 @@ import { ViewTasks, mountReact } from '../mount.jsx';
 import { PluginSlot } from '../plugin-slot.jsx';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
 import { RailPane, TaskButton, SegPill, useSideCollapse, CollapsedSideStrip, SideCollapseButton } from '../ui.jsx';
-import { TreeTable } from '../tree-table.jsx';
+import { branchKeys, jsonTree, messageRows, xmlTree } from '../message-tree-model.js';
+import { MessageTree, MessageTreeFilter } from '../message-tree.jsx';
 import { Icon } from '../bridges.jsx';
 import { usePaletteContext } from '../palette-context.js';
 
@@ -309,74 +310,6 @@ function accessorDragProps(dragRef: any, token: any) {
         },
         onDragEnd: () => { dragRef.current = null; }
     };
-}
-
-/* ---- message tree models (pure) ----------------------------------------------- */
-
-function escapeKey(key: any) {
-    return String(key).replace(/\\/g, '\\\\').replace(/'/g, '\\\'');
-}
-
-function xmlElementNode(element: any, accessor: any, descriptions: any) {
-    const children: any[] = [];
-    for (const attr of element.attributes) {
-        children.push({
-            label: `@${attr.name}`, name: `@${attr.name}`, desc: '', value: attr.value,
-            accessor: `${accessor}['@${escapeKey(attr.name)}'].toString()`, children: []
-        });
-    }
-    const childElements = [...element.children];
-    const counts: any = {};
-    for (const child of childElements) counts[child.tagName] = (counts[child.tagName] || 0) + 1;
-    const seen: any = {};
-    for (const child of childElements) {
-        const index = seen[child.tagName] || 0;
-        seen[child.tagName] = index + 1;
-        let childAcc = `${accessor}['${escapeKey(child.tagName)}']`;
-        if (counts[child.tagName] > 1) childAcc += `[${index}]`;
-        const node = xmlElementNode(child, childAcc, descriptions);
-        if (counts[child.tagName] > 1) node.index = index;
-        children.push(node);
-    }
-    const text = childElements.length ? null : (element.textContent ?? '');
-    // Overlay the engine vocabulary description on the display label only;
-    // the accessor stays the raw node name (matches the Swing tree).
-    const desc = (descriptions && descriptions[element.tagName]) || '';
-    const label = desc ? `${element.tagName} (${desc})` : element.tagName;
-    return { label, name: element.tagName, desc, value: text, accessor: `${accessor}.toString()`, children } as any;
-}
-
-function xmlTree(text: any, varName: any, meta?: any) {
-    const doc = new DOMParser().parseFromString(text, 'text/xml');
-    if (doc.getElementsByTagName('parsererror').length) throw new Error('not XML');
-    // The E4X root element is the msg/tmp variable itself.
-    const descriptions = (meta && meta.descriptions) || null;
-    const root = xmlElementNode(doc.documentElement, varName, descriptions);
-    // Label the root with the message type/version/description (e.g.
-    // "OML-O21 (2.5.1) (Laboratory Order)") while keeping its accessor.
-    if (meta && meta.root) root.label = meta.root;
-    return [root];
-}
-
-function jsonValueNode(label: any, value: any, accessor: any): any {
-    if (Array.isArray(value)) {
-        return {
-            label, name: label, desc: '', value: null, accessor,
-            children: value.map((item: any, i: any) => jsonValueNode(`[${i}]`, item, `${accessor}[${i}]`))
-        };
-    }
-    if (value && typeof value === 'object') {
-        return {
-            label, name: label, desc: '', value: null, accessor,
-            children: Object.entries(value).map(([key, val]) =>
-                jsonValueNode(key, val, `${accessor}['${escapeKey(key)}']`))
-        };
-    }
-    return { label, name: label, desc: '', value: value === null ? 'null' : String(value), accessor, children: [] };
-}
-
-function jsonTree(text: any, varName: any) {
-    return [jsonValueNode(varName, JSON.parse(text), varName)];
 }
 
 /* Steps created from a tree node's accessor — the Swing TreePanel popup
@@ -938,70 +871,6 @@ function TemplatesTab({ target, version, connectorType, channel, commit }: any) 
    Map to Variable / Map to Message, Copy Accessor) on right-click and on its
    ⋯ button. The message root is the caption above the table. */
 
-const NO_KEYS = new Set<string>();
-
-function isEmptyNode(node: any): boolean {
-    return (node.value == null || node.value === '') && node.children.every(isEmptyNode);
-}
-
-// The component and subcomponent separators from MSH.2 (HL7 v2).
-function hl7Separators(root: any) {
-    const msh = root.children.find((c: any) => c.name === 'MSH');
-    const enc = String(msh?.children.find((c: any) => c.name === 'MSH.2')?.value || '^~\\&');
-    return { component: enc[0] || '^', subcomponent: enc[3] || '&' };
-}
-
-// Children named after their parent (PID.5 → PID.5.1) — the non-strict HL7 v2
-// layout. The strict parser names components by data type (XPN.1) instead.
-function numberedChildren(node: any) {
-    return node.children.length > 0 && node.children.every((c: any) => c.name.startsWith(`${node.name}.`));
-}
-
-// A field or component value joined with the message's own separators.
-function joinedValue(node: any, seps: any): string | null {
-    const sep = seps && numberedChildren(node) && [null, seps.component, seps.subcomponent][node.name.split('.').length - 1];
-    if (!sep) return null;
-    return node.children.map((c: any) => (c.value ?? (c.children.length ? joinedValue(c, seps) : null)) ?? '').join(sep);
-}
-
-// The non-strict HL7 v2 serializer stores every simple field as a lone `.1`
-// component. Such a field is one row that reads, drags and maps that component.
-// Segments (no dot) and strict-parser components (HD.1) keep their own rows.
-function treeRow(node: any, key: string, seps: any, top: boolean): any {
-    const only = seps && node.name.includes('.') && node.children.length === 1 ? node.children[0] : null;
-    const source = only && !only.children.length && only.name === `${node.name}.1` ? only : node;
-    const children = source === node ? node.children.map((c: any, i: number) => treeRow(c, `${key}/${i}`, seps, false)) : [];
-    const joined = source.value == null && source.children.length ? joinedValue(source, seps) : null;
-    const row: any = {
-        key, node, source, children,
-        field: node.index == null ? node.name : `${node.name}[${node.index}]`,
-        desc: node.desc || source.desc || '',
-        value: joined ?? source.value,
-        joined: joined != null,
-        empty: isEmptyNode(node),
-        group: top && children.length > 0
-    };
-    if (row.group && seps && numberedChildren(node)) row.count = { filled: children.filter((c: any) => !c.empty).length, total: children.length };
-    return row;
-}
-
-function messageRows(root: any, side: string, hl7: boolean) {
-    const seps = hl7 ? hl7Separators(root) : null;
-    const nodes = root.children.length && root.value == null ? root.children : [root];
-    return nodes.map((n: any, i: number) => treeRow(n, `${side}/${i}`, seps, true));
-}
-
-function branchKeys(rows: any[], out = new Set<string>()) {
-    for (const r of rows) {
-        if (r.children.length) { out.add(r.key); branchKeys(r.children, out); }
-    }
-    return out;
-}
-
-function rowText(row: any) {
-    return `${row.field} ${row.desc} ${row.value ?? ''}`.toLowerCase();
-}
-
 function copyAccessor(text: string) {
     if (!navigator.clipboard?.writeText) { toast('Clipboard unavailable', 'warn'); return; }
     navigator.clipboard.writeText(text).then(() => toast('Copied to clipboard'), () => toast('Clipboard unavailable', 'warn'));
@@ -1009,9 +878,6 @@ function copyAccessor(text: string) {
 
 function TreeSection({ side, varName, hidden, query, hideEmpty, target, dragRef, onAddStep }: any) {
     const [parse, setParse] = useState<any>({ status: 'idle' });   // idle | parsing | ready | failed | empty
-    const [collapsed, setCollapsed] = useState<Set<string>>(NO_KEYS);
-    const [filterCollapsed, setFilterCollapsed] = useState<any>({ q: '', keys: NO_KEYS });
-    const [selected, setSelected] = useState<any>(null);
 
     const template = target[`${side}Template`];
     const dataType = target[`${side}DataType`] || 'RAW';
@@ -1049,8 +915,7 @@ function TreeSection({ side, varName, hidden, query, hideEmpty, target, dragRef,
             const rows = messageRows(nodes[0], side, dataType === 'HL7V2');
             const keys = branchKeys(rows);
             if (rows[0]?.node === nodes[0]) keys.delete(rows[0].key);
-            setCollapsed(keys);
-            setParse({ status: 'ready', root: nodes[0], rows });
+            setParse({ status: 'ready', root: nodes[0], rows, collapsed: keys });
         })();
         return () => { stale = true; };
         // The template/type/props live on the mutable target; the section mounts
@@ -1058,24 +923,8 @@ function TreeSection({ side, varName, hidden, query, hideEmpty, target, dragRef,
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // A filter expands every match; twisties then fold that filtered view only.
-    const q = query.trim().toLowerCase();
-    const openKeys = q ? (filterCollapsed.q === q ? filterCollapsed.keys : NO_KEYS) : collapsed;
-    const updateKeys = (change: (keys: Set<string>) => void) => {
-        const next = (prev: Set<string>) => { const keys = new Set(prev); change(keys); return keys; };
-        if (q) setFilterCollapsed((prev: any) => ({ q, keys: next(prev.q === q ? prev.keys : NO_KEYS) }));
-        else setCollapsed(next);
-    };
-    const setBranches = (rows: any[], open: boolean) => updateKeys(keys => {
-        for (const key of branchKeys(rows)) { if (open) keys.delete(key); else keys.add(key); }
-    });
-
-    const menuItems = (node: any, source: any, rows: any[]) => {
+    const menuItems = (node: any, source: any) => {
         const items: any[] = [];
-        if (branchKeys(rows).size) {
-            items.push({ label: 'Expand All', onClick: () => setBranches(rows, true) },
-                { label: 'Collapse All', onClick: () => setBranches(rows, false) }, '-');
-        }
         const name = String(node.label || 'value');
         const lval = source.accessor.replace(/\.toString\(\)\s*$/, '');   // assignment target, not a read
         if (side === 'inbound') {
@@ -1090,11 +939,6 @@ function TreeSection({ side, varName, hidden, query, hideEmpty, target, dragRef,
         }, '-', { label: 'Copy Accessor', icon: 'copy', onClick: () => copyAccessor(source.accessor) });
         return items;
     };
-    const rowMenu = (row: any, x: number, y: number) => {
-        setSelected(row);
-        contextMenu(x, y, menuItems(row.node, row.source, [row]));
-    };
-
     if (parse.status !== 'ready') {
         return (
             <section className="mt-section" style={{ display: hidden ? 'none' : undefined }} aria-label={regionLabel}>
@@ -1107,91 +951,22 @@ function TreeSection({ side, varName, hidden, query, hideEmpty, target, dragRef,
         );
     }
 
-    const { root, rows } = parse;
-    const matches = (hideEmpty || q)
-        ? (row: any) => (!hideEmpty || !row.empty) && (!q || rowText(row).includes(q))
-        : undefined;
-    const hasNames = (function anyDesc(list: any[]): boolean {
-        return list.some((r: any) => r.desc || anyDesc(r.children));
-    })(rows);
-    const valueText = (row: any) => {
-        if (row.count) {
-            const noun = row.count.total === 1 ? 'field' : 'fields';
-            return row.count.filled === row.count.total ? `${row.count.total} ${noun}` : `${row.count.filled} of ${row.count.total} ${noun}`;
-        }
-        return row.value ?? '';
-    };
-    const columns = [
-        {
-            key: 'field', label: 'Field', tree: true,
-            render: (row: any) => <span className="mono" title={row.source.accessor}>{row.field}</span>
-        },
-        ...(hasNames ? [{ key: 'name', label: 'Name', render: (row: any) => <span title={row.desc || undefined}>{row.desc}</span> }] : []),
-        {
-            key: 'value', label: 'Sample value',
-            render: (row: any) => (
-                <span className="mt-value">
-                    <span className={'mt-text' + (row.count ? ' mt-count' : row.joined ? ' mt-joined' : '')}
-                        title={row.count ? undefined : (row.value || undefined)}>{valueText(row)}</span>
-                    <button type="button" className="mt-more" aria-label={`Actions for ${row.field}`} title="Actions"
-                        // Enter/Space press the button; the treegrid would take them as row keys.
-                        onKeyDown={(e: any) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
-                        onClick={(e: any) => {
-                            e.stopPropagation();
-                            const r = e.currentTarget.getBoundingClientRect();
-                            rowMenu(row, r.left, r.bottom + 2);
-                        }}>⋯</button>
-                </span>
-            )
-        }
-    ];
-    const rootMenu = (e: any) => {
-        e.preventDefault();
-        contextMenu(e.clientX, e.clientY, menuItems(root, root, rows));
-    };
-
+    const { root, rows, collapsed } = parse;
     return (
         <section className="mt-section" style={{ display: hidden ? 'none' : undefined }} aria-label={regionLabel}>
-            <div className="mt-root">
-                <span className="mt-root-label" title={`Drag into a script editor: ${root.accessor}`}
-                    {...accessorDragProps(dragRef, root.accessor)} onContextMenu={rootMenu}>
-                    {root.label !== varName ? root.label : dtLabel}
-                </span>
-                <button type="button" className="icon-btn" title="Expand All" aria-label="Expand all"
-                    onClick={() => setBranches(rows, true)}><Icon name="plus" size={14} /></button>
-                <button type="button" className="icon-btn" title="Collapse All" aria-label="Collapse all"
-                    onClick={() => setBranches(rows, false)}><Icon name="minus" size={14} /></button>
-            </div>
-            <div className="mt-table">
-                <TreeTable
-                    data={rows}
-                    columns={columns}
-                    getChildren={(row: any) => row.children}
-                    rowKey={(row: any) => row.key}
-                    rowClassName={(row: any) => [row.group ? 'group-row' : '', row.empty ? 'mt-empty' : ''].filter(Boolean).join(' ')}
-                    autoGroupRow={false}
-                    selectedKey={selected ? selected.key : null}
-                    onSelect={(row: any) => setSelected(row)}
-                    onRowContextMenu={(row: any, e: any) => { e.preventDefault(); rowMenu(row, e.clientX, e.clientY); }}
-                    rowDraggable={() => true}
-                    onRowDragStart={(row: any, e: any) => accessorDragProps(dragRef, row.source.accessor).onDragStart(e)}
-                    onRowDragEnd={() => { dragRef.current = null; }}
-                    matches={matches}
-                    collapsedKeys={openKeys}
-                    onToggleCollapse={(key: any) => updateKeys(keys => { if (keys.has(key)) keys.delete(key); else keys.add(key); })}
-                    columnsKey="ft-message-tree"
-                    columnWidths={{ field: 124, name: 150 }}
-                    pinnedKeys={['field', 'value']}
-                    emptyText={q ? 'No matching fields' : 'No fields'} />
-            </div>
-            <div className="mt-foot">
-                {selected
-                    ? <>
+            <MessageTree rows={rows} initialCollapsed={collapsed} query={query} hideEmpty={hideEmpty}
+                rootLabel={root.label !== varName ? root.label : dtLabel}
+                rootProps={{ title: `Drag into a script editor: ${root.accessor}`, ...accessorDragProps(dragRef, root.accessor) }}
+                columnsKey="ft-message-tree" columnWidths={{ field: 124, name: 150 }} valueLabel="Sample value"
+                editor={{
+                    actions: row => menuItems(row?.node ?? root, row?.source ?? root),
+                    onDragStart: (row, event) => accessorDragProps(dragRef, row.source.accessor).onDragStart(event),
+                    onDragEnd: () => { dragRef.current = null; },
+                    footer: selected => selected ? <>
                         <code title={selected.source.accessor}>{selected.source.accessor}</code>
                         <button type="button" className="btn btn-sm" onClick={() => copyAccessor(selected.source.accessor)}>Copy</button>
-                    </>
-                    : 'Drag a row into a script editor or field. Right-click a row for actions.'}
-            </div>
+                    </> : 'Drag a row into a script editor or field. Right-click a row for actions.'
+                }} />
         </section>
     );
 }
@@ -1207,11 +982,7 @@ function TreesTab({ target, dragRef, onAddStep }: any) {
                     { value: 'inbound', label: 'Inbound', title: 'Inbound message template (msg)' },
                     { value: 'outbound', label: 'Outbound', title: 'Outbound message template (tmp)' }
                 ]} />
-                <input type="text" placeholder="Filter fields…" aria-label="Filter fields" value={query}
-                    onChange={(e: any) => setQuery(e.target.value)} />
-                <button type="button" className="icon-btn" aria-pressed={hideEmpty}
-                    title={hideEmpty ? 'Show empty fields' : 'Hide empty fields'} aria-label="Hide empty fields"
-                    onClick={() => setHideEmpty(v => !v)}><Icon name={hideEmpty ? 'eyeOff' : 'eye'} size={14} /></button>
+                <MessageTreeFilter query={query} onQuery={setQuery} hideEmpty={hideEmpty} onHideEmpty={setHideEmpty} />
             </div>
             <TreeSection side="inbound" varName="msg" hidden={side !== 'inbound'} query={query} hideEmpty={hideEmpty}
                 target={target} dragRef={dragRef} onAddStep={onAddStep} />

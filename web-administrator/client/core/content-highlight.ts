@@ -31,6 +31,16 @@ const span = (cls: string, text: string, tooltip?: string): HTMLSpanElement => {
 
 /* ---- type detection --------------------------------------------------------- */
 
+export function hl7Header(text: string) {
+    if (!/^(?:MSH|FHS|BHS)\S/i.test(text)) return null;
+    const fieldSeparator = text[3];
+    const end = text.indexOf(fieldSeparator, 4);
+    if (end < 7 || end > 9) return null;
+    const encodingCharacters = text.slice(4, end);
+    if (/[\r\n]/.test(encodingCharacters)) return null;
+    return { fieldSeparator, encodingCharacters, fieldsStart: end + 1 };
+}
+
 export function detectType(text: unknown, dataType?: string | null): ContentKind {
     const dt = String(dataType || '').toUpperCase();
     if (dt.includes('HL7V2') || dt === 'HL7') return 'hl7v2';
@@ -41,7 +51,8 @@ export function detectType(text: unknown, dataType?: string | null): ContentKind
     if (t.startsWith('<')) return 'xml';
     if (t.startsWith('{') || t.startsWith('[')) return 'json';
     // ER7: a 3-char segment name followed by a field separator.
-    if (/^MSH[|^]/.test(t) || /^[A-Z][A-Z0-9]{2}[|\r\n]/.test(t)) return 'hl7v2';
+    if (hl7Header(t)
+        || /^MSH[|^]/.test(t) || /^[A-Z][A-Z0-9]{2}[|\r\n]/.test(t)) return 'hl7v2';
     return 'text';
 }
 

@@ -33,6 +33,9 @@ export function openRadixContextMenu({ x, y, items }: any) {
     // Where focus goes on dismiss (the row, the task button) — captured before
     // the menu mounts, because Radix would otherwise restore to its own trigger.
     const opener = document.activeElement;
+    // A modal traps focus and hides outside content. Keep a menu opened from
+    // that modal inside it so its items remain reachable.
+    const container = opener?.closest<HTMLElement>('[role="dialog"][data-state="open"]') ?? undefined;
     let closed = false;
     const close = ({ restore = true } = {}) => {
         if (closed) return;
@@ -40,7 +43,7 @@ export function openRadixContextMenu({ x, y, items }: any) {
         if (current && current.id === id) { current = null; emit(); }
         if (restore && opener && opener.isConnected && (opener as any).focus) (opener as any).focus();
     };
-    const entry = { id, x, y, items, close, node: null };
+    const entry = { id, x, y, items, close, container, node: null };
     current = entry;
     // Synchronous for the same reason as the dialog: the DOM factory returned the
     // menu element, so it has to be there when this returns.
@@ -57,7 +60,7 @@ function IconSlot({ name }: any) {
    submenu — its own portal, roving focus, type-ahead and hover-open — which is
    what "Select for Compare ▸" needs to offer a stage list without turning the
    row menu into a wall of items. */
-function MenuItems({ items, close }: any) {
+function MenuItems({ items, close, container }: any) {
     return items.map((item: any, i: any) => {
         if (item === '-') return <DropdownMenu.Separator key={i} className="ctx-sep" />;
         if (item.header) {
@@ -77,9 +80,9 @@ function MenuItems({ items, close }: any) {
                         {item.label}
                         <span className="ctx-sub-arrow" aria-hidden="true">▸</span>
                     </DropdownMenu.SubTrigger>
-                    <DropdownMenu.Portal>
+                    <DropdownMenu.Portal container={container}>
                         <DropdownMenu.SubContent className="ctx-surface" sideOffset={2} collisionPadding={8}>
-                            <MenuItems items={item.items} close={close} />
+                            <MenuItems items={item.items} close={close} container={container} />
                         </DropdownMenu.SubContent>
                     </DropdownMenu.Portal>
                 </DropdownMenu.Sub>
@@ -102,7 +105,7 @@ function MenuItems({ items, close }: any) {
 }
 
 function Menu({ entry }: any) {
-    const { x, y, items, close } = entry;
+    const { x, y, items, close, container } = entry;
 
     return (
         <DropdownMenu.Root
@@ -115,7 +118,7 @@ function Menu({ entry }: any) {
                 <span aria-hidden="true"
                     style={{ position: 'fixed', left: x, top: y, width: 0, height: 0 }} />
             </DropdownMenu.Trigger>
-            <DropdownMenu.Portal>
+            <DropdownMenu.Portal container={container}>
                 <DropdownMenu.Content ref={(node: any) => { entry.node = node; }} className="ctx-surface"
                     side="bottom" align="start" sideOffset={0} collisionPadding={8}
                     onCloseAutoFocus={(e: any) => {
@@ -123,7 +126,7 @@ function Menu({ entry }: any) {
                         // Radix run would drop it on the zero-size trigger.
                         e.preventDefault();
                     }}>
-                    <MenuItems items={items} close={close} />
+                    <MenuItems items={items} close={close} container={container} />
                 </DropdownMenu.Content>
             </DropdownMenu.Portal>
         </DropdownMenu.Root>

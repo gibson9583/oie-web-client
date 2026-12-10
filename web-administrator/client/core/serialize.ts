@@ -58,13 +58,16 @@ export interface SerializedTemplate {
  */
 export async function serializeTemplate(dataType: string, serializationProperties: OieObject | null | undefined, message: unknown): Promise<SerializedTemplate | null> {
     try {
+        const assertSession = captureEngineSession();
         const base = await webSupportBase();
+        assertSession();
         if (base === null) return null;
         const text = await post(`${base}/datatypes/_serialize`, String(message ?? ''), {
             contentType: 'text/plain',
             params: { dataType, props: flattenProps(serializationProperties) || undefined },
             raw: true, noAuthHandler: true
         });
+        assertSession();
         const j = JSON.parse(text);
         return { format: j.format, text: j.data, meta: j.meta || null };
     } catch {

@@ -39,19 +39,24 @@ import * as Collapsible from '@radix-ui/react-collapsible';
 import { h, toast, cornerToast, modal, confirmDialog, promptDialog, checkbox, select, fmtDate, fmtNumber, saveFile, pickFile, contextMenu } from '@oie/web-ui';
 import api from '@oie/web-api';
 import { messageStatusTag } from '@oie/web-api';
-import { renderHighlighted, detectType } from '../../core/content-highlight.js';
+import { renderHighlighted, detectType, hl7Header } from '../../core/content-highlight.js';
+import type { Hl7Descriptions } from '../../core/content-highlight.js';
 import { formatSentProperties } from '../../core/sent-format.js';
 import { mappingEntries, messageIdString, sourceMessageReferences, parseResponse, toDisplayString } from '../../core/xstream.js';
 import { routeUrl } from '../../core/deployment.js';
 import { getPref, PREF_DEFAULTS } from '../../core/prefs.js';
 import { serializeTemplate } from '../../core/serialize.js';
+import type { SerializedTemplate } from '../../core/serialize.js';
+import { ApiError } from '../../core/api.js';
+import { destinationsOf } from '../../core/oie.js';
+import type { WireChannel, WireConnector } from '../../core/wire-types.js';
 import { createZip } from '../../core/zip.js';
 import { createCodeEditor, createColumnManager } from '@oie/web-ui';
 import { platform } from '../../core/platform.js';
 import { ViewTasks, mountReact } from '../mount.jsx';
 import { PluginSlot } from '../plugin-slot.jsx';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
-import { RailPane, TaskButton } from '../ui.jsx';
+import { RailPane, TaskButton, SegPill } from '../ui.jsx';
 import { Icon } from '../bridges.jsx';
 import * as router from '../../core/router.js';
 import { DateTimeField } from '../date-time-field.jsx';
@@ -68,6 +73,7 @@ import { withEditorSave } from '../save-lock.js';
 import { messageImportDialog } from './message-import-dialog.js';
 import { readMessageFiles } from '../../core/message-import-files.js';
 import { usePaletteContext } from '../palette-context.js';
+import { MessageContentTree } from '../message-content-tree.js';
 
 /* Criteria-panel width below which the criteria fold into the Filters popover. */
 const CRITERIA_INLINE_MIN = 760;
@@ -838,44 +844,201 @@ function sameStageRef(a: any, b: any) {
    the body — never the XML envelope itself. (parseResponse lives in
    core/xstream.js with the rest of the engine-value decoding.) */
 
-/* Highlighted content viewer: syntax colors, optional pretty-print, copy,
-   and (for HL7) field-name tooltips enriched from the serializer sidecar.
-   renderHighlighted paints imperatively into the <pre> behind a ref — the
-   same escape hatch as Monaco hosts; everything around it is state. */
-function ContentView({ content, dataType, responseEnvelope, popoutTitle }: any) {
+interface StoredHl7Tree {
+    serialized: SerializedTemplate | null;
+    notice?: string;
+    uncertainFraming?: boolean;
+}
+type SerializationRequest = Promise<StoredHl7Tree | null>;
+type LoadSerialization = (previous?: SerializationRequest) => SerializationRequest;
+
+function hl7StageProperties(connector: WireConnector | undefined, isSource: boolean, stage: string) {
+    const transformer = connector?.transformer;
+    const responseTransformer = connector?.responseTransformer;
+    if (stage === 'response' && !isSource) return responseTransformer?.inboundProperties?.serializationProperties;
+
+    // The Swing template tree passes the configured input properties straight
+    // to the engine serializer. For emitted stages, use their output delimiter
+    // and retain any literal line breaks inside fields.
+    let outputProperties;
+    if (stage === 'encoded' || stage === 'sent') {
+        outputProperties = transformer?.outboundProperties?.deserializationProperties;
+    } else if (stage === 'response') {
+        outputProperties = transformer?.inboundProperties?.deserializationProperties;
+    } else if (stage === 'processedResponse' && !isSource) {
+        outputProperties = responseTransformer?.outboundProperties?.deserializationProperties;
+    } else {
+        return transformer?.inboundProperties?.serializationProperties;
+    }
+    if (!outputProperties || !Object.keys(outputProperties).length) return undefined;
+    const { segmentDelimiter, useStrictParser } = outputProperties as {
+        segmentDelimiter?: string; useStrictParser?: boolean | string;
+    };
+    // Strict output comes from HAPI's encoder, which writes CR regardless of
+    // the outbound Segment Delimiter setting. Read it with the same parser.
+    if (useStrictParser === true || useStrictParser === 'true') {
+        return { segmentDelimiter: '\\r', useStrictParser: true, convertLineBreaks: false };
+    }
+    return { segmentDelimiter, convertLineBreaks: false };
+}
+
+function supportsDefaultHl7Framing(body: string) {
+    const segments = body.trim().split(/\r\n|\r|\n/).filter(Boolean);
+    const header = hl7Header(segments[0] ?? '');
+    const separator = header?.fieldSeparator ?? '|';
+    const encoding = header?.encodingCharacters ?? '^~\\&';
+    return segments.every(segment => {
+        const fields = segment.split(separator);
+        if (!/^[A-Z][A-Z0-9]{2}$/.test(fields[0])) return false;
+        const isHeader = /^(MSH|BHS|FHS)$/.test(fields[0]);
+        if (isHeader && !hl7Header(segment)) return false;
+
+        // Punctuation followed by a segment ID and a field separator can be a
+        // custom segment boundary. The default parser would treat it as data.
+        return !fields.slice(isHeader ? 2 : 1, -1).some(field => {
+            const boundary = field.match(/([^\p{L}\p{N}\s])[A-Z][A-Z0-9]{2}$/u)?.[1];
+            return boundary !== undefined && !encoding.includes(boundary);
+        });
+    });
+}
+
+async function serializeStoredHl7(body: string, channelId: string, connectorId: number, stage: string): SerializationRequest {
+    try {
+        const assertSession = captureEngineSession();
+        let channel: WireChannel | null;
+        try {
+            channel = await api.channels.get(channelId);
+        } catch (error) {
+            // Message-view permission can be granted independently of channel-view permission.
+            if (!(error instanceof ApiError) || (error.status !== 403 && error.status !== 404)) throw error;
+            channel = null;
+        }
+        assertSession();
+        const isSource = connectorId === 0;
+        const connector = isSource ? channel?.sourceConnector
+            : destinationsOf(channel).find(item => Number(item.metaDataId) === connectorId);
+        const props = hl7StageProperties(connector, isSource, stage);
+        const hasSettings = !!props && Object.keys(props).some(key => !key.startsWith('@'));
+        if (!hasSettings && !supportsDefaultHl7Framing(body)) {
+            return { serialized: null, uncertainFraming: true };
+        }
+        // Stored content has no parser settings snapshot. Use the engine's
+        // parse of the original body and tell the operator which settings it used.
+        const serialized = await serializeTemplate('HL7V2', props, body);
+        assertSession();
+        const notice = hasSettings
+            ? 'Parsed with current channel settings. Historical messages may have used different settings.'
+            : 'Parsed with engine defaults because the channel settings are unavailable.';
+        return { serialized, notice };
+    } catch {
+        return null;
+    }
+}
+
+interface ContentViewProps {
+    content: string;
+    dataType?: string | null;
+    responseEnvelope?: boolean;
+    popoutTitle?: string;
+    fullScreen?: boolean;
+    treeEligible?: boolean;
+    channelId?: string;
+    connectorId?: number;
+    stage?: string;
+    sharedSerialization?: LoadSerialization;
+}
+
+const CONTENT_VIEW_OPTIONS = [
+    { value: 'text', label: 'Text' },
+    { value: 'tree', label: 'Tree View' }
+];
+
+function storedTreeKind(dataType: string | null | undefined) {
+    switch (dataType?.toUpperCase()) {
+        case 'XML':
+        case 'HL7V3':
+            return 'xml';
+        case 'JSON':
+            return 'json';
+        case 'HL7V2':
+            return 'hl7v2';
+        default:
+            return null;
+    }
+}
+
+/* Highlighted content viewer with optional pretty-printing and HL7v2 tooltips.
+   renderHighlighted paints imperatively into the <pre> behind a ref. */
+function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScreen, treeEligible = true,
+    channelId = '', connectorId = 0, stage = '', sharedSerialization }: ContentViewProps) {
     // Response stages: unwrap the Response envelope — banner shows the status,
     // body shows only the inner message payload (often empty).
     const env = useMemo(() => responseEnvelope ? parseResponse(content) : null, [content, responseEnvelope]);
     const body = env ? (env.message || '') : content;
     const kind = detectType(body, dataType);
+    const treeKind = storedTreeKind(dataType);
+    const hasBody = body.trim() !== '' && (!responseEnvelope || env !== null);
+    // Source responses are untyped and destination responses can be stored as RAW.
+    const responseTooltip = stage === 'response' && (!dataType || dataType.toUpperCase() === 'RAW') && kind === 'hl7v2';
+    const needsSerialization = hasBody && treeEligible && (treeKind === 'hl7v2' || responseTooltip);
+    const [view, setView] = useState('text');
+    const [visitedTree, setVisitedTree] = useState(false);
+    const loadSerialization = useMemo<LoadSerialization>(() => {
+        if (sharedSerialization) return sharedSerialization;
+        let request: SerializationRequest | undefined;
+        return previous => {
+            // Replace only the request whose result the operator is retrying.
+            if (!request || request === previous) {
+                request = responseTooltip
+                    ? serializeTemplate('HL7V2', {}, body).then(serialized => ({ serialized }))
+                    : serializeStoredHl7(body, channelId, connectorId, stage);
+            }
+            return request;
+        };
+    }, [body, channelId, connectorId, stage, responseTooltip, sharedSerialization]);
+    const [serialization, setSerialization] = useState<{
+        load: LoadSerialization;
+        request: SerializationRequest;
+        result: StoredHl7Tree | null;
+    }>();
+    const [retry, setRetry] = useState<SerializationRequest>();
+    const result = serialization?.load === loadSerialization && serialization.request !== retry
+        ? serialization.result : undefined;
+    const serialized = result === undefined ? undefined : result?.serialized ?? null;
+    const allowTree = fullScreen && treeEligible && treeKind !== null && hasBody && !result?.uncertainFraming;
+    const showTree = allowTree && view === 'tree';
 
     // Pretty-print known structured types (XML/JSON) by default — gated on the
     // "Format text in message browser" user preference (Administrator settings).
     const [formatted, setFormatted] = useState(
         () => (kind === 'xml' || kind === 'json') && getPref('formatMessages') !== false);
-    const [descriptions, setDescriptions] = useState<any>(null);
-    const preRef = useRef<any>(null);
+    const descriptions = serialized?.meta?.descriptions as Hl7Descriptions | undefined;
+    const preRef = useRef<HTMLPreElement>(null);
 
     useEffect(() => {
         if (preRef.current) renderHighlighted(preRef.current, body, { dataType, format: formatted, descriptions });
     }, [body, dataType, formatted, descriptions]);
 
-    // HL7: pull exact field names from the engine and re-render tooltips
-    // (enhances the built-in static dictionary; no-op if the engine can't serialize).
+    // The same HL7 serialization supplies tooltips and the tree in the popout.
     useEffect(() => {
-        if (kind !== 'hl7v2') return;
+        if (!needsSerialization) return;
         let stale = false;
-        serializeTemplate('HL7V2', {}, body).then(res => {
-            const d = res && res.meta && res.meta.descriptions;
-            if (!stale && d && Object.keys(d).length) setDescriptions(d);
-        }).catch(() => { /* leave the static dictionary tooltips */ });
+        const request = loadSerialization(retry);
+        request.then(result => {
+            if (!stale) setSerialization({ load: loadSerialization, request, result });
+        });
         return () => { stale = true; };
-    }, [kind, body]);
+    }, [needsSerialization, loadSerialization, retry]);
 
     return (
         <div className="flex flex-col min-h-0 h-full">
-            <div className="content-toolbar">
-                {(kind === 'xml' || kind === 'json') && (
+            <div className={'content-toolbar' + (allowTree ? ' content-toolbar-with-tree' : '')}>
+                {allowTree && <SegPill options={CONTENT_VIEW_OPTIONS} value={view} label="Message view"
+                    onChange={(value: string) => {
+                        setView(value);
+                        if (value === 'tree') setVisitedTree(true);
+                    }} />}
+                {!showTree && (kind === 'xml' || kind === 'json') && (
                     <label className="check">
                         <input type="checkbox" checked={formatted} onChange={(e: any) => setFormatted(e.target.checked)} />
                         Format
@@ -884,12 +1047,18 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle }: any) 
                 <span className="flex-1" />
                 {popoutTitle && (
                     <button className="btn btn-sm" title="Open full screen"
-                        onClick={() => openContentPopout(popoutTitle, { content, dataType, responseEnvelope })}>
+                        onClick={() => openContentPopout(popoutTitle, {
+                            content, dataType, responseEnvelope, treeEligible, channelId, connectorId, stage,
+                            sharedSerialization: loadSerialization
+                        })}>
                         <Icon name="popout" />Full Screen
                     </button>
                 )}
                 <button className="btn btn-sm" onClick={() => copyText(body)}><Icon name="copy" />Copy</button>
             </div>
+            {fullScreen && result?.uncertainFraming && (
+                <div className="content-banner" role="status">Tree View is unavailable because the HL7v2 segment boundaries are unclear.</div>
+            )}
             {env && (
                 <div className="content-banner">
                     <StatusTag status={env.status} />
@@ -898,20 +1067,20 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle }: any) 
             )}
             {/* flex:1 so the box always fills the pane — a stable text area even
                 when the body is empty (e.g. a Response with no payload). */}
-            <pre className="content-pre flex-1 min-h-[108px] max-h-none m-2.5" ref={preRef} />
+            <pre className="content-pre flex-1 min-h-[108px] max-h-none m-2.5" ref={preRef} hidden={showTree} />
+            {allowTree && visitedTree &&
+                <MessageContentTree kind={treeKind} body={body} serialized={serialized} hidden={!showTree}
+                    notice={result?.notice}
+                    onRetry={() => setRetry(serialization?.request)} />}
         </div>
     );
 }
 
-/* Full Screen: ONE content stage in a content-sized modal (grows to the
-   viewport caps, like the dashboard's log-entry dialog) — the same
-   highlighted viewer with its Format toggle and Copy, nothing else. No
-   popoutTitle inside, so the modal's own toolbar offers no second popout.
-   The modal owns the React root and tears it down on close (the View
-   Attachment idiom). */
-function openContentPopout(title: any, props: any) {
+/* Full Screen opens one content stage. The modal owns the React root and tears
+   it down on close, as with View Attachment. */
+function openContentPopout(title: string, props: ContentViewProps) {
     const host = h('div', { class: 'flex-1 min-h-0 flex flex-col' });
-    const teardown = mountReact(host, <ContentView {...props} />);
+    const teardown = mountReact(host, <ContentView {...props} fullScreen />);
     modal({
         title, size: 'fit', body: host,
         buttons: [{ label: 'Close', primary: true }],
@@ -1316,13 +1485,15 @@ function ConnectorTabs({ message, cm, channelId, channelName, platform, anchor, 
         const responseEnvelope = key === 'response' || (key === 'processedResponse' && Number(cm.metaDataId) > 0);
         // On a destination, "Sent" is a serialized ConnectorProperties object —
         // render it the way the Swing browser does (toFormattedString), as text.
-        if (key === 'sent' && Number(cm.metaDataId) > 0) {
+        const destinationSent = key === 'sent' && Number(cm.metaDataId) > 0;
+        if (destinationSent) {
             const formatted = formatSentProperties(content);
             if (formatted != null) { content = formatted; dataType = 'TEXT'; }
         }
         defs.push({
             label, contentType: comparable.get(key) ?? null,
             node: <ContentView content={content} dataType={dataType} responseEnvelope={responseEnvelope}
+                treeEligible={!destinationSent} channelId={channelId} connectorId={Number(cm.metaDataId)} stage={key}
                 popoutTitle={`Message ${message.messageId} — ${connectorLabel} — ${label}`} />
         });
     }

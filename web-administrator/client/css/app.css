@@ -2131,6 +2131,14 @@ input[type=checkbox]:focus-visible, input[type=radio]:focus-visible {
     border-bottom: 1px solid var(--line);
     flex: none;
 }
+.content-toolbar-with-tree { flex-wrap: wrap; }
+.message-content-tree {
+    width: min(820px, calc(100vw - 40px));
+    height: min(520px, 60vh);
+}
+.message-content-tree[hidden] { display: none; }
+.message-content-tree .mt-root-label,
+.message-content-tree table.dt tbody tr { cursor: auto; }
 .content-banner {
     display: flex;
     align-items: center;
