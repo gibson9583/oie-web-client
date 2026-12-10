@@ -1,6 +1,16 @@
 import { parseMessageDocument, readXStreamElement } from './message-xml.js';
 import type { WireChannel } from './wire-types.js';
 
+// Stock channel GETs clone InvalidChannel as a plain Channel. The diagnostic
+// and empty source distinguish that placeholder from the original definition.
+export function isInvalidChannelPlaceholder(channel: Element): boolean {
+    const source = channel.querySelector(':scope > sourceConnector');
+    return channel.querySelector(':scope > description')?.textContent === 'This channel is invalid. Verify all required extensions are loaded correctly.'
+        && channel.querySelector(':scope > nextMetaDataId')?.textContent === '1'
+        && channel.querySelector(':scope > destinationConnectors')?.childElementCount === 0
+        && !!source && !source.querySelector(':scope > properties, :scope > transportName, :scope > name');
+}
+
 // XStream leaves have no JSON type. Only fields declared as Java booleans or
 // numbers in the engine models are converted. In particular, ports, scripts,
 // retry expressions and unknown extension settings can contain arbitrary text.

@@ -80,6 +80,53 @@ const legacyChannel = '<channel version="3.4.2"><id>legacy-backup</id><name>Lega
     + '<transportName>Channel Reader</transportName><transformer version="3.4.2"><steps/></transformer>'
     + '</sourceConnector><destinationConnectors/></channel>';
 
+test('warns when the engine saves an imported draft as invalid and preserves recovery XML', async ({ page }) => {
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    const jms = CASES.find(connector => connector.name === 'JMS Sender')!;
+    const id = 'missing-jms';
+    const name = 'Missing JMS';
+    const channel = makeChannel(id, { destination: { transportName: jms.name, properties: jms.properties() } });
+    channel.name = name;
+    const creates: ChannelWrite[] = [];
+    const updates: ChannelWrite[] = [];
+    const placeholder = () => `<channel version="4.6.0"><id>${id}</id><name>${name}</name>`
+        + `<revision>${1 + updates.length}</revision><nextMetaDataId>1</nextMetaDataId>`
+        + '<description>This channel is invalid. Verify all required extensions are loaded correctly.</description>'
+        + '<sourceConnector><filter/><transformer/></sourceConnector><destinationConnectors/>'
+        + '<exportData><metadata><enabled>false</enabled></metadata></exportData></channel>';
+    await setup(page, {
+        'GET /channels/missing-jms': () => creates.length ? placeholder() : null,
+        'POST /channels': (request: Request) => { creates.push(channelWrite(request)); return true; },
+        'PUT /channels/missing-jms': (request: Request) => { updates.push(channelWrite(request)); return true; }
+    });
+    await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
+    await importFile(page, fixtureXml('channel', channel), 'Import Channel');
+    const save = page.getByRole('button', { name: 'Save Changes', exact: true });
+    const warning = page.getByRole('dialog', { name: 'Warning', exact: true });
+    await save.click();
+    await expect(warning).toContainText('The engine saved "Missing JMS" as an invalid channel.');
+    await expect(page.getByText('Saved Missing JMS', { exact: true })).toHaveCount(0);
+    await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(save).toHaveCount(0);
+    expect(creates).toHaveLength(1);
+    expect(creates[0].body).toContain(jms.class);
+
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
+    const exported = readFileSync(await (await download).path(), 'utf8');
+    expect(exported).toContain(jms.class);
+    expect(exported).toContain('<destinationName>queue.test</destinationName>');
+    expect(exported).toContain('<revision>1</revision>');
+
+    await page.getByPlaceholder('Describe what this channel does…').fill('Retain this edit');
+    await save.click();
+    await expect(warning).toContainText('The engine saved "Missing JMS" as an invalid channel.');
+    expect(creates).toHaveLength(1);
+    expect(updates).toHaveLength(1);
+    expect(updates[0].body).toContain('Retain this edit');
+    expect(updates[0].body).toContain(jms.class);
+});
+
 for (const choice of ['Cancel', 'Save and Open']) {
     test(`legacy channel conversion requires explicit persistence consent (${choice})`, async ({ page }) => {
         const posted: ChannelWrite[] = [];

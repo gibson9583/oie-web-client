@@ -1,7 +1,7 @@
 import { isNewChannelDraft, loadChannelForEdit } from '../../core/channel-save.js';
 import { loadErrorMessage } from '../load-error.js';
 import { channelDependencyState } from '../../core/channel-dependencies.js';
-import { persistChannelEdits, channelSessionActive } from '../channel-persistence.js';
+import { persistChannelEdits, notifyChannelSaved, channelSessionActive } from '../channel-persistence.js';
 import { withEditorSave } from '../save-lock.js';
 import { channelEditorOrigin } from '../channel-editor-return.js';
 import { parseFilterTransformerImport, normalizeImportTypes, alignDestinationTypes, updateImportedAttachmentHandler, normalizeImportedElementTypes } from './editor-import.js';
@@ -1176,7 +1176,7 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
             const saved = await persistChannelEdits(channel);
             if (!isCurrent() || !saved) return false;
             store.setState('editingChannelDirty', false);
-            toast(`Saved ${channel.name}`);
+            notifyChannelSaved(channel);
         } catch (e: any) {
             if (isCurrent()) toast(e.message, 'error');
         } finally {

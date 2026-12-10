@@ -3,7 +3,7 @@ import { loadErrorMessage } from '../load-error.js';
 import { channelEditState, loadChannelForEdit, savedChannelXml } from '../../core/channel-save.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
 import { channelEditorOrigin } from '../channel-editor-return.js';
-import { persistChannelEdits, confirmLibraryOverwrite, channelSessionActive } from '../channel-persistence.js';
+import { persistChannelEdits, notifyChannelSaved, confirmLibraryOverwrite, channelSessionActive } from '../channel-persistence.js';
 import { channelDependencyState, copyLibrarySelection, copyDependencySelection, dependencySelection, librarySelection, refreshLibraryChoices, refreshDependencyChoices, hasDependencyChanges, hasLibraryChanges, persistChannelDependencies, persistLibraryAssociations } from '../../core/channel-dependencies.js';
 /*
  * Channel editor — parity with the Swing Administrator's channel setup pane,
@@ -2795,7 +2795,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
             const saved = await persistChannelEdits(channel);
             if (!isCurrent() || !saved) return false;
             store.setState('editingChannelDirty', false);
-            toast(`Saved ${channel.name}`);
+            notifyChannelSaved(channel);
             return true;
         } catch (e: any) {
             if (isCurrent()) toast(e.message, 'error');

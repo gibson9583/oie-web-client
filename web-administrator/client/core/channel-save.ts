@@ -1,5 +1,6 @@
 import api from './api.js';
 import { channelDraftFromXml } from './channel-draft-xml.js';
+import { isInvalidChannelPlaceholder } from './channel-xml.js';
 import { parseMessageDocument } from './message-xml.js';
 import { toXStreamXml } from './xstream-xml.js';
 import { encodeChannelTemplates } from './oie.js';
@@ -9,7 +10,7 @@ import type { ChannelTag } from './wire-types.js';
 
 type EditState = {
     isNew: boolean; baseline: string | null; workingBaseline: string | null; saving: boolean; creationAttempts?: any[];
-    imported?: boolean; serialize?: (submitted: any) => string; savedSnapshot?: string | object;
+    imported?: boolean; serialize?: (submitted: any) => string; savedSnapshot?: string | object; savedAsInvalid?: boolean;
 };
 const sessions = new WeakMap<object, EditState>();
 const clone = (value: any): any => JSON.parse(JSON.stringify(value));
@@ -330,11 +331,23 @@ export async function saveChannelModel(channel: any, options: {
         try {
             const persisted = await readCurrent();
             assertSession();
-            if (persisted && persisted.id === channel.id && modifiedTime(persisted) === stamp
+            const sameChannel = persisted != null && persisted.id === submitted.id;
+            // InvalidChannel can lose the submitted metadata during decoding.
+            // Stock creates start at revision 1; updates advance the revision.
+            const invalid = state.imported && sameChannel && persisted.name === submitted.name
+                && persisted.revision === (creating ? 1 : submitted.revision) && !!currentXml
+                && isInvalidChannelPlaceholder(parseMessageDocument(currentXml).documentElement);
+            if (invalid) {
+                channel.revision = persisted.revision;
+                state.baseline = fingerprint(persisted);
+                state.savedAsInvalid = true;
+                // Keep the submitted snapshot for export and recovery.
+            } else if (sameChannel && modifiedTime(persisted) === stamp
                 && (persisted.revision === channel.revision || persisted.revision === current?.revision)) {
                 channel.revision = persisted.revision;
                 state.baseline = fingerprint(persisted);
                 state.savedSnapshot = currentXml ?? clone(persisted);
+                state.savedAsInvalid = false;
             }
         } catch {
             // An ordinary readback failure does not undo the accepted write.
