@@ -365,17 +365,17 @@ interface SendMessageDraft {
     metaDataId: number;
     sourceMap: OieObject[];
     dataType?: string;
-    isSelected(): boolean;
 }
 
-async function discoverSendMessage(platform: any, channelId: any, onSent: any, assertSession: () => void, draft?: SendMessageDraft) {
+async function discoverSendMessage(platform: any, channelId: any, onSent: any, assertSession: () => void, draft?: SendMessageDraft,
+    isSelected?: () => boolean) {
     let closed = false;
     const current = () => {
         if (closed) return false;
         try { assertSession(); return true; }
         catch { return false; }
     };
-    const canOpen = () => current() && (!draft || draft.isSelected());
+    const canOpen = () => current() && (!isSelected || isSelected());
     if (!canOpen()) return;
     let connectors: any[] = [];
     try {
@@ -401,7 +401,9 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
     const kind = draft && detectType(draft.raw, draft.dataType);
     let payload = draft ? new MessageDraftText(draft.raw) : undefined;
     const editor = createCodeEditor({
-        onChange: (value, changes) => payload?.update(value, changes, editor.area?.selectionStart),
+        trackUndoVersion: true,
+        onChange: (value, changes) => payload?.update(value, changes, editor.area?.selectionStart,
+            editor.monaco?.getModel()?.getAlternativeVersionId()),
         value: payload?.initialText ?? '', language: kind === 'text' ? 'plaintext' : kind,
         literalInput: !!draft, minHeight: '340px', placeholder: 'Raw message payload…'
     });
@@ -3158,9 +3160,8 @@ export function MessagesView({ params, query }: any) {
             return;
         }
         await discoverSendMessage(platform, channelId, () => searchRef.current(false), assertCurrent, {
-            isSelected: () => selectedRef.current === selection,
             raw: String(cm.raw.content), dataType: cm.raw.dataType, metaDataId, sourceMap: api.asList((mapNode(cm.sourceMapContent) as OieObject | null)?.entry)
-        });
+        }, () => selectedRef.current === selection);
     }
 
     function sendMessageTask() {

@@ -12,6 +12,12 @@ export class MessageDraftText {
     private endings: string[];
     private previous: string;
 
+    // Alternative model versions revisit the same state on undo/redo. Keep only
+    // delimiter splices, so ordinary typing adds no history or payload copies.
+    private history: { version: number, index: number, before: string[], after: string[] }[] = [];
+    private cursor = 0;
+    private latestVersion = 0;
+
     constructor(raw: string) {
         this.bom = raw.startsWith('\uFEFF') ? '\uFEFF' : '';
         this.initialText = raw.slice(this.bom.length).replace(breaks, '\n');
@@ -20,23 +26,44 @@ export class MessageDraftText {
         this.endings = this.initialEndings;
     }
 
-    private replaceBreaks(line: number, removed: number, inserted: number) {
+    private replaceBreaks(line: number, removed: number, inserted: number, version?: number) {
         if (removed === inserted) return;
         const style = this.endings[line] ?? this.endings[line - 1] ?? '\n';
         const keep = Math.min(removed, inserted);
-        this.endings = this.endings.slice(0, line + keep)
-            .concat(Array(inserted - keep).fill(style), this.endings.slice(line + removed));
+        const index = line + keep;
+        const after = Array<string>(inserted - keep).fill(style);
+        if (version !== undefined) {
+            this.history.push({ version, index, before: this.endings.slice(index, line + removed), after });
+            this.cursor++;
+        }
+        this.endings = this.endings.slice(0, index).concat(after, this.endings.slice(line + removed));
     }
 
-    update(value: string, changes?: readonly editor.IModelContentChange[], caret?: number) {
+    update(value: string, changes?: readonly editor.IModelContentChange[], caret?: number, version?: number) {
         const next = value.replace(/\r\n?/g, '\n');
+        if (version !== undefined) {
+            if (version <= this.latestVersion) {
+                while (this.cursor > 0 && this.history[this.cursor - 1].version > version) {
+                    const { index, before, after } = this.history[--this.cursor];
+                    this.endings = this.endings.slice(0, index).concat(before, this.endings.slice(index + after.length));
+                }
+                while (this.cursor < this.history.length && this.history[this.cursor].version <= version) {
+                    const { index, before, after } = this.history[this.cursor++];
+                    this.endings = this.endings.slice(0, index).concat(after, this.endings.slice(index + before.length));
+                }
+                this.previous = next;
+                return;
+            }
+            this.history.length = this.cursor;
+            this.latestVersion = version;
+        }
         if (next === this.previous) return;
-        if (next === this.initialText) {
+        if (version === undefined && next === this.initialText) {
             this.endings = this.initialEndings;
         } else if (changes?.length) {
             // Monaco supplies simultaneous changes from the end of the old model backwards.
             for (const { range, text } of changes) {
-                this.replaceBreaks(range.startLineNumber - 1, range.endLineNumber - range.startLineNumber, countBreaks(text));
+                this.replaceBreaks(range.startLineNumber - 1, range.endLineNumber - range.startLineNumber, countBreaks(text), version);
             }
         } else {
             // A textarea input is one replacement. The post-edit caret disambiguates

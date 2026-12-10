@@ -177,36 +177,79 @@ for (const fallback of [false, true]) {
     });
 }
 
-test('an open resend draft survives a search refresh and preserves ordered source-map values', async ({ page }) => {
-    const ordered = '<list><int>10</int><string>middle</string><int>20</int></list>';
-    const message = withRawStage('ORIGINAL', 'RAW').replace(/<sourceMapContent>[\s\S]*?<\/sourceMapContent>/,
-        `<sourceMapContent><content class="map"><entry><string>values</string>${ordered}</entry></content></sourceMapContent>`);
-    let release!: () => void, refreshStarted = false;
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    const posts: string[] = [];
-    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': message,
-        'POST /channels/c-started/messagesWithObj': (req: any) => { posts.push(req.postData()); return { long: 1 }; } });
+test('Monaco undo restores a removed CR after a prior edit and a redo', async ({ page }) => {
+    const raw = 'one\rtwo\r\nthree\nfour';
+    let posted = '';
+    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(raw, 'RAW'),
+        'POST /channels/c-started/messagesWithObj': (req: any) => { posted = req.postData(); return { long: 1 }; } });
     await page.goto('/messages/c-started');
-    const row = page.getByRole('cell', { name: '12345', exact: true });
-    await expect(row).toBeVisible();
-    await page.route(url => url.pathname.endsWith('/c-started/messages'), async route => {
-        refreshStarted = true;
-        await gate;
-        await route.fallback();
-    });
-    await page.getByRole('button', { name: 'Search', exact: true }).click();
-    await expect.poll(() => refreshStarted).toBe(true);
-    await row.dblclick();
+    await page.getByRole('cell', { name: '12345', exact: true }).dblclick();
     const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
-    await expect(dialog).toBeVisible();
-    release();
-    await expect(page.getByLabel('Message results', { exact: true })).toHaveAttribute('aria-busy', 'false');
+    await expect(dialog.locator('.monaco-editor.focused')).toBeVisible();
+    await page.keyboard.type('EDIT ');
+    await dialog.locator('.monaco-editor').evaluate(async el => {
+        const monaco = (window as any).monaco as typeof import('monaco-editor');
+        const model = monaco.editor.getEditors().find(ed => ed.getDomNode() === el)!.getModel()!;
+        model.pushStackElement();
+        const range = new monaco.Range(1, model.getLineMaxColumn(1), 2, 1);
+        model.pushEditOperations(null, [{ range, text: '' }], () => null);
+        model.pushStackElement();
+        await model.undo();
+        await model.redo();
+        await model.undo();
+    });
     await dialog.getByRole('button', { name: 'Process Message' }).click();
     await expect(dialog).toHaveCount(0);
-    expect(posts).toHaveLength(1);
-    expect(posts[0]).toContain('<rawData>ORIGINAL</rawData>');
-    expect(posts[0]).toContain(ordered);
+    const result = await page.evaluate(async xml => {
+        const { parseMessageDocument } = await import(String('/core/message-xml.js'));
+        return parseMessageDocument(xml).querySelector('rawData')?.textContent;
+    }, posted);
+    expect(result).toBe('EDIT ' + raw);
 });
+
+for (const retry of [false, true]) {
+    test(`a resend draft survives a search refresh ${retry ? 'during discovery retry' : 'after opening'} and preserves ordered source-map values`, async ({ page }) => {
+        const ordered = '<list><int>10</int><string>middle</string><int>20</int></list>';
+        const message = withRawStage('ORIGINAL', 'RAW').replace(/<sourceMapContent>[\s\S]*?<\/sourceMapContent>/,
+            `<sourceMapContent><content class="map"><entry><string>values</string>${ordered}</entry></content></sourceMapContent>`);
+        let release!: () => void, refreshStarted = false;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const posts: string[] = [];
+        await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': message,
+            'POST /channels/c-started/messagesWithObj': (req: any) => { posts.push(req.postData()); return { long: 1 }; } });
+        await page.goto('/messages/c-started');
+        const row = page.getByRole('cell', { name: '12345', exact: true });
+        await expect(row).toBeVisible();
+        await page.route(url => url.pathname.endsWith('/c-started/messages'), async route => {
+            refreshStarted = true;
+            await gate;
+            await route.fallback();
+        });
+        await page.getByRole('button', { name: 'Search', exact: true }).click();
+        await expect.poll(() => refreshStarted).toBe(true);
+        let statusReads = 0;
+        if (retry) await page.route('**/c-started/status', async route => {
+            if (++statusReads === 1) await route.fulfill({ status: 503, body: 'Undeployed' });
+            else await route.fallback();
+        });
+        await row.dblclick();
+        const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+        const failed = page.getByRole('dialog', { name: 'Unable to Load Destinations' });
+        await expect(retry ? failed : dialog).toBeVisible();
+        release();
+        await expect(page.getByLabel('Message results', { exact: true })).toHaveAttribute('aria-busy', 'false');
+        if (retry) {
+            await failed.getByRole('button', { name: 'Retry' }).click();
+            await expect(dialog).toBeVisible();
+            expect(statusReads).toBe(2);
+        }
+        await dialog.getByRole('button', { name: 'Process Message' }).click();
+        await expect(dialog).toHaveCount(0);
+        expect(posts).toHaveLength(1);
+        expect(posts[0]).toContain('<rawData>ORIGINAL</rawData>');
+        expect(posts[0]).toContain(ordered);
+    });
+}
 
 test('the full-screen message tree filters XML fields and keeps the text view available', async ({ page }) => {
     const payload = '<order id="123"><items><item>alpha</item><item>beta</item></items><constructor>kept</constructor></order>';

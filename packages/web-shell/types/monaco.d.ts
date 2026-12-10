@@ -12,6 +12,8 @@ export interface UpgradeableEditor {
 export interface MonacoMountOptions {
     language?: string;
     readOnly?: boolean;
+    /** Deliver onChange after Monaco has restored the model's undo/redo version. */
+    trackUndoVersion?: boolean;
     onChange?: (value: string, changes?: readonly MonacoNs.editor.IModelContentChange[]) => void;
     [extra: string]: any;
 }

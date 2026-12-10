@@ -48,6 +48,8 @@ export interface UpgradeableEditor {
 export interface MonacoMountOptions {
     language?: string;
     readOnly?: boolean;
+    /** Deliver onChange after Monaco has restored the model's undo/redo version. */
+    trackUndoVersion?: boolean;
     onChange?: (value: string, changes?: readonly MonacoNs.editor.IModelContentChange[]) => void;
     [extra: string]: any;
 }
@@ -714,10 +716,13 @@ export function mountMonaco(monaco: Monaco, editor: UpgradeableEditor, opts: Mon
         }, 120);
     };
 
-    const changeSub = instance.onDidChangeModelContent((e) => {
+    const onContentChange = (e: MonacoNs.editor.IModelContentChangedEvent) => {
         opts.onChange && opts.onChange(instance.getValue(), e.changes);
         if (lang === 'javascript') scheduleHighlight(e.changes);
-    });
+    };
+    const changeSub = opts.trackUndoVersion
+        ? instance.getModel()!.onDidChangeContent(onContentChange)
+        : instance.onDidChangeModelContent(onContentChange);
     highlightReservedVars(monaco, instance);   // initial paint (whole document)
 
     // An editor with its own context takes the completion scope on focus. On
