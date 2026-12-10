@@ -359,7 +359,14 @@ export async function openSendMessageDialog(platform: any, channelId: any, onSen
     return discoverSendMessage(platform, channelId, onSent, assertSession);
 }
 
-async function discoverSendMessage(platform: any, channelId: any, onSent: any, assertSession: () => void) {
+interface SendMessageDraft {
+    raw: string;
+    metaDataId: number;
+    sourceMap: [string, string][];
+    dataType?: string;
+}
+
+async function discoverSendMessage(platform: any, channelId: any, onSent: any, assertSession: () => void, draft?: SendMessageDraft) {
     let closed = false;
     const current = () => {
         if (closed) return false;
@@ -383,12 +390,14 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
             onClose: () => { closed = true; },
             body: h('div', `No message has been sent. Retry destination discovery before processing. ${e.message || e}`),
             buttons: [{ label: 'Close' }, { label: 'Retry', primary: true,
-                onClick: () => { if (current()) void discoverSendMessage(platform, channelId, onSent, assertSession); } }]
+                onClick: () => { if (current()) void discoverSendMessage(platform, channelId, onSent, assertSession, draft); } }]
         });
         return;
     }
 
-    const editor = createCodeEditor({ value: '', minHeight: '340px', placeholder: 'Raw message payload…' });
+    const kind = draft && detectType(draft.raw, draft.dataType);
+    const editor = createCodeEditor({ value: draft?.raw ?? '',
+        language: draft ? (kind === 'xml' || kind === 'json' ? kind : 'plaintext') : undefined, minHeight: '340px', placeholder: 'Raw message payload…' });
 
     /* ---- file open buttons -------------------------------------------------- */
 
@@ -417,8 +426,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
 
     const destRows = connectors.filter(c => c.metaDataId > 0).map(c => ({
         metaDataId: c.metaDataId,
-        // Default all checked = send to all destinations, like the Swing client.
-        input: h('input', { type: 'checkbox', checked: true })
+        input: h('input', { type: 'checkbox', checked: !draft?.metaDataId || draft.metaDataId === c.metaDataId })
     }));
     const destTable = h('div.dt-wrap', { class: 'max-h-[126px] overflow-auto' },
         h('table.dt',
@@ -450,6 +458,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
 
     function addMapRow(key = '', value = '') {
         const row = {
+            originalValue: value,
             key: h('input', { type: 'text', value: key, class: 'w-full' }),
             value: h('input', { type: 'text', value: value, class: 'w-full' })
         };
@@ -459,6 +468,10 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
         mapTbody.appendChild((row as any).tr);
         selectMapRow(row);
         return row;
+    }
+
+    for (const [key, value] of draft?.sourceMap ?? []) {
+        if (key !== 'destinationSet') addMapRow(key, value);
     }
 
     const mapTable = h('div.dt-wrap', { class: 'max-h-[126px] overflow-auto' },
@@ -499,14 +512,22 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
                 label: 'Process Message', primary: true,
                 onClick: async () => {
                     if (sending || !current()) return false;
-                    const rawData = editor.getValue();
+                    const edited = editor.getValue();
+                    // Text editors normalize line endings. Preserve stored bytes for an unchanged draft.
+                    const rawData = draft && edited.replace(/\r\n?/g, '\n') === draft.raw.replace(/\r\n?/g, '\n')
+                        ? draft.raw : edited;
                     const selected = destRows.filter(d => (d.input as any).checked).map(d => d.metaDataId);
                     // Match Swing: all selected means all destinations deployed
                     // when processing starts, including any added while open.
                     const metaDataIds = selected.length === destRows.length ? null : selected;
                     const sourceMapEntries = mapRows
                         .filter(r => r.key.value.trim() !== '')
-                        .map(r => `${r.key.value.trim()}=${r.value.value}`);
+                        .map(r => {
+                            // Single-line inputs strip line breaks even before the user edits them.
+                            const value = r.value.value === r.originalValue.replace(/[\r\n]/g, '')
+                                ? r.originalValue : r.value.value;
+                            return `${r.key.value.trim()}=${value}`;
+                        });
                     sending = true;
                     const submit = dialog.el.querySelector<HTMLButtonElement>('.modal-foot .btn-primary');
                     if (submit) { submit.disabled = true; submit.textContent = 'Processing…'; }
@@ -632,7 +653,7 @@ function Cell({ value, cls, indent }: any) {
  */
 function ResultsTable({
     cols, mgr, rows, loading, emptyText, expandedIds, allExpanded, selKey, anchorKey,
-    sortKey, sortDir, onSort, onToggleAll, onToggleRow, onSelect, onRowMenu,
+    sortKey, sortDir, onSort, onToggleAll, onToggleRow, onSelect, onOpen, onRowMenu,
     onColumnMenu, onColumnsChange
 }: any) {
     const tableRef = useRef<any>(null);
@@ -774,10 +795,11 @@ function ResultsTable({
         bodyRows.push(
             <tr key={`m:${m.messageId}`}
                 className={rowCls(selKey === `${m.messageId}:0` ? 'selected' : '', anchorKey === `${m.messageId}:0`)}
-                onClick={() => onSelect(m, 0)}
+                onClick={e => { if (e.detail < 2) onSelect(m, 0); }}
+                onDoubleClick={() => onOpen(m, 0)}
                 onContextMenu={(e: any) => onRowMenu(m, 0, e)}>
                 <td>
-                    <span className="msg-twisty"
+                    <span className="msg-twisty" onDoubleClick={dests.length ? e => e.stopPropagation() : undefined}
                         onClick={dests.length ? (e: any) => { e.stopPropagation(); onToggleRow(String(m.messageId)); } : undefined}>
                         {dests.length ? (expanded ? '▾' : '▸') : ''}
                     </span>
@@ -791,7 +813,8 @@ function ResultsTable({
             bodyRows.push(
                 <tr key={`m:${key}`}
                     className={'child ' + (rowCls(selKey === key ? 'selected' : '', anchorKey === key) || '')}
-                    onClick={() => onSelect(m, Number(cm.metaDataId))}
+                    onClick={e => { if (e.detail < 2) onSelect(m, Number(cm.metaDataId)); }}
+                    onDoubleClick={() => onOpen(m, Number(cm.metaDataId))}
                     onContextMenu={(e: any) => onRowMenu(m, Number(cm.metaDataId), e)}>
                     <td>{anchorMark(key)}</td>
                     {cols.map((c: any) => <Cell key={c.key} value={c.child(cm)} cls={c.cls} indent={c.key === 'connector'} />)}
@@ -2772,7 +2795,7 @@ export function MessagesView({ params, query }: any) {
         // there's no connector in context, so show nothing rather than fetching
         // the full message and rendering its source — matching the Swing browser.
         if (Number(metaDataId) === 0 && !sourceOf(m)) setDetail({ status: 'empty' });
-        else showDetail(m, metaDataId);
+        else selectedRef.current.detail = showDetail(m, metaDataId);
     }
 
     async function showDetail(row: any, metaDataId: any) {
@@ -2824,6 +2847,7 @@ export function MessagesView({ params, query }: any) {
                 }).catch((e: any) => toast(`Unable to audit accessed PHI: ${e.message || e}`, 'error'));
             }
         }
+        return message;
     }
 
     /* Detail pane height: the global .split-handle mutates style.height directly
@@ -3083,6 +3107,31 @@ export function MessagesView({ params, query }: any) {
         const sel = selectedRef.current;
         if (!sel) { toast('Select a message first', 'warn'); return null; }
         return sel.m;
+    }
+
+    async function openMessageRow(row: any, metaDataId: number) {
+        const selection = selectedRef.current;
+        if (selection?.m !== row || selection.metaDataId !== metaDataId || !selection.detail
+            || !platform.checkTask('message', 'doSendMessage')) return;
+        let assertSession: () => void;
+        try { assertSession = captureEngineSession(); } catch { return; }
+        const message = await selection.detail;
+        const assertCurrent = () => {
+            assertSession();
+            if (selectedRef.current !== selection || !platform.checkTask('message', 'doSendMessage')) {
+                throw new Error('Message selection or permission changed');
+            }
+        };
+        try { assertCurrent(); } catch { return; }
+        if (!message) return;
+        const cm = connectorMessageOf(message, metaDataId);
+        if (cm?.raw?.content == null) {
+            cornerToast('Raw content is unavailable for this connector message', 'warn');
+            return;
+        }
+        await discoverSendMessage(platform, channelId, () => searchRef.current(false), assertCurrent, {
+            raw: String(cm.raw.content), dataType: cm.raw.dataType, metaDataId, sourceMap: mappingEntries(cm.sourceMapContent)
+        });
     }
 
     function sendMessageTask() {
@@ -3643,6 +3692,7 @@ export function MessagesView({ params, query }: any) {
                             return next;
                         })}
                         onSelect={selectMessage}
+                        onOpen={openMessageRow}
                         onRowMenu={messageRowMenu}
                         onColumnMenu={openColumnMenu}
                         onColumnsChange={() => setColumnsRev(r => r + 1)} />

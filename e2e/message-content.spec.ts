@@ -49,6 +49,51 @@ function withDestinationResponse(message: string, response: string, dataType: st
         + '</connectorMessage></entry></connectorMessages>');
 }
 
+for (const target of ['source', 'destination']) {
+    test(`double-clicking a ${target} row prepares its raw message for sending`, async ({ page }) => {
+        await page.route('**/vendor/monaco/**', route => route.abort());
+        const message = withDestinationResponse(XML, 'ok', 'RAW')
+            .replace('<response><content>ok', '<raw><content>destination raw</content></raw><response><content>ok')
+            .replace('<string>nested</string>', '<string>destinationSet</string>');
+        const sent: any[] = [];
+        await mockEngine(page, {
+            ...fixturesWithDestination,
+            'GET /channels/c-started/messages/12345': message,
+            'GET /channels/c-started/status': { dashboardStatus: {
+                channelId: 'c-started', statusType: 'CHANNEL', childStatuses: { dashboardStatus:
+                    [0, 1, 3].map(id => ({ channelId: 'c-started', metaDataId: id, name: `Connector ${id}`,
+                        statusType: id ? 'DESTINATION_CONNECTOR' : 'SOURCE_CONNECTOR' })) }
+            } },
+            'POST /channels/c-started/messagesWithObj': (req: any) => {
+                sent.push(req.postDataJSON()['com.mirth.connect.donkey.model.message.RawMessage']);
+                return { long: 1 };
+            }
+        });
+        await page.goto('/messages/c-started');
+        const source = target === 'source';
+        const cell = page.getByRole('cell', { name: source ? '12345' : destination.connectorName, exact: true });
+        await cell.dblclick();
+        const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+        await expect(dialog.locator('textarea.ce-area')).toHaveValue(source ? RAW.replaceAll('\r', '\n') : 'destination raw');
+        await expect(dialog.getByRole('row', { name: 'Connector 1' }).getByRole('checkbox')).toBeChecked();
+        await expect(dialog.getByRole('row', { name: 'Connector 3' }).getByRole('checkbox')).toBeChecked({ checked: source });
+        expect(sent).toHaveLength(0);
+        await dialog.getByRole('button', { name: 'Process Message' }).click();
+        await expect(dialog).toHaveCount(0);
+        expect(sent).toHaveLength(1);
+        expect(sent[0].rawData).toBe(source ? RAW : 'destination raw');
+        if (source) {
+            expect(sent[0]).not.toHaveProperty('destinationMetaDataIds');
+            expect(sent[0].sourceMap.entry).toContainEqual({ string: ['numeric', '000123'] });
+            expect(sent[0].sourceMap.entry).toContainEqual({ string: ['controls', RAW] });
+            expect(sent[0].sourceMap.entry.map((entry: any) => entry.string[0])).not.toContain('destinationSet');
+        } else {
+            expect(sent[0].destinationMetaDataIds.int).toEqual([1]);
+            expect(sent[0].sourceMap.entry).toEqual([]);
+        }
+    });
+}
+
 test('the full-screen message tree filters XML fields and keeps the text view available', async ({ page }) => {
     const payload = '<order id="123"><items><item>alpha</item><item>beta</item></items><constructor>kept</constructor></order>';
     await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(payload, 'XML') });
