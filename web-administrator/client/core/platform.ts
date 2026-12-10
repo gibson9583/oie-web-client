@@ -28,6 +28,7 @@
  *   registerConnectorPropertiesPanel — extra section on supported connectors,
  *                            editing an entry in connector.properties
  *                            .pluginProperties              (ConnectorPropertiesPlugin)
+ *   registerConnectionTest — override an opted-in connector's Test Connection action
  */
 
 import * as router from './router.js';
@@ -43,6 +44,8 @@ import { createCodeEditor, setCodeEditorFactory } from './codeeditor.js';
 import { createDiffEditor } from './diffeditor.js';
 import { registerEditorLanguage } from './editor-languages.js';
 import { createPluginContext } from './plugin-assets.js';
+import { registerConnectionTest } from './connection-tests.js';
+import type { ConnectionTest } from './connection-tests.js';
 export type { EditorLanguageProvider, EditorLanguageDefinition } from './editor-languages.js';
 export type { PluginContext } from './plugin-assets.js';
 import { setAuthorizationController, checkTask, blockAuthorization, beginAuthorizationDiscovery, beginAuthorizationRegistration, authorizationRegistration } from './authorization.js';
@@ -388,7 +391,7 @@ export interface PluginManifest {
  * plugin built for 4.6 keeps working on 4.7, 4.9, … (older APIs never removed
  * within a major); it's rejected only when THIS web admin is too old (its apiMin
  * is newer than us) or a major bump dropped what it relies on. */
-export const OIE_API_VERSION = '4.10.0';   // 4.10: plugin code-template types and on-demand editor languages
+export const OIE_API_VERSION = '4.11.0';   // 4.11: connector connection-test overrides
 
 function parseApiVersion(v: unknown): { major: number; minor: number } {
     const [major, minor] = String(v == null ? '' : v).split('.');
@@ -481,6 +484,8 @@ export interface Platform {
     registerRuleType(type: string, def: StepRuleType): void;
     registerConnectorPanel(transportName: string, mode: ConnectorMode, def: ConnectorPanel): void;
     registerConnectorPropertiesPanel(def: ConnectorPropertiesPanel): void;
+    /** The first enabled override in registration order handles the test. Added in API 4.11. */
+    registerConnectionTest(def: ConnectionTest): void;
     registerDataType(name: string, def: DataTypeDef): void;
     registerTransmissionMode(name: string, def: TransmissionModeDef): void;
     registerResourceType(type: string, def: ResourceTypeDef): void;
@@ -628,6 +633,7 @@ export const platform: Platform = {
        getEntry() returns the current entry or null; setEntry(obj|null)
        creates/replaces/removes it while preserving sibling plugin entries. */
     registerConnectorPropertiesPanel(def) { registries.connectorPropertiesPanels.push(def); },
+    registerConnectionTest,
     registerDataType(name, def) { registries.dataTypes.set(name, { name, ...def }); },
     registerTransmissionMode(name, def) { registries.transmissionModes.set(name, { name, ...def }); },
     registerResourceType(type, def) { registries.resourceTypes.set(type, { type, ...def }); },

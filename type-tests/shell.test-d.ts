@@ -2,8 +2,11 @@
  * Type regression guard for @oie/web-shell — the plugin extension surface.
  */
 import { platform } from '@oie/web-shell';
-import type { Platform, PluginContext, EditorLanguageProvider, EditorLanguageDefinition } from '@oie/web-shell';
-import { h } from '@oie/web-ui';
+import type {
+    Platform, PluginContext, EditorLanguageProvider, EditorLanguageDefinition,
+    ConnectionTest, ConnectionTestRequest, ConnectionTestResponse, ConnectionTestTarget
+} from '@oie/web-shell';
+import { connectorTestButton, h } from '@oie/web-ui';
 
 // A plugin's register(platform) entry point typed against the public contract.
 export function register(p: Platform, context: PluginContext) {
@@ -32,6 +35,16 @@ export function register(p: Platform, context: PluginContext) {
         defaults: (v) => ({ '@version': v }),
         component: ({ properties, onChange }) => { void properties; void onChange; return null; },
     });
+    const connectionTest: ConnectionTest = {
+        id: 'demo-test',
+        transports: ['Web Service Sender'],
+        isEnabled: (properties, connector, channel) => Boolean(properties.pluginProperties && connector.metaDataId && channel.id),
+        async run(request: ConnectionTestRequest): Promise<ConnectionTestResponse> {
+            const target: ConnectionTestTarget | undefined = request.target;
+            return { type: 'SUCCESS', message: target, connectionInfo: null };
+        },
+    };
+    p.registerConnectionTest(connectionTest);
     p.registerSettingsPanel({
         label: 'Demo Settings',
         component: ({ platform: plat, setSave, markDirty }) => { void plat; void setSave; void markDirty; return null; },
@@ -90,6 +103,15 @@ function taskGating() {
         permissions: prerequisites, visible: () => true, path: '/channels/new/guided' });
 }
 
+function connectorTestButtonContract() {
+    connectorTestButton({ path: '/connectors/file/_testRead', properties: {}, channel: null });
+    connectorTestButton({
+        path: '/connectors/ws/_testConnection',
+        properties: {}, connector: { transportName: 'Web Service Sender' }, channel: {},
+        target: 'location'
+    });
+}
+
 function badUsage() {
     // @ts-expect-error language loaders must return a Monarch token definition
     platform.registerEditorLanguage('bad-language', { load: () => ({}) });
@@ -103,6 +125,10 @@ function badUsage() {
     platform.registerCodeTemplateType('bad', { label: 'Bad', create: () => ({}), component: () => null });
     // @ts-expect-error connector mode must be 'SOURCE' | 'DESTINATION'
     platform.registerConnectorPanel('X', 'BOTH', { defaults: () => ({}), component: () => null });
+    // @ts-expect-error connection test selection must be synchronous
+    platform.registerConnectionTest({ id: 'async-check', transports: [], isEnabled: async () => true, run: async () => ({ type: 'SUCCESS' }) });
+    // @ts-expect-error connection test results use the engine's status values
+    platform.registerConnectionTest({ id: 'bad-status', transports: [], isEnabled: () => true, run: async () => ({ type: 'WARNING' }) });
     // @ts-expect-error buildForm is not on platform.ui (the DOM-toolkit subset)
     platform.ui.buildForm;
     // @ts-expect-error renamed away from platform.mirth to platform.oie
@@ -122,6 +148,7 @@ function badUsage() {
 void libraries;
 void badUsage;
 void taskGating;
+void connectorTestButtonContract;
 
 // Settings saves may await an engine receipt; false keeps the editor open.
 platform.registerSettingsPanel({

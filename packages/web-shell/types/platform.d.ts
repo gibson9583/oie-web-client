@@ -2,6 +2,7 @@ import { registerLoginAuthenticator } from './login-auth.js';
 import { createCodeEditor, setCodeEditorFactory } from './codeeditor.js';
 import { createDiffEditor } from './diffeditor.js';
 import { registerEditorLanguage } from './editor-languages.js';
+import type { ConnectionTest } from './connection-tests.js';
 export type { EditorLanguageProvider, EditorLanguageDefinition } from './editor-languages.js';
 export type { PluginContext } from './plugin-assets.js';
 import { setAuthorizationController, checkTask } from './authorization.js';
@@ -336,7 +337,7 @@ export interface PluginManifest {
     apiMin?: string | null;
     [key: string]: any;
 }
-export declare const OIE_API_VERSION = "4.10.0";
+export declare const OIE_API_VERSION = "4.11.0";
 export declare function apiCompatible(provided: string, requiredMin?: string | null): boolean;
 /** The platform handed to every plugin's `register(platform)`. */
 export interface Platform {
@@ -386,6 +387,8 @@ export interface Platform {
     registerRuleType(type: string, def: StepRuleType): void;
     registerConnectorPanel(transportName: string, mode: ConnectorMode, def: ConnectorPanel): void;
     registerConnectorPropertiesPanel(def: ConnectorPropertiesPanel): void;
+    /** The first enabled override in registration order handles the test. Added in API 4.11. */
+    registerConnectionTest(def: ConnectionTest): void;
     registerDataType(name: string, def: DataTypeDef): void;
     registerTransmissionMode(name: string, def: TransmissionModeDef): void;
     registerResourceType(type: string, def: ResourceTypeDef): void;

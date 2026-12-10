@@ -11,6 +11,7 @@
 import { h, clear, field, textInput, numberInput, select, checkbox, icon, toast, taskButton, modal } from '../core/ui.js';
 import { createCodeEditor } from '../core/codeeditor.js';
 import * as api from '../core/api.js';
+import { findConnectionTest } from '../core/connection-tests.js';
 /* ---- dot-path access ----------------------------------------------------- */
 export function getPath(obj, path) {
     let current = obj;
@@ -547,13 +548,25 @@ export function postConnectorProperties(path, properties, channel, params) {
         }, params || {})
     });
 }
-/* 'Test Connection' style button: POSTs the connector properties to a
-   /connectors/* test endpoint and toasts the ConnectionTestResponse. */
-export function connectorTestButton({ label = 'Test Connection', icon: iconName = 'link', path, channel, properties, disabled = false }) {
+/** Runs a connector test and displays its result. */
+export function connectorTestButton({ label = 'Test Connection', icon: iconName = 'link', path, channel, properties, disabled = false, connector, target }) {
     const btn = taskButton(label, iconName, async () => {
+        const urlProperty = target === 'wsdl' ? 'wsdlUrl' : 'locationURI';
+        if (target && !String(properties[urlProperty] ?? '').trim()) {
+            toast(target === 'wsdl' ? 'WSDL URL is blank.' : 'Location URI is blank.', 'warn');
+            return;
+        }
         btn.disabled = true;
         try {
-            const result = await postConnectorProperties(path, properties, channel);
+            // The engine uses Location URI when present. Match Swing by blanking
+            // the other URL on the test payload while retaining both editor values.
+            const testProperties = target
+                ? { ...properties, [target === 'wsdl' ? 'locationURI' : 'wsdlUrl']: '' }
+                : properties;
+            const override = connector && channel && findConnectionTest(properties, connector, channel);
+            const result = override
+                ? await override.run({ path, properties: structuredClone(testProperties), channel, connector, target })
+                : await postConnectorProperties(path, testProperties, channel);
             const type = result && typeof result === 'object' ? String(result.type ?? '') : '';
             const message = (result && typeof result === 'object' && result.message) || type || 'No response received';
             if (type === 'SUCCESS') {
@@ -570,6 +583,7 @@ export function connectorTestButton({ label = 'Test Connection', icon: iconName 
             btn.disabled = false;
         }
     }); // never null: no RBAC task ref is passed
+    btn.type = 'button';
     // State-reactive: the connector panel re-runs the `append` on its gating
     // field's refresh, so this reflects the current mode/binding (Swing greys
     // these buttons the same way, e.g. Test Connection off in server mode).

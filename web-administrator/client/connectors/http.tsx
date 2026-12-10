@@ -275,14 +275,14 @@ const httpSender = {
             socketTimeout: '30000'
         };
     },
-    component({ properties, channel, onChange }: any) {
+    component({ properties, channel, connector, onChange }: any) {
         const usingAuth = (p: any) => asBool(p.useAuthentication);
         return (
             <ConnectorForm properties={properties} onChange={onChange} fields={[
                 { section: 'HTTP Sender Settings' },
                 {
                     key: 'host', label: 'URL', type: 'text', width: '420px', placeholder: 'https://host:port/path',
-                    append: () => connectorTestButton({ path: '/connectors/http/_testConnection', channel, properties })
+                    append: (p) => connectorTestButton({ path: '/connectors/http/_testConnection', channel, connector, properties: p })
                 },
                 { key: 'useProxyServer', label: 'Use Proxy Server', type: 'radio', refresh: true, options: YES_NO },
                 { key: 'proxyAddress', label: 'Proxy Address', type: 'text', width: '320px', disabled: (p: any) => !asBool(p.useProxyServer) },
