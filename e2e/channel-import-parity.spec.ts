@@ -80,22 +80,27 @@ const legacyChannel = '<channel version="3.4.2"><id>legacy-backup</id><name>Lega
     + '<transportName>Channel Reader</transportName><transformer version="3.4.2"><steps/></transformer>'
     + '</sourceConnector><destinationConnectors/></channel>';
 
-test('warns when the engine saves an imported draft as invalid and preserves recovery XML', async ({ page }) => {
-    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+function missingJmsDraft() {
     const jms = CASES.find(connector => connector.name === 'JMS Sender')!;
     const id = 'missing-jms';
     const name = 'Missing JMS';
     const channel = makeChannel(id, { destination: { transportName: jms.name, properties: jms.properties() } });
     channel.name = name;
-    const creates: ChannelWrite[] = [];
-    const updates: ChannelWrite[] = [];
-    const placeholder = () => `<channel version="4.6.0"><id>${id}</id><name>${name}</name>`
-        + `<revision>${1 + updates.length}</revision><nextMetaDataId>1</nextMetaDataId>`
+    const placeholder = (revision = 1) => `<channel version="4.6.0"><id>${id}</id><name>${name}</name>`
+        + `<revision>${revision}</revision><nextMetaDataId>1</nextMetaDataId>`
         + '<description>This channel is invalid. Verify all required extensions are loaded correctly.</description>'
         + '<sourceConnector><filter/><transformer/></sourceConnector><destinationConnectors/>'
         + '<exportData><metadata><enabled>false</enabled></metadata></exportData></channel>';
+    return { channel, jms, placeholder };
+}
+
+test('warns when the engine saves an imported draft as invalid and preserves recovery XML', async ({ page }) => {
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    const { channel, jms, placeholder } = missingJmsDraft();
+    const creates: ChannelWrite[] = [];
+    const updates: ChannelWrite[] = [];
     await setup(page, {
-        'GET /channels/missing-jms': () => creates.length ? placeholder() : null,
+        'GET /channels/missing-jms': () => creates.length ? placeholder(1 + updates.length) : null,
         'POST /channels': (request: Request) => { creates.push(channelWrite(request)); return true; },
         'PUT /channels/missing-jms': (request: Request) => { updates.push(channelWrite(request)); return true; }
     });
@@ -125,6 +130,75 @@ test('warns when the engine saves an imported draft as invalid and preserves rec
     expect(updates).toHaveLength(1);
     expect(updates[0].body).toContain('Retain this edit');
     expect(updates[0].body).toContain(jms.class);
+});
+
+for (const action of ['Create Channel', 'Create & Deploy', 'Save on exit']) {
+    test(`wizard warns when the engine saves an invalid import via ${action}`, async ({ page }) => {
+        const { channel, jms, placeholder } = missingJmsDraft();
+        const creates: ChannelWrite[] = [];
+        const deploys: string[] = [];
+        await setup(page, {
+            'GET /channels/missing-jms': () => creates.length ? placeholder() : null,
+            'POST /channels': (request: Request) => { creates.push(channelWrite(request)); return true; },
+            'POST /channels/*/_deploy': (request: Request) => { deploys.push(request.url()); return ''; }
+        });
+        await importFile(page, fixtureXml('channel', channel), 'Import Channel');
+        await page.getByRole('button', { name: 'Open in Wizard', exact: true }).click();
+        await expect(page).toHaveURL(/\/channels\/new\/guided/);
+        if (action === 'Save on exit') {
+            await page.getByRole('button', { name: 'Channels', exact: true }).click();
+            await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
+        } else {
+            const next = page.getByRole('button', { name: 'Next', exact: true });
+            for (let step = 0; step < 6; step++) await next.click();
+            await page.getByRole('button', { name: action, exact: true }).click();
+        }
+        const warning = page.getByRole('dialog', { name: 'Warning', exact: true });
+        await expect(warning).toContainText('The engine saved "Missing JMS" as an invalid channel.');
+        await expect(warning).toContainText('export the original definition for recovery');
+        await expect(page).toHaveURL(/\/channels$/);
+        await expect(page.getByText('Channel “Missing JMS” created.', { exact: true })).toHaveCount(0);
+        expect(creates).toHaveLength(1);
+        expect(creates[0].body).toContain(jms.class);
+        expect(deploys).toEqual([]);
+    });
+}
+
+test('a repaired import with an unavailable readback does not reuse the previous invalid result', async ({ page }) => {
+    const { channel, jms, placeholder } = missingJmsDraft();
+    const creates: ChannelWrite[] = [];
+    const updates: ChannelWrite[] = [];
+    let failedReadbacks = 0;
+    await setup(page, {
+        'GET /channels/missing-jms': () => {
+            if (!creates.length) return null;
+            if (!updates.length) return placeholder();
+            if (++failedReadbacks === 1) return { __status: 503 };
+            return updates[0].body;
+        },
+        'POST /channels': (request: Request) => { creates.push(channelWrite(request)); return true; },
+        'PUT /channels/missing-jms': (request: Request) => { updates.push(channelWrite(request)); return true; }
+    });
+    await importFile(page, fixtureXml('channel', channel), 'Import Channel');
+    const save = page.getByRole('button', { name: 'Save Changes', exact: true });
+    const warning = page.getByRole('dialog', { name: 'Warning', exact: true });
+    await save.click();
+    await expect(warning).toContainText('The engine saved "Missing JMS" as an invalid channel.');
+    await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
+    const type = page.locator('.dest-type-row > select');
+    await type.selectOption('Channel Writer');
+    await page.getByRole('dialog', { name: 'Change Connector Type', exact: true })
+        .getByRole('button', { name: 'Switch Type', exact: true }).click();
+    await expect(type).toHaveValue('Channel Writer');
+    await save.click();
+    await expect(page.getByText('Saved Missing JMS', { exact: true })).toBeVisible();
+    await expect(warning).toHaveCount(0);
+    expect(failedReadbacks).toBe(1);
+    expect(creates).toHaveLength(1);
+    expect(updates).toHaveLength(1);
+    expect(updates[0].body).toContain('Channel Writer');
+    expect(updates[0].body).not.toContain(jms.class);
 });
 
 for (const choice of ['Cancel', 'Save and Open']) {

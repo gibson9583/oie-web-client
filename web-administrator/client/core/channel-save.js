@@ -333,6 +333,8 @@ export async function saveChannelModel(channel, options) {
             repairFileCredentials(channel);
         state.baseline = fingerprint({ ...submitted, revision: channel.revision });
         state.savedSnapshot = body;
+        // Only this write's readback can confirm that this save was invalid.
+        state.savedAsInvalid = false;
         // The engine can retain the old revision for a metadata-only save and
         // normalize model fields. Rebase only a receipt carrying our save stamp;
         // a newer writer's model must never become this draft's clean baseline.
@@ -356,7 +358,6 @@ export async function saveChannelModel(channel, options) {
                 channel.revision = persisted.revision;
                 state.baseline = fingerprint(persisted);
                 state.savedSnapshot = currentXml ?? clone(persisted);
-                state.savedAsInvalid = false;
             }
         }
         catch {

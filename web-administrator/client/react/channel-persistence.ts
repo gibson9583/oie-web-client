@@ -57,10 +57,12 @@ export async function persistChannelEdits(channel: any): Promise<boolean> {
     return true;
 }
 
-export function notifyChannelSaved(channel: any) {
-    if (channelEditState(channel).savedAsInvalid) {
-        toast(`The engine saved "${channel.name}" as an invalid channel. Verify that the required extensions are installed. You can export the original definition for recovery.`, 'warn');
-    } else {
-        toast(`Saved ${channel.name}`);
-    }
+export function warnIfChannelSavedAsInvalid(channel: { name: string }): boolean {
+    if (!channelEditState(channel).savedAsInvalid) return false;
+    toast(`The engine saved "${channel.name}" as an invalid channel. Verify that the required extensions are installed. You can export the original definition for recovery.`, 'warn');
+    return true;
+}
+
+export function notifyChannelSaved(channel: { name: string }) {
+    if (!warnIfChannelSavedAsInvalid(channel)) toast(`Saved ${channel.name}`);
 }
