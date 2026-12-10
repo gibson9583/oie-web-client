@@ -575,6 +575,37 @@ test('untyped source ACKs get field tooltips while RAW and untyped responses sta
     expect(serializedBodies).toEqual([ack]);
 });
 
+test('RAW destination ACKs get field tooltips and stay in Text', async ({ page }) => {
+    // The engine stores a destination response with the response transformer's inbound datatype.
+    const ack = 'MSH|^~\\&|RECV|FAC|TEST|SENDER|20261209||ACK^A01^ACK|TREE002|P|2.5.1\rMSA|AA|TREE001';
+    const response = `<response><status>SENT</status><message>${escapePayload(ack)}</message></response>`;
+    const serializedBodies: string[] = [];
+    await mockEngine(page, {
+        ...fixturesWithDestination,
+        'GET /channels/c-started/messages/12345': withDestinationResponse(XML, response, 'RAW'),
+        'GET /webplugins': { __status: 404 },
+        'GET /extensions/websupport/webplugins': [],
+        'POST /extensions/websupport/datatypes/_serialize?dataType=HL7V2': (request: { postData: () => string }) => {
+            serializedBodies.push(request.postData());
+            return {
+                format: 'xml',
+                data: '<HL7Message><MSA><MSA.1><MSA.1.1>AA</MSA.1.1></MSA.1></MSA></HL7Message>',
+                meta: { descriptions: { 'MSA.1': 'Acknowledgment Code' } }
+            };
+        }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByRole('cell', { name: destination.connectorName, exact: true }).click();
+    await page.getByRole('tab', { name: 'Response', exact: true }).click();
+    const tooltip = '[data-tooltip="MSA-1 · Acknowledgment Code"]';
+    await expect(page.locator(tooltip)).toHaveText('AA');
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: `Message 12345 — ${destination.connectorName} — Response` });
+    await expect(dialog.locator(tooltip)).toHaveText('AA');
+    await expect(dialog.getByRole('radio', { name: 'Tree View' })).toHaveCount(0);
+    expect(serializedBodies).toEqual([ack]);
+});
+
 test('XML-typed HL7Message payloads show their literal node hierarchy', async ({ page }) => {
     const transformed = SERIALIZED_HL7.replace('<PID.5.2>PERSON</PID.5.2>',
         '<PID.5.3><PID.5.3.2>PERSON</PID.5.3.2></PID.5.3>');

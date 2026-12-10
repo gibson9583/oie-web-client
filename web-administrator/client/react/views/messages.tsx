@@ -978,9 +978,9 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
     const kind = detectType(body, dataType);
     const treeKind = storedTreeKind(dataType);
     const hasBody = body.trim() !== '' && (!responseEnvelope || env !== null);
-    // The engine stores source responses without a datatype, including HL7v2 ACKs.
-    const sourceAck = connectorId === 0 && stage === 'response' && !dataType && kind === 'hl7v2';
-    const needsSerialization = hasBody && treeEligible && (treeKind === 'hl7v2' || sourceAck);
+    // Source responses are untyped and destination responses can be stored as RAW.
+    const responseTooltip = stage === 'response' && (!dataType || dataType.toUpperCase() === 'RAW') && kind === 'hl7v2';
+    const needsSerialization = hasBody && treeEligible && (treeKind === 'hl7v2' || responseTooltip);
     const [view, setView] = useState('text');
     const [visitedTree, setVisitedTree] = useState(false);
     const loadSerialization = useMemo<LoadSerialization>(() => {
@@ -989,13 +989,13 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
         return previous => {
             // Replace only the request whose result the operator is retrying.
             if (!request || request === previous) {
-                request = sourceAck
+                request = responseTooltip
                     ? serializeTemplate('HL7V2', {}, body).then(serialized => ({ serialized }))
                     : serializeStoredHl7(body, channelId, connectorId, stage);
             }
             return request;
         };
-    }, [body, channelId, connectorId, stage, sourceAck, sharedSerialization]);
+    }, [body, channelId, connectorId, stage, responseTooltip, sharedSerialization]);
     const [serialization, setSerialization] = useState<{
         load: LoadSerialization;
         request: SerializationRequest;
