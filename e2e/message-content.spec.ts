@@ -121,6 +121,30 @@ for (const target of ['source', 'destination']) {
     });
 }
 
+test('untouched resend preserves application metadata, exact keys, signed zero and repeated BOMs', async ({ page }) => {
+    const raw = '\uFEFF\uFEFFSYNTHETIC';
+    const keys = ['replaced', 'reprocessed', '', ' ', '  padded  ', 'first\nsecond', 'firstsecond'];
+    const strings = keys.map((key, i) => ({ string: [key, String(i)] }));
+    const fields = strings.map(({ string: [key, value] }) => `<entry><string>${key}</string><string>${value}</string></entry>`).join('')
+        + '<entry><string>signed</string><double>-0.0</double></entry>';
+    const message = withRawStage(raw, 'RAW').replace(/<sourceMapContent>[\s\S]*?<\/sourceMapContent>/,
+        `<sourceMapContent><content class="map">${fields}</content></sourceMapContent>`);
+    let posted: any;
+    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': message,
+        'POST /channels/c-started/messagesWithObj': (req: any) => {
+            posted = req.postDataJSON()['com.mirth.connect.donkey.model.message.RawMessage'];
+            return { long: 1 };
+        } });
+    await page.goto('/messages/c-started');
+    await page.getByRole('cell', { name: '12345', exact: true }).dblclick();
+    const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+    await expect(dialog.locator('.monaco-editor.focused')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Process Message' }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(posted.rawData).toBe(raw);
+    expect(posted.sourceMap.entry).toEqual([...strings, { string: 'signed', double: '-0.0' }]);
+});
+
 for (const fallback of [false, true]) {
     test(`a long HL7 draft opens at its first segment in ${fallback ? 'the textarea' : 'Monaco'}`, async ({ page }) => {
         if (fallback) await page.route('**/vendor/monaco/**', route => route.abort());

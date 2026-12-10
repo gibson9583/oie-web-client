@@ -62,6 +62,8 @@ function scalar(node: Element, text: string): string | number | boolean {
     // connector names, unknown metadata) are never inferred from their text.
     if (numeric && /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(text)) {
         const value = Number(text);
+        // Neither JSON nor String(-0) retains the sign of a Java floating-point zero.
+        if (Object.is(value, -0) && (tag === 'float' || tag === 'double')) return text;
         if (Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value))) return value;
     }
     return text;

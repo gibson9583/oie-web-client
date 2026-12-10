@@ -34,7 +34,7 @@ export class MessageDraftText {
     private textareaCursor = 0;
 
     constructor(raw: string) {
-        this.bom = raw.startsWith('\uFEFF') ? '\uFEFF' : '';
+        this.bom = raw.match(/^\uFEFF+/)?.[0] ?? '';
         this.initialText = raw.slice(this.bom.length).replace(breaks, '\n');
         this.previous = this.initialText;
         this.endings = raw.match(breaks) ?? [];

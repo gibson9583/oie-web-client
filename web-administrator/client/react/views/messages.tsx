@@ -483,8 +483,10 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
 
     function addMapRow(key = '', value = '', original?: OieObject) {
         const row = {
-            original, originalValue: value,
-            key: h('input', { type: 'text', value: key, class: 'w-full' }),
+            original, originalKey: key, originalValue: value,
+            key: /[\r\n]/.test(key)
+                ? h('textarea', { value: key, rows: 2, class: 'w-full' })
+                : h('input', { type: 'text', value: key, class: 'w-full' }),
             value: typeof original?.boolean === 'boolean'
                 ? h('input', { type: 'checkbox', checked: original.boolean })
                 : h('input', { type: 'text', value, class: 'w-full' })
@@ -501,7 +503,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
         if (!pair) continue;
         const [key, value] = pair;
         // A new send gets its routing from the checkboxes and has no reprocessing history.
-        if (key === 'destinationSet' || key === 'replaced' || key === 'reprocessed') continue;
+        if (key === 'destinationSet' || (typeof entry.boolean === 'boolean' && (key === 'replaced' || key === 'reprocessed'))) continue;
         addMapRow(key, value, entry);
     }
 
@@ -541,13 +543,20 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
                     // Match Swing: all selected means all destinations deployed
                     // when processing starts, including any added while open.
                     const metaDataIds = selected.length === destRows.length ? null : selected;
-                    const namedRows = mapRows.filter(r => r.key.value.trim() !== '');
-                    if (new Set(namedRows.map(r => r.key.value)).size !== namedRows.length) {
+                    const namedRows = mapRows.flatMap(row => {
+                        if (!row.original) {
+                            const key = row.key.value.trim();
+                            return key ? [{ row, key }] : [];
+                        }
+                        // Textareas display CR and CRLF as LF. Keep the stored spelling until renamed.
+                        const key = row.key.value === row.originalKey.replace(/\r\n?/g, '\n') ? row.originalKey : row.key.value;
+                        return [{ row, key }];
+                    });
+                    if (new Set(namedRows.map(r => r.key)).size !== namedRows.length) {
                         toast('Source map variable names must be unique', 'warn');
                         return false;
                     }
-                    const sourceMapEntries = namedRows.map(r => {
-                        const key = r.key.value;
+                    const sourceMapEntries = namedRows.map(({ row: r, key }) => {
                         if (r.value.type === 'checkbox') return { string: key, boolean: r.value.checked };
                         // Retain the stored XStream value (including its type and any line breaks)
                         // when only its key changed or the user left the row untouched.
