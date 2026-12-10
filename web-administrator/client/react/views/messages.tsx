@@ -402,8 +402,8 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
     let payload = draft ? new MessageDraftText(draft.raw) : undefined;
     const editor = createCodeEditor({
         trackUndoVersion: true,
-        onChange: (value, changes) => payload?.update(value, changes, editor.area?.selectionStart,
-            editor.monaco?.getModel()?.getAlternativeVersionId()),
+        onChange: (value, changes, inputType) => payload?.update(value, changes, editor.area?.selectionStart,
+            editor.monaco?.getModel()?.getAlternativeVersionId(), inputType),
         value: payload?.initialText ?? '', language: kind === 'text' ? 'plaintext' : kind,
         literalInput: !!draft, minHeight: '340px', placeholder: 'Raw message payload…'
     });

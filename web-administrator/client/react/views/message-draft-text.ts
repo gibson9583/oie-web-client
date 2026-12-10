@@ -5,25 +5,39 @@ import type { editor } from 'monaco-editor';
 const breaks = /\r\n|[\r\n]/g;
 const countBreaks = (value: string) => value.match(breaks)?.length ?? 0;
 
+interface BreakEdit {
+    index: number;
+    before: string[];
+    after: string[];
+}
+
+interface TextareaEdit {
+    start: number;
+    before: string;
+    after: string;
+    breaks?: BreakEdit;
+}
+
 export class MessageDraftText {
     readonly initialText: string;
     private readonly bom: string;
-    private readonly initialEndings: string[];
     private endings: string[];
     private previous: string;
 
     // Alternative model versions revisit the same state on undo/redo. Keep only
     // delimiter splices, so ordinary typing adds no history or payload copies.
-    private history: { version: number, index: number, before: string[], after: string[] }[] = [];
+    private history: (BreakEdit & { version: number })[] = [];
     private cursor = 0;
     private latestVersion = 0;
+
+    private textareaHistory: TextareaEdit[] = [];
+    private textareaCursor = 0;
 
     constructor(raw: string) {
         this.bom = raw.startsWith('\uFEFF') ? '\uFEFF' : '';
         this.initialText = raw.slice(this.bom.length).replace(breaks, '\n');
-        this.initialEndings = raw.match(breaks) ?? [];
         this.previous = this.initialText;
-        this.endings = this.initialEndings;
+        this.endings = raw.match(breaks) ?? [];
     }
 
     private replaceBreaks(line: number, removed: number, inserted: number, version?: number) {
@@ -32,24 +46,51 @@ export class MessageDraftText {
         const keep = Math.min(removed, inserted);
         const index = line + keep;
         const after = Array<string>(inserted - keep).fill(style);
+        const edit = { index, before: this.endings.slice(index, line + removed), after };
         if (version !== undefined) {
-            this.history.push({ version, index, before: this.endings.slice(index, line + removed), after });
+            this.history.push({ version, ...edit });
             this.cursor++;
         }
-        this.endings = this.endings.slice(0, index).concat(after, this.endings.slice(line + removed));
+        this.applyBreakEdit(edit, false);
+        return edit;
     }
 
-    update(value: string, changes?: readonly editor.IModelContentChange[], caret?: number, version?: number) {
+    private applyBreakEdit({ index, before, after }: BreakEdit, undo: boolean) {
+        const removed = undo ? after : before;
+        this.endings = this.endings.slice(0, index).concat(undo ? before : after, this.endings.slice(index + removed.length));
+    }
+
+    // Browsers may group several input events into one undo step. Walk their text
+    // splices until we reach the actual value restored by the browser, then replay
+    // precisely the corresponding delimiter changes. Redo walks the same path forward.
+    private restoreTextarea(next: string, undo: boolean) {
+        let cursor = this.textareaCursor;
+        let text = this.previous;
+        while (undo ? cursor > 0 : cursor < this.textareaHistory.length) {
+            const edit = this.textareaHistory[undo ? --cursor : cursor++];
+            const removed = undo ? edit.after : edit.before;
+            const inserted = undo ? edit.before : edit.after;
+            text = text.slice(0, edit.start) + inserted + text.slice(edit.start + removed.length);
+            if (text !== next) continue;
+            while (this.textareaCursor !== cursor) {
+                const step = this.textareaHistory[undo ? --this.textareaCursor : this.textareaCursor++];
+                if (step.breaks) this.applyBreakEdit(step.breaks, undo);
+            }
+            this.previous = next;
+            return true;
+        }
+        return false;
+    }
+
+    update(value: string, changes?: readonly editor.IModelContentChange[], caret?: number, version?: number, inputType?: string) {
         const next = value.replace(/\r\n?/g, '\n');
         if (version !== undefined) {
             if (version <= this.latestVersion) {
                 while (this.cursor > 0 && this.history[this.cursor - 1].version > version) {
-                    const { index, before, after } = this.history[--this.cursor];
-                    this.endings = this.endings.slice(0, index).concat(before, this.endings.slice(index + after.length));
+                    this.applyBreakEdit(this.history[--this.cursor], true);
                 }
                 while (this.cursor < this.history.length && this.history[this.cursor].version <= version) {
-                    const { index, before, after } = this.history[this.cursor++];
-                    this.endings = this.endings.slice(0, index).concat(after, this.endings.slice(index + before.length));
+                    this.applyBreakEdit(this.history[this.cursor++], false);
                 }
                 this.previous = next;
                 return;
@@ -57,26 +98,36 @@ export class MessageDraftText {
             this.history.length = this.cursor;
             this.latestVersion = version;
         }
+        if (inputType === 'historyUndo' || inputType === 'historyRedo') {
+            if (this.restoreTextarea(next, inputType === 'historyUndo')) return;
+        }
         if (next === this.previous) return;
-        if (version === undefined && next === this.initialText) {
-            this.endings = this.initialEndings;
-        } else if (changes?.length) {
+        if (changes?.length) {
             // Monaco supplies simultaneous changes from the end of the old model backwards.
             for (const { range, text } of changes) {
                 this.replaceBreaks(range.startLineNumber - 1, range.endLineNumber - range.startLineNumber, countBreaks(text), version);
             }
         } else {
-            // A textarea input is one replacement. The post-edit caret disambiguates
-            // inserting/deleting an empty line next to another empty line.
-            const old = this.previous;
-            let start = 0, oldEnd = old.length, newEnd = next.length;
-            const limit = Math.min(oldEnd, newEnd, caret ?? newEnd);
-            while (start < limit && old[start] === next[start]) start++;
-            while (oldEnd > start && newEnd > start && old[oldEnd - 1] === next[newEnd - 1]) { oldEnd--; newEnd--; }
-            const removed = countBreaks(old.slice(start, oldEnd));
-            const inserted = countBreaks(next.slice(start, newEnd));
-            if (removed !== inserted) this.replaceBreaks(countBreaks(old.slice(0, start)), removed, inserted);
+            this.updateTextarea(next, caret);
+            return;
         }
+        this.previous = next;
+    }
+
+    private updateTextarea(next: string, caret?: number) {
+        const old = this.previous;
+        let start = 0, oldEnd = old.length, newEnd = next.length;
+        // Bound the unchanged prefix by the edit location even when several
+        // identical empty lines occur in a row.
+        const limit = Math.min(oldEnd, newEnd, (caret ?? newEnd) - Math.max(0, newEnd - oldEnd));
+        while (start < limit && old[start] === next[start]) start++;
+        while (oldEnd > start && newEnd > start && old[oldEnd - 1] === next[newEnd - 1]) { oldEnd--; newEnd--; }
+        const before = old.slice(start, oldEnd), after = next.slice(start, newEnd);
+        const removed = countBreaks(before), inserted = countBreaks(after);
+        const edit = removed === inserted ? undefined : this.replaceBreaks(countBreaks(old.slice(0, start)), removed, inserted);
+        this.textareaHistory.length = this.textareaCursor;
+        this.textareaHistory.push({ start, before, after, breaks: edit });
+        this.textareaCursor++;
         this.previous = next;
     }
 

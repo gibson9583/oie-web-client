@@ -17,7 +17,7 @@ export interface CodeEditorOptions {
     literalInput?: boolean;
     /** Deliver onChange after Monaco has restored the model's undo/redo version. */
     trackUndoVersion?: boolean;
-    onChange?(value: string, changes?: readonly MonacoNs.editor.IModelContentChange[]): void;
+    onChange?(value: string, changes?: readonly MonacoNs.editor.IModelContentChange[], inputType?: string): void;
     /** Corner toggle opening the full-screen code view. */
     maximizable?: boolean;
     popoutable?: boolean;

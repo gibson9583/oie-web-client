@@ -177,6 +177,43 @@ for (const fallback of [false, true]) {
     });
 }
 
+test('Native textarea undo restores a removed CR after a prior edit and a redo', async ({ page }) => {
+    await page.route('**/vendor/monaco/**', route => route.abort());
+    const raw = 'one\rtwo\r\nthree\nfour';
+    let posted = '';
+    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(raw, 'RAW'),
+        'POST /channels/c-started/messagesWithObj': (req: any) => { posted = req.postData(); return { long: 1 }; } });
+    await page.goto('/messages/c-started');
+    await page.getByRole('cell', { name: '12345', exact: true }).dblclick();
+    const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+    const area = dialog.locator('textarea.ce-area');
+    await expect(area).toBeFocused();
+    await page.keyboard.type('EDIT ');
+    // Commit the prefix as its own native undo group across all three browsers.
+    await area.evaluate(() => {
+        document.execCommand('undo');
+        document.execCommand('redo');
+    });
+    await expect(area).toHaveValue('EDIT one\ntwo\nthree\nfour');
+    await area.evaluate((el: HTMLTextAreaElement) => {
+        const offset = el.value.indexOf('\n');
+        el.setSelectionRange(offset, offset + 1);
+    });
+    await page.keyboard.press('Delete');
+    await expect(area).toHaveValue('EDIT onetwo\nthree\nfour');
+    for (const command of ['undo', 'redo', 'undo']) {
+        await area.evaluate((_, action) => document.execCommand(action), command);
+        await expect(area).toHaveValue(command === 'redo' ? 'EDIT onetwo\nthree\nfour' : 'EDIT one\ntwo\nthree\nfour');
+    }
+    await dialog.getByRole('button', { name: 'Process Message' }).click();
+    await expect(dialog).toHaveCount(0);
+    const result = await page.evaluate(async xml => {
+        const { parseMessageDocument } = await import(String('/core/message-xml.js'));
+        return parseMessageDocument(xml).querySelector('rawData')?.textContent;
+    }, posted);
+    expect(result).toBe('EDIT ' + raw);
+});
+
 test('Monaco undo restores a removed CR after a prior edit and a redo', async ({ page }) => {
     const raw = 'one\rtwo\r\nthree\nfour';
     let posted = '';
