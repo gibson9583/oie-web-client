@@ -52,7 +52,12 @@ function withDestinationResponse(message: string, response: string, dataType: st
 for (const target of ['source', 'destination']) {
     test(`double-clicking a ${target} row prepares its raw message for sending`, async ({ page }) => {
         await page.route('**/vendor/monaco/**', route => route.abort());
+        const history = '<entry><string>replaced</string><boolean>false</boolean></entry>'
+            + '<entry><string>reprocessed</string><boolean>true</boolean></entry>';
         const message = withDestinationResponse(XML, 'ok', 'RAW')
+            .replace('<content class="linked-hash-map">', '<content class="linked-hash-map">' + history)
+            .replace('<response><content>ok', '<sourceMapContent><content class="map">' + history
+                + '</content></sourceMapContent><response><content>ok')
             .replace('<response><content>ok', '<raw><content>destination raw</content></raw><response><content>ok')
             .replace('<string>nested</string>', '<string>destinationSet</string>');
         const sent: any[] = [];
@@ -64,8 +69,16 @@ for (const target of ['source', 'destination']) {
                     [0, 1, 3].map(id => ({ channelId: 'c-started', metaDataId: id, name: `Connector ${id}`,
                         statusType: id ? 'DESTINATION_CONNECTOR' : 'SOURCE_CONNECTOR' })) }
             } },
-            'POST /channels/c-started/messagesWithObj': (req: any) => {
-                sent.push(req.postDataJSON()['com.mirth.connect.donkey.model.message.RawMessage']);
+            'POST /channels/c-started/messagesWithObj': async (req: any) => {
+                if (target === 'source') {
+                    expect(req.headers()['content-type']).toContain('application/xml');
+                    sent.push(await page.evaluate(async xml => {
+                        const { parseMessageDocument, readXStreamElement } = await import(String('/core/message-xml.js'));
+                        return readXStreamElement(parseMessageDocument(xml).documentElement);
+                    }, req.postData()));
+                } else {
+                    sent.push(req.postDataJSON()['com.mirth.connect.donkey.model.message.RawMessage']);
+                }
                 return { long: 1 };
             }
         });
@@ -75,6 +88,17 @@ for (const target of ['source', 'destination']) {
         await cell.dblclick();
         const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
         await expect(dialog.locator('textarea.ce-area')).toHaveValue(source ? RAW.replaceAll('\r', '\n') : 'destination raw');
+        const editor = dialog.locator('textarea.ce-area');
+        await expect(editor).toBeFocused();
+        expect(await editor.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd, el.scrollTop])).toEqual([0, 0, 0]);
+        const variables = dialog.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Variable' }) });
+        await expect(variables.locator('tbody tr')).toHaveCount(source ? 5 : 0);
+        const remove = dialog.getByRole('button', { name: 'Delete', exact: true });
+        await expect(remove).toBeDisabled();
+        await dialog.getByRole('button', { name: 'New', exact: true }).click();
+        await expect(remove).toBeEnabled();
+        await remove.click();
+        await expect(variables.locator('tbody tr')).toHaveCount(source ? 5 : 0);
         await expect(dialog.getByRole('row', { name: 'Connector 1' }).getByRole('checkbox')).toBeChecked();
         await expect(dialog.getByRole('row', { name: 'Connector 3' }).getByRole('checkbox')).toBeChecked({ checked: source });
         expect(sent).toHaveLength(0);
@@ -86,11 +110,42 @@ for (const target of ['source', 'destination']) {
             expect(sent[0]).not.toHaveProperty('destinationMetaDataIds');
             expect(sent[0].sourceMap.entry).toContainEqual({ string: ['numeric', '000123'] });
             expect(sent[0].sourceMap.entry).toContainEqual({ string: ['controls', RAW] });
-            expect(sent[0].sourceMap.entry.map((entry: any) => entry.string[0])).not.toContain('destinationSet');
+            expect(sent[0].sourceMap.entry).toContainEqual({ string: 'typedInteger', int: 17 });
+            expect(sent[0].sourceMap.entry).toContainEqual({ string: 'typedBoolean', boolean: false });
+            expect(sent[0].sourceMap.entry.map((entry: any) => Array.isArray(entry.string) ? entry.string[0] : entry.string).sort())
+                .toEqual(['boolean', 'controls', 'numeric', 'typedBoolean', 'typedInteger']);
         } else {
             expect(sent[0].destinationMetaDataIds.int).toEqual([1]);
             expect(sent[0].sourceMap.entry).toEqual([]);
         }
+    });
+}
+
+for (const fallback of [false, true]) {
+    test(`a long HL7 draft opens at its first segment in ${fallback ? 'the textarea' : 'Monaco'}`, async ({ page }) => {
+        if (fallback) await page.route('**/vendor/monaco/**', route => route.abort());
+        const raw = ['MSH|^~\\&|SYNTHETIC', ...Array.from({ length: 60 }, (_, i) => `OBX|${i + 1}|TX`)].join('\r');
+        let submitted = '';
+        await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2'),
+            'POST /channels/c-started/messagesWithObj': (req: any) => { submitted = req.postData(); return { long: 1 }; } });
+        await page.goto('/messages/c-started');
+        await page.getByRole('cell', { name: '12345', exact: true }).dblclick();
+        const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+        if (fallback) {
+            const editor = dialog.locator('textarea.ce-area');
+            await expect(editor).toBeFocused();
+            expect(await editor.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.scrollTop])).toEqual([0, 0]);
+        } else {
+            const first = dialog.locator('.hl7-editor .view-line').first();
+            await expect(first).toContainText('MSH|');
+            await expect(first).toBeInViewport();
+        }
+        await page.keyboard.type('EDIT');
+        await dialog.getByRole('button', { name: 'Process Message', exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        const payload = await page.evaluate(xml => new DOMParser().parseFromString(xml, 'application/xml')
+            .querySelector('rawData')?.textContent, submitted);
+        expect(payload).toBe('EDIT' + raw);
     });
 }
 
@@ -836,7 +891,7 @@ for (const late of ['success', 'failure']) {
             started = true; await gate; return late === 'success' ? XML : { __status: 500, body: 'stale failure' };
         } });
         await page.goto('/messages/c-started');
-        await page.getByText('12345', { exact: true }).click();
+        await page.getByText('12345', { exact: true }).dblclick();
         await expect.poll(() => started).toBe(true);
         await page.getByText('12346', { exact: true }).click();
         await expect(page.locator('.content-toolbar')).toBeVisible();
@@ -845,6 +900,7 @@ for (const late of ['success', 'failure']) {
         await (await lateResponse).finished();
         await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
         await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toHaveCount(0);
+        await expect(page.getByRole('dialog', { name: 'Message', exact: true })).toHaveCount(0);
         const body = page.locator('.content-toolbar').locator('..').locator('pre');
         await expect(body).toContainText('CURRENT-NCPDP');
         await expect(body).not.toContainText('SYNTHETIC-NCPDP');

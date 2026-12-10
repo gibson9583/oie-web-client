@@ -137,7 +137,9 @@ export interface MessagesApi {
     /** Reattach a DICOM message's pixel data and return the full raw Base64 DICOM (Swing getDICOMMessage). */
     getDicom(channelId: string, messageId: string | number, connectorMessage: OieObject): Promise<string>;
     /** null selects all deployed destinations (Swing); []/omitted selects none. */
-    processNew(channelId: string, rawData: string, destinationMetaDataIds?: number[] | null, sourceMapEntries?: string[]): Promise<Json>;
+    processNew(channelId: string, rawData: string, destinationMetaDataIds?: number[] | null, sourceMapEntries?: string[] | {
+        entry: OieObject[];
+    }): Promise<Json>;
     reprocess(channelId: string, messageId: string | number, replace?: boolean, filterDestinations?: boolean, metaDataIds?: number[]): Promise<Json>;
     /** A destination ID removes only that connector; 0 or omission removes the whole message. */
     remove(channelId: string, messageId: string | number, metaDataId?: number): Promise<Json>;

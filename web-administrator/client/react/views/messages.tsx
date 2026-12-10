@@ -42,14 +42,14 @@ import { messageStatusTag } from '@oie/web-api';
 import { renderHighlighted, detectType, hl7Header } from '../../core/content-highlight.js';
 import type { Hl7Descriptions } from '../../core/content-highlight.js';
 import { formatSentProperties } from '../../core/sent-format.js';
-import { mappingEntries, messageIdString, sourceMessageReferences, parseResponse, toDisplayString } from '../../core/xstream.js';
+import { mapNode, mappingEntries, messageIdString, sourceMessageReferences, parseResponse, toDisplayString } from '../../core/xstream.js';
 import { routeUrl } from '../../core/deployment.js';
 import { getPref, PREF_DEFAULTS } from '../../core/prefs.js';
 import { serializeTemplate } from '../../core/serialize.js';
 import type { SerializedTemplate } from '../../core/serialize.js';
 import { ApiError } from '../../core/api.js';
 import { destinationsOf } from '../../core/oie.js';
-import type { WireChannel, WireConnector } from '../../core/wire-types.js';
+import type { OieObject, WireChannel, WireConnector } from '../../core/wire-types.js';
 import { createZip } from '../../core/zip.js';
 import { createCodeEditor, createColumnManager } from '@oie/web-ui';
 import { platform } from '../../core/platform.js';
@@ -362,7 +362,7 @@ export async function openSendMessageDialog(platform: any, channelId: any, onSen
 interface SendMessageDraft {
     raw: string;
     metaDataId: number;
-    sourceMap: [string, string][];
+    sourceMap: OieObject[];
     dataType?: string;
 }
 
@@ -396,8 +396,18 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
     }
 
     const kind = draft && detectType(draft.raw, draft.dataType);
-    const editor = createCodeEditor({ value: draft?.raw ?? '',
-        language: draft ? (kind === 'xml' || kind === 'json' ? kind : 'plaintext') : undefined, minHeight: '340px', placeholder: 'Raw message payload…' });
+    const editor = createCodeEditor({
+        value: draft?.raw ?? '', language: kind === 'text' ? 'plaintext' : kind,
+        literalInput: !!draft, minHeight: '340px', placeholder: 'Raw message payload…'
+    });
+    // Initial textarea assignment leaves its caret at EOF. Set it before focus
+    // and before the asynchronous Monaco upgrade hands off the selection.
+    if (draft) editor.area?.setSelectionRange(0, 0);
+    let originalPayload = draft?.raw;
+    function loadPayload(content: string) {
+        originalPayload = content;
+        editor.setValue(content);
+    }
 
     /* ---- file open buttons -------------------------------------------------- */
 
@@ -407,7 +417,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
                 if (!current()) return;
                 try {
                     const file = await pickFile();
-                    if (file && current()) editor.setValue(file.content);
+                    if (file && current()) loadPayload(file.content);
                 } catch (e: any) { if (current()) toast(`Failed to open file: ${e.message || e}`, 'error'); }
             }
         }, 'Open Text File…'),
@@ -415,7 +425,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
             onClick: async () => {
                 if (!current()) return;
                 const file = await pickBinaryFile();
-                if (file && current()) editor.setValue((file as any).content);
+                if (file && current()) loadPayload((file as any).content);
             },
             title: 'Open a binary file into the editor above. The file will be encoded and displayed as Base64.'
         }, 'Open Binary File…'),
@@ -444,7 +454,16 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
     let selectedMapRow: any = null;
     const mapTbody = h('tbody');
 
+    const deleteMapButton = h('button.btn', { disabled: true, onClick: () => {
+        if (!selectedMapRow) return;
+        const i = mapRows.indexOf(selectedMapRow);
+        selectedMapRow.tr.remove();
+        mapRows.splice(i, 1);
+        selectMapRow(mapRows[Math.min(i, mapRows.length - 1)] ?? null);
+    } }, 'Delete') as HTMLButtonElement;
+
     function selectMapRow(row: any) {
+        deleteMapButton.disabled = !row;
         selectedMapRow = row;
         mapTbody.querySelectorAll('tr').forEach(tr => tr.classList.remove('selected'));
         if (row) row.tr.classList.add('selected');
@@ -456,22 +475,28 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
         return `key${n}`;
     }
 
-    function addMapRow(key = '', value = '') {
+    function addMapRow(key = '', value = '', original?: OieObject) {
         const row = {
-            originalValue: value,
+            original, originalValue: value,
             key: h('input', { type: 'text', value: key, class: 'w-full' }),
-            value: h('input', { type: 'text', value: value, class: 'w-full' })
+            value: typeof original?.boolean === 'boolean'
+                ? h('input', { type: 'checkbox', checked: original.boolean })
+                : h('input', { type: 'text', value, class: 'w-full' })
         };
-        (row as any).tr = h('tr', { onMousedown: () => selectMapRow(row) },
+        (row as any).tr = h('tr', { onMousedown: () => selectMapRow(row), onFocusin: () => selectMapRow(row) },
             h('td', row.key), h('td', row.value));
         mapRows.push(row);
         mapTbody.appendChild((row as any).tr);
-        selectMapRow(row);
         return row;
     }
 
-    for (const [key, value] of draft?.sourceMap ?? []) {
-        if (key !== 'destinationSet') addMapRow(key, value);
+    for (const entry of draft?.sourceMap ?? []) {
+        const pair = mappingEntries({ entry })[0];
+        if (!pair) continue;
+        const [key, value] = pair;
+        // A new send gets its routing from the checkboxes and has no reprocessing history.
+        if (key === 'destinationSet' || key === 'replaced' || key === 'reprocessed') continue;
+        addMapRow(key, value, entry);
     }
 
     const mapTable = h('div.dt-wrap', { class: 'max-h-[126px] overflow-auto' },
@@ -480,15 +505,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
             mapTbody));
     const mapButtons = h('div', { class: 'flex gap-2 mt-1.5' },
         h('button.btn', { onClick: () => { addMapRow(newMapKey()).key.focus(); } }, 'New'),
-        h('button.btn', {
-            onClick: () => {
-                if (!selectedMapRow) { toast('Select a variable row first', 'warn'); return; }
-                const i = mapRows.indexOf(selectedMapRow);
-                selectedMapRow.tr.remove();
-                mapRows.splice(i, 1);
-                selectMapRow(mapRows[Math.min(i, mapRows.length - 1)] ?? null);
-            }
-        }, 'Delete'));
+        deleteMapButton);
 
     /* ---- dialog -------------------------------------------------------------- */
 
@@ -514,20 +531,38 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
                     if (sending || !current()) return false;
                     const edited = editor.getValue();
                     // Text editors normalize line endings. Preserve stored bytes for an unchanged draft.
-                    const rawData = draft && edited.replace(/\r\n?/g, '\n') === draft.raw.replace(/\r\n?/g, '\n')
-                        ? draft.raw : edited;
+                    let rawData = edited;
+                    if (originalPayload !== undefined) {
+                        const normalized = edited.replace(/\r\n?/g, '\n');
+                        if (normalized === originalPayload.replace(/\r\n?/g, '\n')) rawData = originalPayload;
+                        else {
+                            // Keep the original segment separator when editing a uniformly framed message.
+                            const separator = originalPayload.match(/\r\n|\r|\n/)?.[0];
+                            if (separator && !/[\r\n]/.test(originalPayload.split(separator).join(''))) {
+                                rawData = normalized.replaceAll('\n', separator);
+                            }
+                        }
+                    }
                     const selected = destRows.filter(d => (d.input as any).checked).map(d => d.metaDataId);
                     // Match Swing: all selected means all destinations deployed
                     // when processing starts, including any added while open.
                     const metaDataIds = selected.length === destRows.length ? null : selected;
-                    const sourceMapEntries = mapRows
-                        .filter(r => r.key.value.trim() !== '')
-                        .map(r => {
-                            // Single-line inputs strip line breaks even before the user edits them.
-                            const value = r.value.value === r.originalValue.replace(/[\r\n]/g, '')
-                                ? r.originalValue : r.value.value;
-                            return `${r.key.value.trim()}=${value}`;
-                        });
+                    const namedRows = mapRows.filter(r => r.key.value.trim() !== '');
+                    if (new Set(namedRows.map(r => r.key.value)).size !== namedRows.length) {
+                        toast('Source map variable names must be unique', 'warn');
+                        return false;
+                    }
+                    const sourceMapEntries = namedRows.map(r => {
+                        const key = r.key.value;
+                        if (r.value.type === 'checkbox') return { string: key, boolean: r.value.checked };
+                        // Retain the stored XStream value (including its type and any line breaks)
+                        // when only its key changed or the user left the row untouched.
+                        if (r.original && r.value.value === r.originalValue.replace(/[\r\n]/g, '')) {
+                            if (Array.isArray(r.original.string)) return { string: [key, r.original.string[1]] };
+                            return { ...r.original, string: key };
+                        }
+                        return { string: [key, r.value.value] };
+                    });
                     sending = true;
                     const submit = dialog.el.querySelector<HTMLButtonElement>('.modal-foot .btn-primary');
                     if (submit) { submit.disabled = true; submit.textContent = 'Processing…'; }
@@ -538,7 +573,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
                             { danger: true, okLabel: 'Resend Message' })) return false;
                         if (!current()) return false;
                         attempted = true;
-                        await api.messages.processNew(channelId, rawData, metaDataIds, sourceMapEntries);
+                        await api.messages.processNew(channelId, rawData, metaDataIds, { entry: sourceMapEntries });
                         if (!current()) return false;
                         toast('Message sent for processing');
                         onSent && onSent();
@@ -3130,7 +3165,7 @@ export function MessagesView({ params, query }: any) {
             return;
         }
         await discoverSendMessage(platform, channelId, () => searchRef.current(false), assertCurrent, {
-            raw: String(cm.raw.content), dataType: cm.raw.dataType, metaDataId, sourceMap: mappingEntries(cm.sourceMapContent)
+            raw: String(cm.raw.content), dataType: cm.raw.dataType, metaDataId, sourceMap: api.asList((mapNode(cm.sourceMapContent) as OieObject | null)?.entry)
         });
     }
 
