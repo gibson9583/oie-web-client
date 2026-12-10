@@ -548,14 +548,25 @@ export function postConnectorProperties(path, properties, channel, params) {
         }, params || {})
     });
 }
+// Connector forms replace their DOM buttons on repaint. Track pending actions
+// by connector and test so replacement buttons inherit the pending state.
+const pendingConnectorTests = new WeakMap();
 /** Runs a connector test and displays its result. */
 export function connectorTestButton({ label = 'Test Connection', icon: iconName = 'link', path, channel, properties, disabled = false, connector, target }) {
+    const owner = connector ?? properties;
+    const action = `${target ?? ''}:${path}`;
     const btn = taskButton(label, iconName, async () => {
+        const tests = pendingConnectorTests.get(owner) ?? new Map();
+        if (tests.has(action))
+            return;
         const urlProperty = target === 'wsdl' ? 'wsdlUrl' : 'locationURI';
         if (target && !String(properties[urlProperty] ?? '').trim()) {
             toast(target === 'wsdl' ? 'WSDL URL is blank.' : 'Location URI is blank.', 'warn');
             return;
         }
+        const buttons = new Set([btn]);
+        tests.set(action, buttons);
+        pendingConnectorTests.set(owner, tests);
         btn.disabled = true;
         try {
             // The engine uses Location URI when present. Match Swing by blanking
@@ -580,15 +591,19 @@ export function connectorTestButton({ label = 'Test Connection', icon: iconName 
             toast(apiErrorMessage(e), 'error');
         }
         finally {
-            btn.disabled = false;
+            tests.delete(action);
+            if (!tests.size)
+                pendingConnectorTests.delete(owner);
+            for (const button of buttons)
+                button.disabled = false;
         }
-    }); // never null: no RBAC task ref is passed
+    }, { disabled }); // never null: no RBAC task ref is passed
     btn.type = 'button';
-    // State-reactive: the connector panel re-runs the `append` on its gating
-    // field's refresh, so this reflects the current mode/binding (Swing greys
-    // these buttons the same way, e.g. Test Connection off in server mode).
-    if (disabled)
+    const pending = pendingConnectorTests.get(owner)?.get(action);
+    if (pending && !disabled) {
+        pending.add(btn);
         btn.disabled = true;
+    }
     return btn;
 }
 export const CHARSETS = [

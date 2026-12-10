@@ -77,7 +77,10 @@ test('HTTP selects the first enabled override from current editor values and ret
         await button.click();
         await expect.poll(() => overridden.length).toBe(1);
         await expect(button).toBeDisabled();
-        // A second activation while the first test is pending cannot dispatch.
+        // Repainting the form while a test is pending must keep the replacement
+        // button disabled, even when the new settings would select the stock test.
+        await host.fill('http://while-pending.example');
+        await expect(button).toBeDisabled();
         await button.evaluate((element: HTMLButtonElement) => element.click());
     } finally {
         releaseDenial();
@@ -93,9 +96,12 @@ test('HTTP selects the first enabled override from current editor values and ret
     expect(overridden[0].postDataJSON()).not.toHaveProperty('target');
 
     await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(button).toBeEnabled();
+    await host.fill('https://retry.example');
     await button.click();
     await expect(page.getByText('Override succeeded', { exact: true })).toBeVisible();
     expect(overridden).toHaveLength(2);
+    expect(overridden[1].postDataJSON().properties.host).toBe('https://retry.example');
     await host.fill('http://fallback.example');
     await button.click();
     await expect.poll(() => stock.length).toBe(2);
@@ -106,11 +112,14 @@ test('HTTP selects the first enabled override from current editor values and ret
 test('Web Service tests the selected URL with a fresh payload and preserves both editor values', async ({ page }) => {
     const stock: Request[] = [];
     const overridden: Request[] = [];
+    let finishWsdl!: () => void;
+    const pendingWsdl = new Promise<void>(resolve => { finishWsdl = resolve; });
     const path = '/connectors/ws/_testConnection';
     const { buttons, propertiesClass } = await openSender(page, 'Web Service Sender', {
         [`POST ${path}`]: request => { stock.push(request); return stockSuccess; },
-        [`POST ${OVERRIDE_PATH}`]: request => {
+        [`POST ${OVERRIDE_PATH}`]: async request => {
             overridden.push(request);
+            if (request.postDataJSON().target === 'wsdl') await pendingWsdl;
             return { connectionTestResponse: { type: 'SUCCESS' } };
         }
     });
@@ -142,18 +151,24 @@ test('Web Service tests the selected URL with a fresh payload and preserves both
     await expect(location).toHaveValue(locationUrl);
 
     const wsdlUrl = 'https://service.example/latest?wsdl';
-    await wsdl.fill(wsdlUrl);
-    await wsdlButton.click();
-    await expect.poll(() => overridden.length).toBe(1);
-    await expect(wsdlButton).toBeEnabled();
-    await expect(wsdl).toHaveValue(wsdlUrl);
-    await expect(location).toHaveValue(locationUrl);
-
     const latestLocationUrl = 'https://service.example/latest';
-    await location.fill(latestLocationUrl);
-    await locationButton.click();
-    await expect.poll(() => overridden.length).toBe(2);
-    await expect(locationButton).toBeEnabled();
+    await wsdl.fill(wsdlUrl);
+    try {
+        await wsdlButton.click();
+        await expect.poll(() => overridden.length).toBe(1);
+        await expect(wsdlButton).toBeDisabled();
+        await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+        await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
+        await location.fill(latestLocationUrl);
+        await expect(wsdlButton).toBeDisabled();
+        await locationButton.click();
+        await expect.poll(() => overridden.length).toBe(2);
+        await expect(locationButton).toBeEnabled();
+        await expect(wsdlButton).toBeDisabled();
+    } finally {
+        finishWsdl();
+    }
+    await expect(wsdlButton).toBeEnabled();
     expect(overridden.map(request => request.postDataJSON())).toMatchObject([
         { path, transport: 'Web Service Sender', target: 'wsdl', properties: { wsdlUrl, locationURI: '' } },
         { path, transport: 'Web Service Sender', target: 'location', properties: { wsdlUrl: '', locationURI: latestLocationUrl } }
@@ -169,9 +184,12 @@ test('Web Service tests the selected URL with a fresh payload and preserves both
 
 test('TCP overrides keep the server-mode gate and display the engine timeout response', async ({ page }) => {
     const overridden: Request[] = [];
+    let finishTest!: () => void;
+    const pendingTest = new Promise<void>(resolve => { finishTest = resolve; });
     const { buttons: button } = await openSender(page, 'TCP Sender', {
-        [`POST ${OVERRIDE_PATH}`]: request => {
+        [`POST ${OVERRIDE_PATH}`]: async request => {
             overridden.push(request);
+            await pendingTest;
             return { connectionTestResponse: { type: 'TIME_OUT', message: 'TCP test timed out' } };
         }
     });
@@ -184,9 +202,20 @@ test('TCP overrides keep the server-mode gate and display the engine timeout res
 
     await mode.getByRole('radio', { name: 'Client', exact: true }).check();
     await page.locator('[data-fkey="remotePort"]').fill('${LatestPort}');
-    await button.click();
+    try {
+        await button.click();
+        await expect.poll(() => overridden.length).toBe(1);
+        await mode.getByRole('radio', { name: 'Server', exact: true }).check();
+        await expect(button).toBeDisabled();
+    } finally {
+        finishTest();
+    }
     const error = page.getByRole('dialog', { name: 'Error', exact: true });
     await expect(error).toContainText('TCP test timed out');
+    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(button).toBeDisabled();
+    await mode.getByRole('radio', { name: 'Client', exact: true }).check();
+    await expect(button).toBeEnabled();
     expect(overridden).toHaveLength(1);
     expect(overridden[0].postDataJSON()).toMatchObject({
         path: '/connectors/tcp/_testConnection', transport: 'TCP Sender', properties: { remotePort: '${LatestPort}' }
