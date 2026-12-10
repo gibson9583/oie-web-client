@@ -30,15 +30,15 @@ import api, { ApiError, newChannel, uuid } from '@oie/web-api';
 import * as store from '../../core/store.js';
 import { captureEngineSession } from '../../core/engine-fetch.js';
 import { channelDraftFromXml } from '../../core/channel-draft-xml.js';
+import { isInvalidChannelPlaceholder } from '../../core/channel-xml.js';
 import { decodeChannelTemplates } from '../../core/oie.js';
-import { beginImportedChannelEdit, channelEditState, updateChannelWithConflict } from '../../core/channel-save.js';
+import { beginImportedChannelEdit, channelEditState, readOriginalInvalidChannels, updateChannelWithConflict } from '../../core/channel-save.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
 import { confirmChannelOverwrite } from '../channel-persistence.js';
 import * as router from '../../core/router.js';
 import { getPref, setPrefs } from '../../core/prefs.js';
 import { checkImportVersion, checkImportVersionFromDoc, compareVersions } from '../../core/import-guard.js';
 import { parseMessageDocument } from '../../core/message-xml.js';
-import { toXStreamXml } from '../../core/xstream-xml.js';
 import { createZip } from '../../core/zip.js';
 import { mutateChannelGroups } from '../../core/channel-groups.js';
 import { channelDependencyState, saveDependencyChanges } from '../../core/channel-dependencies.js';
@@ -370,51 +370,10 @@ async function refreshBackupResources(channels: Element[], assertSession: () => 
     if (resources) for (const channel of channels) remapResourceIds(channel, resources);
 }
 
-// Stock GET /channels clones InvalidChannel as a plain Channel. Its empty
-// source and fixed diagnostic replace the connector XML needed for recovery.
-function isInvalidChannelPlaceholder(channel: Element): boolean {
-    const source = channel.querySelector(':scope > sourceConnector');
-    return channel.querySelector(':scope > description')?.textContent === 'This channel is invalid. Verify all required extensions are loaded correctly.'
-        && channel.querySelector(':scope > nextMetaDataId')?.textContent === '1'
-        && channel.querySelector(':scope > destinationConnectors')?.childElementCount === 0
-        && !!source && !source.querySelector(':scope > properties, :scope > transportName, :scope > name');
-}
-
-async function originalInvalidChannels(placeholders: Element[], assertSession: () => void): Promise<Map<Element, Element>> {
-    const matches = new Map<Element, Element>();
-    if (!placeholders.length) return matches;
-    const incomplete = () => new Error('The original invalid channel definition could not be recovered. Refresh and export again.');
-    const byId = new Map<string, Element>();
-    for (const channel of placeholders) {
-        const id = channel.querySelector(':scope > id')?.textContent;
-        if (!id || byId.has(id) || !channel.querySelector(':scope > revision')?.textContent) throw incomplete();
-        byId.set(id, channel);
-    }
-    const entry = [...byId.keys()].map(id => ({ string: id, channelHeader: { revision: -1, codeTemplatesChanged: false } }));
-    const xml = await api.post('/channels/_getSummary', toXStreamXml('map', { entry }, 'channel header'), {
-        params: { ignoreNewChannels: true }, contentType: 'application/xml', accept: 'application/xml', raw: true, timeoutMs: null
-    });
-    assertSession();
-    const root = parseMessageDocument(xml).documentElement;
-    if (root.tagName !== 'list') throw incomplete();
-    for (const summary of root.children) {
-        const id = summary.querySelector(':scope > channelId')?.textContent;
-        const placeholder = id && byId.get(id);
-        const source = summary.querySelector(':scope > channelStatus > channel');
-        if (summary.tagName !== 'channelSummary' || !placeholder || !source || matches.has(placeholder)
-            || summary.querySelector(':scope > deleted')?.textContent === 'true'
-            || source.querySelector(':scope > id')?.textContent !== id
-            || ['revision', 'name'].some(tag => source.querySelector(':scope > ' + tag)?.textContent !== placeholder.querySelector(':scope > ' + tag)?.textContent)) throw incomplete();
-        matches.set(placeholder, source);
-    }
-    if (matches.size !== placeholders.length) throw incomplete();
-    return matches;
-}
-
 async function readBackupChannels(xml: string, libraries: Element[] | false, assertSession: () => void, editor = false) {
     assertSession();
     const entries = readExportChannels(xml);
-    const originals = await originalInvalidChannels(entries.filter(isInvalidChannelPlaceholder), assertSession);
+    const originals = await readOriginalInvalidChannels(entries.filter(isInvalidChannelPlaceholder), assertSession, null);
     assertSession();
     const channels = entries.filter(channel => !originals.has(channel));
     if (editor) for (const channel of channels) channel.querySelector(':scope > exportData > codeTemplateLibraries')?.remove();
@@ -1195,8 +1154,7 @@ export function ChannelsView() {
         return channels.filter(c => selected.has(c.id));
     }
 
-    // Channels an action targets: the selected channels, or — when a group row is
-    // selected — that group's channels (so Deploy/Enable/Disable work on a group).
+    // A group selection also provides context for the command palette.
     function effectiveChannels() {
         if (selected.size) return selectedChannels();
         if (lastGroupId && groupsReadyRef.current) {
@@ -1204,6 +1162,11 @@ export function ChannelsView() {
             return g ? g.channels : [];
         }
         return [];
+    }
+
+    function channelActionTargets() {
+        const members = effectiveChannels();
+        return selected.size ? members : members.filter(matchesFilter);
     }
 
     const paletteChannels = actionsReady ? effectiveChannels() : [];
@@ -2018,7 +1981,7 @@ export function ChannelsView() {
        Channel Tasks: deployable = a channel selected OR a group row selected, and
        Deploy shows only when that selection holds an enabled channel — disabled
        channels are never deployed, so Swing hides the task when all of them are. */
-    const eff = effectiveChannels();
+    const eff = channelActionTargets();
     const channelSel = actionsReady && selected.size > 0;
     const singleChannel = channelSel && selected.size === 1;
     const deployable = channelSel || (groupsReady && !!lastGroupId);
@@ -2083,15 +2046,15 @@ export function ChannelsView() {
                     <div className="taskbar" data-pane-title="Channel Tasks">
                         <TaskButton label="Refresh" icon="refresh" task="doRefreshChannels" onClick={() => refresh()} />
                         <TaskButton label="Redeploy All" icon="deploy" task="doRedeployAll" onClick={redeployAllTask} />
-                        {showDeploy && <TaskButton label="Deploy Channel" icon="deploy" task="doDeployChannel" onClick={() => deployTask(effectiveChannels())} />}
+                        {showDeploy && <TaskButton label="Deploy Channel" icon="deploy" task="doDeployChannel" onClick={() => deployTask(channelActionTargets())} />}
                         <TaskButton label="New Channel" icon="plus" primary task="doNewChannel" onClick={newTask} />
                         <TaskButton label="Import Channel" icon="import" task="doImportChannel" onClick={importTask} />
                         {showExport && <TaskButton label="Export Channel" icon="export" task="doExportChannel" onClick={() => exportTask(selectedChannels())} />}
                         {showDelete && <TaskButton label="Delete Channel" icon="trash" danger task="doDeleteChannel" onClick={() => deleteTask(selectedChannels())} />}
                         {showClone && <TaskButton label="Clone Channel" icon="copy" task="doCloneChannel" onClick={() => cloneTask(selectedChannels())} />}
                         {showEdit && <TaskButton label="Edit Channel" icon="edit" task="doEditChannel" onClick={() => { const c = requireSingle(selectedChannels()); if (c) router.navigate(`/channels/${c.id}/edit`); }} />}
-                        {showEnable && <TaskButton label="Enable Channel" icon="check" task="doEnableChannel" onClick={() => setEnabledTask(true, effectiveChannels())} />}
-                        {showDisable && <TaskButton label="Disable Channel" icon="x" task="doDisableChannel" onClick={() => setEnabledTask(false, effectiveChannels())} />}
+                        {showEnable && <TaskButton label="Enable Channel" icon="check" task="doEnableChannel" onClick={() => setEnabledTask(true, channelActionTargets())} />}
+                        {showDisable && <TaskButton label="Disable Channel" icon="x" task="doDisableChannel" onClick={() => setEnabledTask(false, channelActionTargets())} />}
                         {showMessages && <TaskButton label="View Messages" icon="messages" task="doViewMessages" onClick={() => messagesTask(selectedChannels())} />}
                         {singleChannel && actionsReady && (() => {
                             const c = selectedChannels()[0];

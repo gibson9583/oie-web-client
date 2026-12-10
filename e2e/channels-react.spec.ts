@@ -72,6 +72,74 @@ test.describe('Channels React view', () => {
         await expect(page.locator('.filterbar .counts')).toHaveText('2 Groups, 2 Channels, 2 Enabled');
     });
 
+    test('filtered group actions use matching members and group export includes hidden members', async ({ page }) => {
+        await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+        const visible = 'c-started';
+        const hidden = 'c-stopped';
+        const enabled = new Map([[visible, true], [hidden, false]]);
+        const writes: [string, boolean][] = [];
+        const setEnabled = (id: string, value: boolean) => {
+            enabled.set(id, value);
+            writes.push([id, value]);
+            return '';
+        };
+        const deploys: string[][] = [];
+        await mockEngine(page, {
+            'GET /channelgroups': { list: { channelGroup: [
+                { id: 'g-1', name: 'Demo Group', channels: { channel: [{ id: visible }, { id: hidden }] } }
+            ] } },
+            'GET /channels': () => ({ list: { channel: [
+                { id: visible, name: 'Demo Started', revision: 1, exportData: { metadata: { enabled: enabled.get(visible) } } },
+                { id: hidden, name: 'Demo Stopped', revision: 1, exportData: { metadata: { enabled: enabled.get(hidden) } } }
+            ] } }),
+            'POST /channels/c-started/enabled/false': () => setEnabled(visible, false),
+            'POST /channels/c-started/enabled/true': () => setEnabled(visible, true),
+            'POST /channels/c-stopped/enabled/false': () => setEnabled(hidden, false),
+            'POST /channels/c-stopped/enabled/true': () => setEnabled(hidden, true),
+            'POST /channels/_deploy?returnErrors=true': (request: { postDataJSON(): { set: { string: string[] } } }) => {
+                deploys.push(request.postDataJSON().set.string);
+                return '';
+            }
+        });
+        await gotoChannels(page);
+        await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
+        await page.getByRole('gridcell', { name: '[Demo Group]', exact: true }).click();
+        const filter = page.getByPlaceholder('Enter channel tag or name');
+        const enable = page.getByRole('button', { name: 'Enable Channel', exact: true });
+        const disable = page.getByRole('button', { name: 'Disable Channel', exact: true });
+        const deploy = page.getByRole('button', { name: 'Deploy Channel', exact: true });
+        await filter.fill('Started');
+        await expect(page.getByRole('gridcell', { name: 'Demo Stopped', exact: true })).toHaveCount(0);
+        await expect(enable).toHaveCount(0);
+        await disable.click();
+        await expect(enable).toBeVisible();
+        await expect(deploy).toHaveCount(0);
+        expect(writes).toEqual([[visible, false]]);
+        await enable.click();
+        await expect(disable).toBeVisible();
+        expect(writes).toEqual([[visible, false], [visible, true]]);
+
+        const download = page.waitForEvent('download');
+        await page.getByRole('button', { name: 'Export Group', exact: true }).click();
+        const xml = await readFile(await (await download).path(), 'utf8');
+        expect(xml).toContain(`<id>${visible}</id>`);
+        expect(xml).toContain(`<id>${hidden}</id>`);
+
+        await filter.fill('no matching channels');
+        await expect(enable).toHaveCount(0);
+        await expect(disable).toHaveCount(0);
+        await expect(deploy).toHaveCount(0);
+        await filter.clear();
+        await enable.click();
+        await expect.poll(() => writes.slice(2)).toEqual([[visible, true], [hidden, true]]);
+        // Both are enabled, so a bulk deploy would include the hidden member
+        // if the selection were still expanded to the full group.
+        await expect(enable).toHaveCount(0);
+        await filter.fill('Started');
+        await deploy.click();
+        await expect.poll(() => deploys).toEqual([[visible]]);
+    });
+
     test('keeps successfully loaded channels visible when an auxiliary load fails', async ({ page }) => {
         await mockEngine(page, {
             ...GROUPS_FIXTURE,

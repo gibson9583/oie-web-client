@@ -3,7 +3,7 @@ import { loadErrorMessage } from '../load-error.js';
 import { channelEditState, loadChannelForEdit, savedChannelXml } from '../../core/channel-save.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
 import { channelEditorOrigin } from '../channel-editor-return.js';
-import { persistChannelEdits, confirmLibraryOverwrite, channelSessionActive } from '../channel-persistence.js';
+import { persistChannelEdits, notifyChannelSaved, warnIfChannelSavedAsInvalid, confirmLibraryOverwrite, channelSessionActive } from '../channel-persistence.js';
 import { channelDependencyState, copyLibrarySelection, copyDependencySelection, dependencySelection, librarySelection, refreshLibraryChoices, refreshDependencyChoices, hasDependencyChanges, hasLibraryChanges, persistChannelDependencies, persistLibraryAssociations } from '../../core/channel-dependencies.js';
 /*
  * Channel editor — parity with the Swing Administrator's channel setup pane,
@@ -1140,6 +1140,7 @@ function openDebugDeployModal(channel: any, save: any) {
                     if (!isCurrent()) return false;
                     const saved = await save();
                     if (!isCurrent() || !saved) return false;
+                    if (channelEditState(channel).savedAsInvalid) return true;
                     const debugOptions = state.map(on => on ? 't' : 'f').join(',');
                     try {
                         await api.post(`/channels/${channel.id}/_deploy`, null,
@@ -2795,7 +2796,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
             const saved = await persistChannelEdits(channel);
             if (!isCurrent() || !saved) return false;
             store.setState('editingChannelDirty', false);
-            toast(`Saved ${channel.name}`);
+            notifyChannelSaved(channel);
             return true;
         } catch (e: any) {
             if (isCurrent()) toast(e.message, 'error');
@@ -2817,8 +2818,9 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
                 { okLabel: 'Save and Deploy' });
             if (!isCurrent() || !confirmed) return;
             const saved = await save();
-            if (!isCurrent() || !saved) return;
+            if (!isCurrent() || !saved || channelEditState(channel).savedAsInvalid) return;
         } else {
+            if (warnIfChannelSavedAsInvalid(channel)) return;
             const confirmed = await confirmDialog('Deploy Channel', `Deploy ${describeTargets('channel', [channel])}?`, { okLabel: 'Deploy' });
             if (!isCurrent() || !confirmed) return;
         }

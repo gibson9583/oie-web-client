@@ -1,7 +1,7 @@
 import { describeTargets } from './action-targets.js';
-import { confirmDialog } from '@oie/web-ui';
+import { confirmDialog, toast } from '@oie/web-ui';
 import * as store from '../core/store.js';
-import { saveChannelModel } from '../core/channel-save.js';
+import { channelEditState, saveChannelModel } from '../core/channel-save.js';
 import { captureEngineSession } from '../core/engine-fetch.js';
 import { channelDependencyState, persistLibraryAssociations, persistChannelDependencies } from '../core/channel-dependencies.js';
 
@@ -55,4 +55,14 @@ export async function persistChannelEdits(channel: any): Promise<boolean> {
     await persistChannelDependencies(pending.dependencies);
     assertSession();
     return true;
+}
+
+export function warnIfChannelSavedAsInvalid(channel: { name: string }): boolean {
+    if (!channelEditState(channel).savedAsInvalid) return false;
+    toast(`The engine saved "${channel.name}" as an invalid channel. Verify that the required extensions are installed. You can export the original definition for recovery.`, 'warn');
+    return true;
+}
+
+export function notifyChannelSaved(channel: { name: string }) {
+    if (!warnIfChannelSavedAsInvalid(channel)) toast(`Saved ${channel.name}`);
 }

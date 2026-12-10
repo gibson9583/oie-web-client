@@ -1,5 +1,6 @@
 import api from './api.js';
 import { channelDraftFromXml } from './channel-draft-xml.js';
+import { isInvalidChannelPlaceholder } from './channel-xml.js';
 import { parseMessageDocument } from './message-xml.js';
 import { toXStreamXml } from './xstream-xml.js';
 import { encodeChannelTemplates } from './oie.js';
@@ -9,7 +10,7 @@ import type { ChannelTag } from './wire-types.js';
 
 type EditState = {
     isNew: boolean; baseline: string | null; workingBaseline: string | null; saving: boolean; creationAttempts?: any[];
-    imported?: boolean; serialize?: (submitted: any) => string; savedSnapshot?: string | object;
+    imported?: boolean; serialize?: (submitted: any) => string; savedSnapshot?: string | object; savedAsInvalid?: boolean;
 };
 const sessions = new WeakMap<object, EditState>();
 const clone = (value: any): any => JSON.parse(JSON.stringify(value));
@@ -126,6 +127,45 @@ export function savedChannelXml(channel: object): string {
     if (!snapshot) throw new Error('Save the channel before exporting it.');
     return typeof snapshot === 'string' ? snapshot
         : toXStreamXml('channel', encodeChannelTemplates(clone(snapshot)), 'channel', { allowXStreamCharacterReferences: true });
+}
+
+export async function readOriginalInvalidChannels(placeholders: Element[], assertSession: () => void, timeoutMs?: number | null): Promise<Map<Element, Element>> {
+    const matches = new Map<Element, Element>();
+    if (!placeholders.length) return matches;
+    const incomplete = () => new Error('The original invalid channel definition could not be recovered. Refresh and export again.');
+    const byId = new Map<string, Element>();
+    for (const channel of placeholders) {
+        const id = channel.querySelector(':scope > id')?.textContent;
+        if (!id || byId.has(id) || !channel.querySelector(':scope > revision')?.textContent) throw incomplete();
+        byId.set(id, channel);
+    }
+    const entry = [...byId.keys()].map(id => ({ string: id, channelHeader: { revision: -1, codeTemplatesChanged: false } }));
+    const xml = await api.post('/channels/_getSummary', toXStreamXml('map', { entry }, 'channel header'), {
+        params: { ignoreNewChannels: true }, contentType: 'application/xml', accept: 'application/xml', raw: true, timeoutMs
+    });
+    assertSession();
+    const root = parseMessageDocument(xml).documentElement;
+    if (root.tagName !== 'list') throw incomplete();
+    for (const summary of root.children) {
+        const id = summary.querySelector(':scope > channelId')?.textContent;
+        const placeholder = id && byId.get(id);
+        const source = summary.querySelector(':scope > channelStatus > channel');
+        if (summary.tagName !== 'channelSummary' || !placeholder || !source || matches.has(placeholder)
+            || summary.querySelector(':scope > deleted')?.textContent === 'true'
+            || source.querySelector(':scope > id')?.textContent !== id
+            || ['revision', 'name'].some(tag => source.querySelector(':scope > ' + tag)?.textContent !== placeholder.querySelector(':scope > ' + tag)?.textContent)) throw incomplete();
+        matches.set(placeholder, source);
+    }
+    if (matches.size !== placeholders.length) throw incomplete();
+    return matches;
+}
+
+async function matchesInvalidSave(placeholder: Element, stamp: number, userId: number | undefined, assertSession: () => void) {
+    const originals = await readOriginalInvalidChannels([placeholder], assertSession);
+    assertSession();
+    const metadata = originals.get(placeholder)?.querySelector(':scope > exportData > metadata');
+    return metadata?.querySelector(':scope > lastModified > time')?.textContent === String(stamp)
+        && (userId == null || metadata.querySelector(':scope > userId')?.textContent === String(userId));
 }
 
 /** Read draft provenance without letting a route/query initialize a session. */
@@ -324,13 +364,29 @@ export async function saveChannelModel(channel: any, options: {
         if (credentialRepair && unchangedDuringWrite) repairFileCredentials(channel);
         state.baseline = fingerprint({ ...submitted, revision: channel.revision });
         state.savedSnapshot = body;
+        // Only this write's readback can confirm that this save was invalid.
+        state.savedAsInvalid = false;
         // The engine can retain the old revision for a metadata-only save and
         // normalize model fields. Rebase only a receipt carrying our save stamp;
         // a newer writer's model must never become this draft's clean baseline.
         try {
             const persisted = await readCurrent();
             assertSession();
-            if (persisted && persisted.id === channel.id && modifiedTime(persisted) === stamp
+            const sameChannel = persisted != null && persisted.id === submitted.id;
+            const readback = state.imported && sameChannel && persisted.name === submitted.name && currentXml
+                ? parseMessageDocument(currentXml).documentElement : null;
+            if (sameChannel && readback && isInvalidChannelPlaceholder(readback)) {
+                // A metadata-only save can leave the revision for a competing
+                // writer to advance. Only the original XML retains the save stamp.
+                const ownSave = await matchesInvalidSave(readback, stamp, metadata.userId, assertSession);
+                assertSession();
+                if (ownSave) {
+                    channel.revision = persisted.revision;
+                    state.baseline = fingerprint(persisted);
+                    state.savedAsInvalid = true;
+                    // Keep the submitted snapshot for export and recovery.
+                }
+            } else if (sameChannel && modifiedTime(persisted) === stamp
                 && (persisted.revision === channel.revision || persisted.revision === current?.revision)) {
                 channel.revision = persisted.revision;
                 state.baseline = fingerprint(persisted);

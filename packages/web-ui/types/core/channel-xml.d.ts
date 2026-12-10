@@ -1,4 +1,5 @@
 import type { WireChannel } from './wire-types.js';
+export declare function isInvalidChannelPlaceholder(channel: Element): boolean;
 export interface ChannelXmlElement {
     tagName: string;
     parentElement: ChannelXmlElement | null;
