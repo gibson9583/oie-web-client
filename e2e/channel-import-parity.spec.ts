@@ -132,6 +132,55 @@ test('warns when the engine saves an imported draft as invalid and preserves rec
     expect(updates[0].body).toContain(jms.class);
 });
 
+for (const savedByThisEdit of [true, false]) {
+    test(`invalid import with a concurrent revision advance ${savedByThisEdit ? 'warns for this save' : 'ignores a later save'}`, async ({ page }) => {
+        const { channel, placeholder } = missingJmsDraft();
+        const updates: ChannelWrite[] = [];
+        let existing = false;
+        let summaries = 0;
+        await setup(page, {
+            'GET /channels/missing-jms': () => {
+                if (!existing) return null;
+                if (updates.length === 2) return placeholder(3);
+                return { channel: { ...channel, revision: updates.length + 1,
+                    exportData: { metadata: { userId: 2 } } } };
+            },
+            'PUT /channels/missing-jms': (request: Request) => {
+                updates.push(channelWrite(request));
+                return updates.length === 2;
+            },
+            'POST /channels/_getSummary?ignoreNewChannels=true': () => {
+                summaries++;
+                const original = updates[1].body!.replace('<revision>2</revision>', '<revision>3</revision>');
+                const xml = savedByThisEdit ? original : original.replace(/<lastModified>\s*<time>\d+/, '<lastModified><time>0');
+                return '<list><channelSummary><channelId>missing-jms</channelId><channelStatus>'
+                    + xml + '</channelStatus></channelSummary></list>';
+            }
+        });
+        await importFile(page, fixtureXml('channel', channel), 'Import Channel');
+        const save = page.getByRole('button', { name: 'Save Changes', exact: true });
+        const conflict = page.getByRole('dialog', { name: 'Channel Modified', exact: true });
+        await expect(save).toBeVisible();
+        existing = true;
+        await save.click();
+        const overwrite = conflict.getByRole('button', { name: 'Overwrite', exact: true });
+        await overwrite.click();
+        await overwrite.click();
+        const warning = page.getByRole('dialog', { name: 'Warning', exact: true });
+        if (savedByThisEdit) {
+            await expect(warning).toContainText('The engine saved "Missing JMS" as an invalid channel.');
+            const revision = await page.evaluate(async () => (await import(String('/core/store.js'))).getState('editingChannel').revision);
+            expect(revision).toBe(3);
+        } else {
+            await expect(page.getByText('Saved Missing JMS', { exact: true })).toBeVisible();
+            await expect(warning).toHaveCount(0);
+        }
+        expect(summaries).toBe(1);
+        expect(updates.map(update => update.override)).toEqual(['false', 'true']);
+        expect(updates[1].body).toContain('<revision>2</revision>');
+    });
+}
+
 for (const action of ['Create Channel', 'Create & Deploy', 'Save on exit']) {
     test(`wizard warns when the engine saves an invalid import via ${action}`, async ({ page }) => {
         const { channel, jms, placeholder } = missingJmsDraft();

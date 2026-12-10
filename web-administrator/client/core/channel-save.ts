@@ -129,6 +129,45 @@ export function savedChannelXml(channel: object): string {
         : toXStreamXml('channel', encodeChannelTemplates(clone(snapshot)), 'channel', { allowXStreamCharacterReferences: true });
 }
 
+export async function readOriginalInvalidChannels(placeholders: Element[], assertSession: () => void, timeoutMs?: number | null): Promise<Map<Element, Element>> {
+    const matches = new Map<Element, Element>();
+    if (!placeholders.length) return matches;
+    const incomplete = () => new Error('The original invalid channel definition could not be recovered. Refresh and export again.');
+    const byId = new Map<string, Element>();
+    for (const channel of placeholders) {
+        const id = channel.querySelector(':scope > id')?.textContent;
+        if (!id || byId.has(id) || !channel.querySelector(':scope > revision')?.textContent) throw incomplete();
+        byId.set(id, channel);
+    }
+    const entry = [...byId.keys()].map(id => ({ string: id, channelHeader: { revision: -1, codeTemplatesChanged: false } }));
+    const xml = await api.post('/channels/_getSummary', toXStreamXml('map', { entry }, 'channel header'), {
+        params: { ignoreNewChannels: true }, contentType: 'application/xml', accept: 'application/xml', raw: true, timeoutMs
+    });
+    assertSession();
+    const root = parseMessageDocument(xml).documentElement;
+    if (root.tagName !== 'list') throw incomplete();
+    for (const summary of root.children) {
+        const id = summary.querySelector(':scope > channelId')?.textContent;
+        const placeholder = id && byId.get(id);
+        const source = summary.querySelector(':scope > channelStatus > channel');
+        if (summary.tagName !== 'channelSummary' || !placeholder || !source || matches.has(placeholder)
+            || summary.querySelector(':scope > deleted')?.textContent === 'true'
+            || source.querySelector(':scope > id')?.textContent !== id
+            || ['revision', 'name'].some(tag => source.querySelector(':scope > ' + tag)?.textContent !== placeholder.querySelector(':scope > ' + tag)?.textContent)) throw incomplete();
+        matches.set(placeholder, source);
+    }
+    if (matches.size !== placeholders.length) throw incomplete();
+    return matches;
+}
+
+async function matchesInvalidSave(placeholder: Element, stamp: number, userId: number | undefined, assertSession: () => void) {
+    const originals = await readOriginalInvalidChannels([placeholder], assertSession);
+    assertSession();
+    const metadata = originals.get(placeholder)?.querySelector(':scope > exportData > metadata');
+    return metadata?.querySelector(':scope > lastModified > time')?.textContent === String(stamp)
+        && (userId == null || metadata.querySelector(':scope > userId')?.textContent === String(userId));
+}
+
 /** Read draft provenance without letting a route/query initialize a session. */
 export function isNewChannelDraft(channel: object): boolean {
     return sessions.get(channel)?.isNew === true;
@@ -334,16 +373,19 @@ export async function saveChannelModel(channel: any, options: {
             const persisted = await readCurrent();
             assertSession();
             const sameChannel = persisted != null && persisted.id === submitted.id;
-            // InvalidChannel can lose the submitted metadata during decoding.
-            // Stock creates start at revision 1; updates advance the revision.
-            const invalid = state.imported && sameChannel && persisted.name === submitted.name
-                && persisted.revision === (creating ? 1 : submitted.revision) && !!currentXml
-                && isInvalidChannelPlaceholder(parseMessageDocument(currentXml).documentElement);
-            if (invalid) {
-                channel.revision = persisted.revision;
-                state.baseline = fingerprint(persisted);
-                state.savedAsInvalid = true;
-                // Keep the submitted snapshot for export and recovery.
+            const readback = state.imported && sameChannel && persisted.name === submitted.name && currentXml
+                ? parseMessageDocument(currentXml).documentElement : null;
+            if (sameChannel && readback && isInvalidChannelPlaceholder(readback)) {
+                const expectedRevision = creating ? 1 : submitted.revision;
+                // A competing edit can advance the revision. The placeholder
+                // omits the save metadata, but the original XML retains it.
+                if (persisted.revision === expectedRevision || (persisted.revision > expectedRevision
+                    && await matchesInvalidSave(readback, stamp, metadata.userId, assertSession))) {
+                    channel.revision = persisted.revision;
+                    state.baseline = fingerprint(persisted);
+                    state.savedAsInvalid = true;
+                    // Keep the submitted snapshot for export and recovery.
+                }
             } else if (sameChannel && modifiedTime(persisted) === stamp
                 && (persisted.revision === channel.revision || persisted.revision === current?.revision)) {
                 channel.revision = persisted.revision;

@@ -32,14 +32,13 @@ import { captureEngineSession } from '../../core/engine-fetch.js';
 import { channelDraftFromXml } from '../../core/channel-draft-xml.js';
 import { isInvalidChannelPlaceholder } from '../../core/channel-xml.js';
 import { decodeChannelTemplates } from '../../core/oie.js';
-import { beginImportedChannelEdit, channelEditState, updateChannelWithConflict } from '../../core/channel-save.js';
+import { beginImportedChannelEdit, channelEditState, readOriginalInvalidChannels, updateChannelWithConflict } from '../../core/channel-save.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
 import { confirmChannelOverwrite } from '../channel-persistence.js';
 import * as router from '../../core/router.js';
 import { getPref, setPrefs } from '../../core/prefs.js';
 import { checkImportVersion, checkImportVersionFromDoc, compareVersions } from '../../core/import-guard.js';
 import { parseMessageDocument } from '../../core/message-xml.js';
-import { toXStreamXml } from '../../core/xstream-xml.js';
 import { createZip } from '../../core/zip.js';
 import { mutateChannelGroups } from '../../core/channel-groups.js';
 import { channelDependencyState, saveDependencyChanges } from '../../core/channel-dependencies.js';
@@ -371,41 +370,10 @@ async function refreshBackupResources(channels: Element[], assertSession: () => 
     if (resources) for (const channel of channels) remapResourceIds(channel, resources);
 }
 
-async function originalInvalidChannels(placeholders: Element[], assertSession: () => void): Promise<Map<Element, Element>> {
-    const matches = new Map<Element, Element>();
-    if (!placeholders.length) return matches;
-    const incomplete = () => new Error('The original invalid channel definition could not be recovered. Refresh and export again.');
-    const byId = new Map<string, Element>();
-    for (const channel of placeholders) {
-        const id = channel.querySelector(':scope > id')?.textContent;
-        if (!id || byId.has(id) || !channel.querySelector(':scope > revision')?.textContent) throw incomplete();
-        byId.set(id, channel);
-    }
-    const entry = [...byId.keys()].map(id => ({ string: id, channelHeader: { revision: -1, codeTemplatesChanged: false } }));
-    const xml = await api.post('/channels/_getSummary', toXStreamXml('map', { entry }, 'channel header'), {
-        params: { ignoreNewChannels: true }, contentType: 'application/xml', accept: 'application/xml', raw: true, timeoutMs: null
-    });
-    assertSession();
-    const root = parseMessageDocument(xml).documentElement;
-    if (root.tagName !== 'list') throw incomplete();
-    for (const summary of root.children) {
-        const id = summary.querySelector(':scope > channelId')?.textContent;
-        const placeholder = id && byId.get(id);
-        const source = summary.querySelector(':scope > channelStatus > channel');
-        if (summary.tagName !== 'channelSummary' || !placeholder || !source || matches.has(placeholder)
-            || summary.querySelector(':scope > deleted')?.textContent === 'true'
-            || source.querySelector(':scope > id')?.textContent !== id
-            || ['revision', 'name'].some(tag => source.querySelector(':scope > ' + tag)?.textContent !== placeholder.querySelector(':scope > ' + tag)?.textContent)) throw incomplete();
-        matches.set(placeholder, source);
-    }
-    if (matches.size !== placeholders.length) throw incomplete();
-    return matches;
-}
-
 async function readBackupChannels(xml: string, libraries: Element[] | false, assertSession: () => void, editor = false) {
     assertSession();
     const entries = readExportChannels(xml);
-    const originals = await originalInvalidChannels(entries.filter(isInvalidChannelPlaceholder), assertSession);
+    const originals = await readOriginalInvalidChannels(entries.filter(isInvalidChannelPlaceholder), assertSession, null);
     assertSession();
     const channels = entries.filter(channel => !originals.has(channel));
     if (editor) for (const channel of channels) channel.querySelector(':scope > exportData > codeTemplateLibraries')?.remove();
