@@ -896,7 +896,8 @@ checks that the selected URL is present and blanks the other URL on the request
 copy. `target` is undefined for HTTP and TCP.
 
 Return a `Promise<ConnectionTestResponse>` with `type` set to `SUCCESS`,
-`TIME_OUT`, or `FAILURE` and optional `message` and `connectionInfo` strings.
+`TIME_OUT`, or `FAILURE`. The optional `message` and `connectionInfo` fields
+accept a string or `null`.
 The host uses `type` and `message` in its existing toasts. Rejections and thrown
 errors show an error toast. The selected override remains the only test
 attempted for that click, including when its endpoint denies permission.
