@@ -94,6 +94,12 @@ function missingJmsDraft() {
     return { channel, jms, placeholder };
 }
 
+function invalidChannelSummary(body: string, revision: number): string {
+    const original = body.replace(/<revision>\d+<\/revision>/, `<revision>${revision}</revision>`);
+    return '<list><channelSummary><channelId>missing-jms</channelId><channelStatus>'
+        + original + '</channelStatus></channelSummary></list>';
+}
+
 test('warns when the engine saves an imported draft as invalid and preserves recovery XML', async ({ page }) => {
     await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
     const { channel, jms, placeholder } = missingJmsDraft();
@@ -102,7 +108,9 @@ test('warns when the engine saves an imported draft as invalid and preserves rec
     await setup(page, {
         'GET /channels/missing-jms': () => creates.length ? placeholder(1 + updates.length) : null,
         'POST /channels': (request: Request) => { creates.push(channelWrite(request)); return true; },
-        'PUT /channels/missing-jms': (request: Request) => { updates.push(channelWrite(request)); return true; }
+        'PUT /channels/missing-jms': (request: Request) => { updates.push(channelWrite(request)); return true; },
+        'POST /channels/_getSummary?ignoreNewChannels=true': () =>
+            invalidChannelSummary((updates.at(-1) ?? creates[0]).body!, 1 + updates.length)
     });
     await page.evaluate(async () => (await import(String('/core/prefs.js'))).setPrefs({ exportLibrariesWithChannels: 'no' }));
     await importFile(page, fixtureXml('channel', channel), 'Import Channel');
@@ -151,10 +159,9 @@ for (const savedByThisEdit of [true, false]) {
             },
             'POST /channels/_getSummary?ignoreNewChannels=true': () => {
                 summaries++;
-                const original = updates[1].body!.replace('<revision>2</revision>', '<revision>3</revision>');
+                const original = updates[1].body!;
                 const xml = savedByThisEdit ? original : original.replace(/<lastModified>\s*<time>\d+/, '<lastModified><time>0');
-                return '<list><channelSummary><channelId>missing-jms</channelId><channelStatus>'
-                    + xml + '</channelStatus></channelSummary></list>';
+                return invalidChannelSummary(xml, 3);
             }
         });
         await importFile(page, fixtureXml('channel', channel), 'Import Channel');
@@ -181,6 +188,43 @@ for (const savedByThisEdit of [true, false]) {
     });
 }
 
+test('a matching invalid revision from another user still requires overwrite confirmation', async ({ page }) => {
+    const { channel, placeholder } = missingJmsDraft();
+    const updates: ChannelWrite[] = [];
+    let existing = false;
+    let summaries = 0;
+    await setup(page, {
+        'GET /channels/missing-jms': () => {
+            if (!existing) return null;
+            if (updates.length) return placeholder(2);
+            return { channel: { ...makeChannel(channel.id), name: channel.name, revision: 1,
+                exportData: { metadata: { userId: 1 } } } };
+        },
+        'PUT /channels/missing-jms': (request: Request) => { updates.push(channelWrite(request)); return true; },
+        'POST /channels/_getSummary?ignoreNewChannels=true': () => {
+            summaries++;
+            return invalidChannelSummary(updates[0].body!.replace('<userId>1</userId>', '<userId>2</userId>'), 2);
+        }
+    });
+    await importFile(page, fixtureXml('channel', channel), 'Import Channel');
+    const save = page.getByRole('button', { name: 'Save Changes', exact: true });
+    await expect(save).toBeVisible();
+    existing = true;
+    await save.click();
+    await expect(page.getByText('Saved Missing JMS', { exact: true })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'Warning', exact: true })).toHaveCount(0);
+    expect(summaries).toBe(1);
+    expect(updates[0].body).toContain('<revision>2</revision>');
+    expect(updates[0].body).toContain('<userId>1</userId>');
+
+    await page.getByPlaceholder('Describe what this channel does…').fill('Another edit');
+    await save.click();
+    const conflict = page.getByRole('dialog', { name: 'Channel Modified', exact: true });
+    await expect(conflict).toBeVisible();
+    await conflict.getByRole('button', { name: 'Cancel', exact: true }).click();
+    expect(updates).toHaveLength(1);
+});
+
 for (const action of ['Create Channel', 'Create & Deploy', 'Save on exit']) {
     test(`wizard warns when the engine saves an invalid import via ${action}`, async ({ page }) => {
         const { channel, jms, placeholder } = missingJmsDraft();
@@ -189,6 +233,7 @@ for (const action of ['Create Channel', 'Create & Deploy', 'Save on exit']) {
         await setup(page, {
             'GET /channels/missing-jms': () => creates.length ? placeholder() : null,
             'POST /channels': (request: Request) => { creates.push(channelWrite(request)); return true; },
+            'POST /channels/_getSummary?ignoreNewChannels=true': () => invalidChannelSummary(creates[0].body!, 1),
             'POST /channels/*/_deploy': (request: Request) => { deploys.push(request.url()); return ''; }
         });
         await importFile(page, fixtureXml('channel', channel), 'Import Channel');
@@ -226,6 +271,7 @@ test('a repaired import with an unavailable readback does not reuse the previous
             return updates[0].body;
         },
         'POST /channels': (request: Request) => { creates.push(channelWrite(request)); return true; },
+        'POST /channels/_getSummary?ignoreNewChannels=true': () => invalidChannelSummary(creates[0].body!, 1),
         'PUT /channels/missing-jms': (request: Request) => { updates.push(channelWrite(request)); return true; }
     });
     await importFile(page, fixtureXml('channel', channel), 'Import Channel');

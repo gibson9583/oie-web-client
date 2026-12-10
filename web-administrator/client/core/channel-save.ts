@@ -376,11 +376,11 @@ export async function saveChannelModel(channel: any, options: {
             const readback = state.imported && sameChannel && persisted.name === submitted.name && currentXml
                 ? parseMessageDocument(currentXml).documentElement : null;
             if (sameChannel && readback && isInvalidChannelPlaceholder(readback)) {
-                const expectedRevision = creating ? 1 : submitted.revision;
-                // A competing edit can advance the revision. The placeholder
-                // omits the save metadata, but the original XML retains it.
-                if (persisted.revision === expectedRevision || (persisted.revision > expectedRevision
-                    && await matchesInvalidSave(readback, stamp, metadata.userId, assertSession))) {
+                // A metadata-only save can leave the revision for a competing
+                // writer to advance. Only the original XML retains the save stamp.
+                const ownSave = await matchesInvalidSave(readback, stamp, metadata.userId, assertSession);
+                assertSession();
+                if (ownSave) {
                     channel.revision = persisted.revision;
                     state.baseline = fingerprint(persisted);
                     state.savedAsInvalid = true;
