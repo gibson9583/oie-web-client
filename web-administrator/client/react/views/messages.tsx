@@ -978,6 +978,9 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
     const kind = detectType(body, dataType);
     const treeKind = storedTreeKind(dataType);
     const hasBody = body.trim() !== '' && (!responseEnvelope || env !== null);
+    // The engine stores source responses without a datatype, including HL7v2 ACKs.
+    const sourceAck = connectorId === 0 && stage === 'response' && !dataType && kind === 'hl7v2';
+    const needsSerialization = hasBody && treeEligible && (treeKind === 'hl7v2' || sourceAck);
     const [view, setView] = useState('text');
     const [visitedTree, setVisitedTree] = useState(false);
     const loadSerialization = useMemo<LoadSerialization>(() => {
@@ -985,10 +988,14 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
         let request: SerializationRequest | undefined;
         return previous => {
             // Replace only the request whose result the operator is retrying.
-            if (!request || request === previous) request = serializeStoredHl7(body, channelId, connectorId, stage);
+            if (!request || request === previous) {
+                request = sourceAck
+                    ? serializeTemplate('HL7V2', {}, body).then(serialized => ({ serialized }))
+                    : serializeStoredHl7(body, channelId, connectorId, stage);
+            }
             return request;
         };
-    }, [body, channelId, connectorId, stage, sharedSerialization]);
+    }, [body, channelId, connectorId, stage, sourceAck, sharedSerialization]);
     const [serialization, setSerialization] = useState<{
         load: LoadSerialization;
         request: SerializationRequest;
@@ -1014,14 +1021,14 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
 
     // The same HL7 serialization supplies tooltips and the tree in the popout.
     useEffect(() => {
-        if (treeKind !== 'hl7v2' || !treeEligible || !hasBody) return;
+        if (!needsSerialization) return;
         let stale = false;
         const request = loadSerialization(retry);
         request.then(result => {
             if (!stale) setSerialization({ load: loadSerialization, request, result });
         });
         return () => { stale = true; };
-    }, [treeKind, treeEligible, hasBody, loadSerialization, retry]);
+    }, [needsSerialization, loadSerialization, retry]);
 
     return (
         <div className="flex flex-col min-h-0 h-full">
@@ -1041,7 +1048,8 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
                 {popoutTitle && (
                     <button className="btn btn-sm" title="Open full screen"
                         onClick={() => openContentPopout(popoutTitle, {
-                            content, dataType, responseEnvelope, treeEligible, sharedSerialization: loadSerialization
+                            content, dataType, responseEnvelope, treeEligible, channelId, connectorId, stage,
+                            sharedSerialization: loadSerialization
                         })}>
                         <Icon name="popout" />Full Screen
                     </button>
