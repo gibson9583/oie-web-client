@@ -26,6 +26,7 @@ export function register() {
 - `platform.registerCommand(...)` — palette commands; optional `visible` predicate requires API 4.9
 - `platform.registerSettingsPanel(...)` — config panels in Settings
 - `platform.registerConnectorPanel(...)` / `platform.registerConnectorPropertiesPanel(...)` — connector editor panels
+- `platform.registerConnectionTest(...)` — override a connector's **Test Connection** action when its current settings select your plugin (API 4.11). See [Connector test overrides](../../web-administrator/PLUGINS.md#connector-test-overrides).
 - `platform.registerDashboardTab(...)` / `platform.registerDashboardColumn(...)` — dashboard tabs and columns
 - `platform.registerChannelTab(...)`, `platform.registerAttachmentViewer(...)`, `platform.registerStepType(...)` / `registerRuleType(...)`, `platform.registerResourceType(...)`
 - `platform.registerReferences(category, items)` / `platform.references()` — add Reference/autocomplete entries and inspect plugin registrations (API 4.8)
@@ -50,12 +51,22 @@ for plugin registrations across all contexts. Built-in catalog entries and
 channel code templates are not included. The array is a copy; treat its entries
 as read-only. Use an editor's `completionScope` to select its completion context.
 
-The framework implements API **4.10.0**, independently of the engine
+The framework implements API **4.11.0**, independently of the engine
 version. Script references remain available from API 4.8; declare
 `"oie": { "apiMin": "4.8" }` when using these additions. See
 [Script references](../../web-administrator/PLUGINS.md#script-references) and the
 [API 4.8 contracts](../../web-administrator/PLUGINS.md#api-48-plugin-contracts)
 for the full contracts, including completion scope and connector forms.
+
+## Connector test overrides (API 4.11)
+
+Declare `"oie": { "apiMin": "4.11" }` if your plugin requires this hook.
+Register a `ConnectionTest` with `id`, `transports`, `isEnabled`, and an async
+`run` callback. The first matching enabled override handles the click.
+`ConnectionTestRequest`, `ConnectionTestTarget`, and `ConnectionTestResponse`
+are also exported by `@oie/web-shell`. See the
+[full contract](../../web-administrator/PLUGINS.md#connector-test-overrides)
+for request fields, Web Service targets, and result handling.
 
 ## Command availability and authorization (API 4.9)
 

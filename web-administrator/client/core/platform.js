@@ -29,6 +29,7 @@
  *   registerConnectorPropertiesPanel — extra section on supported connectors,
  *                            editing an entry in connector.properties
  *                            .pluginProperties              (ConnectorPropertiesPlugin)
+ *   registerConnectionTest — override an opted-in connector's Test Connection action
  */
 import * as router from './router.js';
 import * as store from './store.js';
@@ -43,6 +44,7 @@ import { createCodeEditor, setCodeEditorFactory } from './codeeditor.js';
 import { createDiffEditor } from './diffeditor.js';
 import { registerEditorLanguage } from './editor-languages.js';
 import { createPluginContext } from './plugin-assets.js';
+import { registerConnectionTest } from './connection-tests.js';
 import { setAuthorizationController, checkTask, blockAuthorization, beginAuthorizationDiscovery, beginAuthorizationRegistration, authorizationRegistration } from './authorization.js';
 import { registerIcon } from './icons.js';
 import { registerCommand } from './commands.js';
@@ -62,7 +64,7 @@ import { addReferences, registeredReferences, registerTemplateCompletionSource }
  * plugin built for 4.6 keeps working on 4.7, 4.9, … (older APIs never removed
  * within a major); it's rejected only when THIS web admin is too old (its apiMin
  * is newer than us) or a major bump dropped what it relies on. */
-export const OIE_API_VERSION = '4.10.0'; // 4.10: plugin code-template types and on-demand editor languages
+export const OIE_API_VERSION = '4.11.0'; // 4.11: connector connection-test overrides
 function parseApiVersion(v) {
     const [major, minor] = String(v == null ? '' : v).split('.');
     return { major: parseInt(major, 10) || 0, minor: parseInt(minor, 10) || 0 };
@@ -214,6 +216,7 @@ export const platform = {
        getEntry() returns the current entry or null; setEntry(obj|null)
        creates/replaces/removes it while preserving sibling plugin entries. */
     registerConnectorPropertiesPanel(def) { registries.connectorPropertiesPanels.push(def); },
+    registerConnectionTest,
     registerDataType(name, def) { registries.dataTypes.set(name, { name, ...def }); },
     registerTransmissionMode(name, def) { registries.transmissionModes.set(name, { name, ...def }); },
     registerResourceType(type, def) { registries.resourceTypes.set(type, { type, ...def }); },

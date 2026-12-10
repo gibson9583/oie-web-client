@@ -1,3 +1,5 @@
+import type { ConnectionTestTarget } from '../core/connection-tests.js';
+import type { OieObject } from '../core/wire-types.js';
 /** One entry of the schema-driven connector form (see buildForm below). */
 export interface FormField {
     key?: string;
@@ -83,14 +85,20 @@ export declare function defaultPollProperties(version: string): any;
 export declare function successToast(message: string): import("../core/ui.js").UiHandle;
 export declare function apiErrorMessage(e: any): string;
 export declare function postConnectorProperties(path: string, properties: any, channel: any, params?: any): Promise<any>;
-export declare function connectorTestButton({ label, icon: iconName, path, channel, properties, disabled }: {
+interface ConnectorTestButtonOptions {
     label?: string;
     icon?: string;
     path: string;
-    channel: any;
-    properties: any;
+    channel?: OieObject | null;
+    properties: OieObject;
     disabled?: boolean;
-}): HTMLElement;
+    /** Supply the editor's connector and channel to opt into plugin overrides. */
+    connector?: OieObject;
+    /** For Web Service Sender, test only the selected URL. */
+    target?: ConnectionTestTarget;
+}
+/** Runs a connector test and displays its result. */
+export declare function connectorTestButton({ label, icon: iconName, path, channel, properties, disabled, connector, target }: ConnectorTestButtonOptions): HTMLElement;
 export declare const CHARSETS: Array<{
     value: string;
     label: string;
@@ -99,3 +107,4 @@ export declare function frameModeSampleFrame(tm: any): string;
 export declare function frameModeSettingsDialog(tm: any, onChange: () => void, opts?: {
     mllp?: boolean;
 }): void;
+export {};

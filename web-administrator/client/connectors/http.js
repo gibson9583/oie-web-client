@@ -260,13 +260,13 @@ const httpSender = {
             socketTimeout: '30000'
         };
     },
-    component({ properties, channel, onChange }) {
+    component({ properties, channel, connector, onChange }) {
         const usingAuth = (p) => asBool(p.useAuthentication);
         return (React.createElement(ConnectorForm, { properties: properties, onChange: onChange, fields: [
                 { section: 'HTTP Sender Settings' },
                 {
                     key: 'host', label: 'URL', type: 'text', width: '420px', placeholder: 'https://host:port/path',
-                    append: () => connectorTestButton({ path: '/connectors/http/_testConnection', channel, properties })
+                    append: (p) => connectorTestButton({ path: '/connectors/http/_testConnection', channel, connector, properties: p })
                 },
                 { key: 'useProxyServer', label: 'Use Proxy Server', type: 'radio', refresh: true, options: YES_NO },
                 { key: 'proxyAddress', label: 'Proxy Address', type: 'text', width: '320px', disabled: (p) => !asBool(p.useProxyServer) },

@@ -3,6 +3,7 @@
    declarations are emitted from this graph (tsconfig.types-shell.json ->
    gen:types), so what compiles here IS the plugin-author contract. */
 export { platform, loadPlugins, OIE_API_VERSION, apiCompatible } from './platform.js';
+export type { ConnectionTest, ConnectionTestRequest, ConnectionTestResponse, ConnectionTestTarget } from './connection-tests.js';
 export type {
     Platform, PluginComponent, PluginManifest, PluginContext, EditorLanguageProvider, EditorLanguageDefinition,
     RouterApi, StoreApi, EventsApi,

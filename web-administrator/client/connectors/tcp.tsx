@@ -164,7 +164,7 @@ const tcpSender = {
             template: '${message.encodedData}'
         };
     },
-    component({ properties, channel, onChange }: any) {
+    component({ properties, channel, connector, onChange }: any) {
         // Server binds and listens locally; Client connects out to a remote host.
         // Swing's modeServer/modeClientRadioActionPerformed keep every field
         // visible but toggle enabled state, then re-apply the override-binding and
@@ -186,7 +186,9 @@ const tcpSender = {
                     {
                         key: 'remoteAddress', label: 'Remote Address', type: 'text', width: '200px', disabled: serverMode,
                         // Test Connection greys in Server mode (TcpSender.modeServerRadioActionPerformed).
-                        append: (p: any) => connectorTestButton({ path: '/connectors/tcp/_testConnection', channel, properties, disabled: serverMode(p) })
+                        append: (p) => connectorTestButton({
+                            path: '/connectors/tcp/_testConnection', channel, connector, properties: p, disabled: serverMode(p)
+                        })
                     },
                     { key: 'remotePort', label: 'Remote Port', type: 'number', templatable: true, width: '200px', disabled: serverMode },
                     { key: 'overrideLocalBinding', label: 'Override Local Binding', type: 'radio', options: YES_NO, refresh: true, disabled: serverMode },

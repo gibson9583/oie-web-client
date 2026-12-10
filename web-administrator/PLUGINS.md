@@ -165,6 +165,7 @@ ones are built.
 | `AttachmentViewer` | `imageviewer`, `pdfviewer`, `dicomviewer`, `textviewer` | each ships as a web plugin (`plugins/attachment-*`) calling `registerAttachmentViewer`; the message browser picks the first whose `canHandle(attachment)` matches |
 | `ConnectorSettingsPanel` | every connector (tcp, http, file, …) | each ships as a web plugin (`plugins/connector-*`) calling `registerConnectorPanel`; panels live in the shared connector library (`client/connectors/*.js` + `forms.js`). See `plugins/sqs-connector` in the SQS repo for a third-party one |
 | `ConnectorPropertiesPlugin` | `httpauth` (HTTP Authentication), SSL managers | `httpauth` ships as a web plugin (`plugins/httpauth`) calling `registerConnectorPropertiesPanel`; renders as the "Authentication" panel on HTTP Listener sources |
+| Connector Test Connection listener override | TLS Manager | `registerConnectionTest` selects a plugin test from the current connector properties. See [Connector test overrides](#connector-test-overrides). |
 | `DataTypeClientPlugin` | `datatypes/*` (HL7 v2, XML, …) | each ships as a web plugin (`plugins/datatype-*`) calling `registerDataType`; `client/datatypes/index.ts` is the app's registry read-side (`dataTypeDef` / `dataTypeList`), and `props-editor.tsx` renders any registered type |
 | `TransmissionModePlugin` | `mllpmode` (MLLP framing) | `registerTransmissionMode` — Basic is built in; `mllpmode` ships as a plugin. TCP's Transmission Mode dropdown + ⚙ settings dialog + Sample Frame are driven by the registry |
 | `ResourceClientPlugin` | `directoryresource` (Directory resource type) | `registerResourceType` — the Settings → Resources panel is generic; `directoryresource` ships as a plugin providing the Directory type editor |
@@ -233,7 +234,7 @@ export function register() {
 
 The framework surface — the `platform` registries plus the `@oie/web-*` exports —
 is versioned by an **API contract version**, `platform.apiVersion`. Web Administrator
-implements **4.10.0** against OIE **4.6.0**. The API minor can advance independently
+implements **4.11.0** against OIE **4.6.0**. The API minor can advance independently
 when exports are added; it is not the application or engine version. It follows
 major.minor (the patch is ignored for compatibility): the **minor** bumps when the
 surface *grows* (new registry, export or supported descriptor field), the **major** bumps on any *breaking*
@@ -271,6 +272,12 @@ Guidance:
 - For runtime feature-detection, read `platform.apiVersion` directly (import
   `OIE_API_VERSION` / `apiCompatible` from `@oie/web-shell` if you need the raw value
   or the comparison helper).
+
+### API 4.11 plugin contracts
+
+API **4.11.0** adds `platform.registerConnectionTest`. Declare
+`"oie": { "apiMin": "4.11" }` if your plugin requires
+[connector test overrides](#connector-test-overrides).
 
 ### API 4.10 plugin contracts
 
@@ -776,7 +783,7 @@ platform.setAuthorizationController({
 
 | API | Purpose |
 |---|---|
-| `platform.apiVersion` | The `@oie/*` API contract version this web administrator implements — is `"4.10.0"`, independently of the engine version. Read it for runtime feature-detection; declare your minimum via `oie.apiMin` in `plugin.json`. See [API version compatibility](#api-version-compatibility). |
+| `platform.apiVersion` | The `@oie/*` API contract version this web administrator implements — is `"4.11.0"`, independently of the engine version. Read it for runtime feature-detection; declare your minimum via `oie.apiMin` in `plugin.json`. See [API version compatibility](#api-version-compatibility). |
 | `platform.React` | The host's React instance — `const React = platform.React` at module scope, then write JSX. Sharing it is mandatory (one instance app-wide); never `import 'react'`. |
 | `platform.reactView(Component)` | Wraps a React component as a routed-view handler for `registerView(path, platform.reactView(Component), { title })`. The component gets `{ params, query }` props. |
 | `platform.api` | Full engine REST client (`api.channels`, `api.messages`, `api.status`, … plus raw `api.get/post/put/del`). All calls share the user's session. |
@@ -846,6 +853,55 @@ engine extension or the channel's linked code-template libraries.
 plugin registrations across all contexts, without the built-in catalog or
 channel code templates. It returns a new array; treat its entry objects as
 read-only. The host filters entries for the active editor's context.
+
+### Connector test overrides
+
+Use `platform.registerConnectionTest` to replace a connector's **Test Connection**
+action when the current settings select your plugin. This is the web equivalent
+of the listener override TLS Manager uses in Swing. Register once from the
+plugin's `register()` function.
+
+The built-in actions opt in for `HTTP Sender`, `TCP Sender`, and
+`Web Service Sender`. When the user clicks, the host checks matching transport
+names in registration order and runs the first override whose synchronous
+`isEnabled(properties, connector, channel)` returns `true`. The predicate
+receives the current, unsaved editor properties. Match the connector setting
+here and let your test endpoint enforce its permissions. When nothing matches,
+the usual engine endpoint handles the test.
+
+```ts
+import { platform, type ConnectionTest } from '@oie/web-shell';
+import { testConnectionWithPolicy } from './connection-test.js';
+
+const policyTest: ConnectionTest = {
+    id: 'my-connection-policy',
+    transports: ['HTTP Sender', 'TCP Sender', 'Web Service Sender'],
+    isEnabled(properties) {
+        const enabled = properties.pluginProperties?.['com.example.ConnectionPolicyProperties']?.enabled;
+        return enabled === true || enabled === 'true';
+    },
+    run: testConnectionWithPolicy
+};
+
+export function register() {
+    platform.registerConnectionTest(policyTest);
+}
+```
+
+`run` receives a `ConnectionTestRequest` with `path` (the regular engine path),
+`properties` (the request payload), `connector`, `channel`, and optional
+`target`. Treat all input objects as read-only and use `properties` for the test
+payload. For **Web Service Sender**, `target` is `'wsdl'` or `'location'`. The host
+checks that the selected URL is present and blanks the other URL on the request
+copy. `target` is undefined for HTTP and TCP.
+
+Return a `Promise<ConnectionTestResponse>` with `type` set to `SUCCESS`,
+`TIME_OUT`, or `FAILURE`. The optional `message` and `connectionInfo` fields
+accept a string or `null`.
+The host uses `type` and `message` in its existing toasts. Rejections and thrown
+errors show an error toast. The selected override remains the only test
+attempted for that click, including when its endpoint denies permission.
+
 
 ### Connector form callbacks and validation
 

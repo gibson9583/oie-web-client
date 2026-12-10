@@ -20,6 +20,13 @@ pairs Swing's `Frame.setVisibleTasks` checks (see
 `com.mirth.connect.client.ui.AuthorizationController` /
 `AuthorizationControllerFactory` and `TaskConstants` in the engine repo).
 
+Connector **Test Connection** overrides select their handler from the connector
+settings. The engine enforces permissions defined by the selected endpoint.
+For TLS Manager, **Test TLS Connections** applies when the installed extension
+defines that permission and role-based access control is configured. If the
+endpoint denies the request, the button shows the error and ends the test. See the
+[connector test contract](PLUGINS.md#connector-test-overrides).
+
 ---
 
 ## 1. The hook
