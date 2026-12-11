@@ -181,6 +181,11 @@ export class MessageDraftText {
         this.previous = next;
     }
 
+    slice(start: number, end: number) {
+        let index = countBreaks(this.previous.slice(0, start));
+        return this.previous.slice(start, end).replace(/\n/g, () => this.endings[index++]);
+    }
+
     raw(value: string) {
         this.update(value);
         let index = 0;

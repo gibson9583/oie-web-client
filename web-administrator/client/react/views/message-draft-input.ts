@@ -18,6 +18,13 @@ function positionsAt(value: string, offsets: number[]): Monaco.IPosition[] {
     return positions;
 }
 
+// The system clipboard may normalize text/plain to the platform line ending.
+const draftClipboardType = 'application/x-oie-message-text';
+
+function offset(model: Monaco.editor.ITextModel, position: Monaco.IPosition) {
+    return model.getOffsetAt(position) - (position.lineNumber - 1) * (model.getEOL().length - 1);
+}
+
 export function bindMessageDraftInput(editor: ReturnType<typeof createCodeEditor>, getDraft: () => MessageDraftText | undefined) {
     function replaceSelection(event: Event, text: string) {
         const payload = getDraft();
@@ -29,11 +36,8 @@ export function bindMessageDraftInput(editor: ReturnType<typeof createCodeEditor
             if (!instance.hasTextFocus() || !model || !selections?.length) return;
             const monaco = (window as Window & { monaco?: typeof Monaco }).monaco;
             if (!monaco) return;
-            // The draft uses LF offsets. Monaco's offsets include the model EOL.
-            const offset = (position: Monaco.Position) => model.getOffsetAt(position)
-                - (position.lineNumber - 1) * (model.getEOL().length - 1);
             const ranges = selections.map(selection => ({
-                start: offset(selection.getStartPosition()), end: offset(selection.getEndPosition()), text
+                start: offset(model, selection.getStartPosition()), end: offset(model, selection.getEndPosition()), text
             }));
             const caretAdvance = ranges.map(() => 0);
             if (event.type === 'paste') {
@@ -99,7 +103,62 @@ export function bindMessageDraftInput(editor: ReturnType<typeof createCodeEditor
         if (editor.monaco && event.key === 'Enter' && !event.isComposing && !event.ctrlKey
             && !event.altKey && !event.shiftKey && !event.metaKey) replaceSelection(event, '\n');
     }, true);
+    function copySelection(event: ClipboardEvent) {
+        const payload = getDraft();
+        const clipboard = event.clipboardData;
+        if (!payload || !clipboard || !event.cancelable) return;
+        const instance = editor.monaco;
+        let text: string;
+        if (instance) {
+            const model = instance.getModel();
+            const selections = instance.getSelections();
+            if (!model || !instance.hasTextFocus() || !selections?.length) return;
+            const monaco = (window as Window & { monaco?: typeof Monaco }).monaco;
+            if (!monaco) return;
+            const wholeLines = instance.getOption(monaco.editor.EditorOption.emptySelectionClipboard);
+            const parts: string[] = [];
+            let previousLine = 0;
+            for (const selection of selections.slice().sort(monaco.Range.compareRangesUsingStarts)) {
+                const line = selection.startLineNumber;
+                if (!selection.isEmpty()) {
+                    parts.push(payload.slice(offset(model, selection.getStartPosition()), offset(model, selection.getEndPosition())));
+                } else if (wholeLines && line !== previousLine) {
+                    const start = offset(model, { lineNumber: line, column: 1 });
+                    const end = start + model.getLineLength(line);
+                    parts.push(line < model.getLineCount() ? payload.slice(start, end + 1) : payload.slice(start, end) + model.getEOL());
+                }
+                previousLine = line;
+            }
+            if (!parts.length) return;
+            text = parts.join(model.getEOL());
+            clipboard.setData('vscode-editor-data', JSON.stringify({
+                version: 1, isFromEmptySelection: wholeLines && selections.length === 1 && selections[0].isEmpty(),
+                multicursorText: parts.length > 1 ? parts : null
+            }));
+        } else {
+            const area = editor.area!;
+            if (event.target !== area || area.selectionStart === area.selectionEnd) return;
+            text = payload.slice(area.selectionStart, area.selectionEnd);
+        }
+        clipboard.setData('text/plain', text);
+        clipboard.setData(draftClipboardType, JSON.stringify(text));
+        event.preventDefault();
+        // Monaco has already queued its native cut. Canceling the browser
+        // default on the fallback textarea requires an explicit undoable delete.
+        if (!instance && event.type === 'cut') editor.area!.ownerDocument.execCommand('delete');
+    }
+    editor.el.addEventListener('copy', copySelection);
+    editor.el.addEventListener('cut', copySelection);
     editor.el.addEventListener('paste', (event: ClipboardEvent) => {
-        replaceSelection(event, event.clipboardData?.getData('text/plain') ?? '');
+        const clipboard = event.clipboardData;
+        let text = clipboard?.getData('text/plain') ?? '';
+        const original = clipboard?.getData(draftClipboardType);
+        if (original) {
+            try {
+                const raw: unknown = JSON.parse(original);
+                if (typeof raw === 'string' && raw.replace(/\r\n?/g, '\n') === text.replace(/\r\n?/g, '\n')) text = raw;
+            } catch { /* Use the plain text supplied by the clipboard. */ }
+        }
+        replaceSelection(event, text);
     }, true);
 }

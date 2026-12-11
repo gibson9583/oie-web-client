@@ -407,6 +407,53 @@ for (const fallback of [false, true]) {
     }
 }
 
+for (const fallback of [false, true]) {
+    for (const action of ['copy', 'cut']) {
+        test(`resend ${action} and paste round-trips raw separators in ${fallback ? 'the textarea' : 'Monaco'}`, async ({ page }) => {
+            if (fallback) await page.route('**/vendor/monaco/**', route => route.abort());
+            const original = 'AA\rX\r\nY\nBB';
+            let posted = '';
+            await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(original, 'RAW'),
+                'POST /channels/c-started/messagesWithObj': (req: any) => { posted = req.postData(); return { long: 1 }; } });
+            await page.goto('/messages/c-started');
+            await page.getByRole('cell', { name: '12345', exact: true }).dblclick();
+            const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+            const area = dialog.locator('textarea.ce-area');
+            if (fallback) await expect(area).toBeFocused();
+            else await expect(dialog.locator('.monaco-editor.focused')).toBeVisible();
+            for (let i = 0; i < 6; i++) await page.keyboard.press('Shift+ArrowRight');
+            const data = await page.evaluate(type => {
+                const clipboard = new DataTransfer();
+                const event = new Event(type, { bubbles: true, cancelable: true });
+                Object.defineProperty(event, 'clipboardData', { value: clipboard });
+                document.activeElement!.dispatchEvent(event);
+                return Object.fromEntries(clipboard.types.map(key => [key, clipboard.getData(key)]));
+            }, action);
+            expect(data['text/plain']).toBe('AA\rX\r\nY');
+            if (action === 'cut') {
+                if (fallback) await expect(area).toHaveValue('\nBB');
+                else await expect(dialog.locator('.view-line')).toHaveCount(2);
+            }
+            await page.evaluate(items => {
+                const clipboard = new DataTransfer();
+                for (const [key, value] of Object.entries(items)) clipboard.setData(key, value);
+                // Exercise platforms that normalize plain text on its way back.
+                clipboard.setData('text/plain', items['text/plain'].replace(/\r\n?/g, '\n'));
+                const event = new Event('paste', { bubbles: true, cancelable: true });
+                Object.defineProperty(event, 'clipboardData', { value: clipboard });
+                document.activeElement!.dispatchEvent(event);
+            }, data);
+            await dialog.getByRole('button', { name: 'Process Message' }).click();
+            await expect(dialog).toHaveCount(0);
+            const raw = await page.evaluate(async xml => {
+                const { parseMessageDocument } = await import(String('/core/message-xml.js'));
+                return parseMessageDocument(xml).querySelector('rawData')?.textContent;
+            }, posted);
+            expect(raw).toBe(original);
+        });
+    }
+}
+
 for (const operation of ['Enter', 'undo', 'redo', 'type after two joins', 'type at adjacent carets']) {
     test(`multi-caret CRLF editing preserves the visible and submitted message after ${operation}`, async ({ page }) => {
         const bothJoin = operation === 'type after two joins';
