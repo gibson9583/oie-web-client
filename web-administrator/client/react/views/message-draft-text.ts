@@ -23,6 +23,7 @@ export class MessageDraftText {
     private readonly bom: string;
     private endings: string[];
     private previous: string;
+    private joining = false;
 
     // Alternative model versions revisit the same state on undo/redo. Keep only
     // delimiter splices, so ordinary typing adds no history or payload copies.
@@ -38,6 +39,37 @@ export class MessageDraftText {
         this.initialText = raw.slice(this.bom.length).replace(breaks, '\n');
         this.previous = this.initialText;
         this.endings = raw.match(breaks) ?? [];
+    }
+
+    // Swing inserts literal text. An LF at the start of a line following a
+    // lone CR completes that delimiter. Replace the displayed break as part of
+    // the same native edit, preserving the editor's caret and undo history.
+    joinLineFeed(startLine: number, endLine: number, text: string,
+        replace: (display: string) => { value: string; version?: number; caret?: number } | undefined) {
+        const index = startLine - 1;
+        if (this.endings[index] !== '\r' || !text.startsWith('\n')) return;
+        const edit = {
+            index,
+            before: this.endings.slice(index, endLine),
+            after: ('\r' + text).match(breaks)!
+        };
+        this.joining = true;
+        try {
+            // A native multiline paste can dispatch several input events. Record
+            // the complete replacement once, with its original delimiters.
+            const result = replace(text.replace(breaks, '\n'));
+            if (!result) return;
+            this.applyBreakEdit(edit, false);
+            const next = result.value.replace(breaks, '\n');
+            if (result.version === undefined) this.updateTextarea(next, result.caret, edit);
+            else {
+                this.history.length = this.cursor;
+                this.history.push({ version: result.version, ...edit });
+                this.cursor++;
+                this.latestVersion = result.version;
+                this.previous = next;
+            }
+        } finally { this.joining = false; }
     }
 
     private replaceBreaks(line: number, removed: number, inserted: number, version?: number) {
@@ -83,6 +115,7 @@ export class MessageDraftText {
     }
 
     update(value: string, changes?: readonly editor.IModelContentChange[], caret?: number, version?: number, inputType?: string) {
+        if (this.joining) return;
         const next = value.replace(/\r\n?/g, '\n');
         if (version !== undefined) {
             if (version <= this.latestVersion) {
@@ -114,7 +147,7 @@ export class MessageDraftText {
         this.previous = next;
     }
 
-    private updateTextarea(next: string, caret?: number) {
+    private updateTextarea(next: string, caret?: number, joined?: BreakEdit) {
         const old = this.previous;
         let start = 0, oldEnd = old.length, newEnd = next.length;
         // Bound the unchanged prefix by the edit location even when several
@@ -124,7 +157,7 @@ export class MessageDraftText {
         while (oldEnd > start && newEnd > start && old[oldEnd - 1] === next[newEnd - 1]) { oldEnd--; newEnd--; }
         const before = old.slice(start, oldEnd), after = next.slice(start, newEnd);
         const removed = countBreaks(before), inserted = countBreaks(after);
-        const edit = removed === inserted ? undefined : this.replaceBreaks(countBreaks(old.slice(0, start)), removed, inserted);
+        const edit = joined ?? (removed === inserted ? undefined : this.replaceBreaks(countBreaks(old.slice(0, start)), removed, inserted));
         this.textareaHistory.length = this.textareaCursor;
         this.textareaHistory.push({ start, before, after, breaks: edit });
         this.textareaCursor++;

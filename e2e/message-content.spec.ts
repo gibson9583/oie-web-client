@@ -309,6 +309,63 @@ for (const fallback of [false, true]) {
     });
 }
 
+for (const fallback of [false, true]) {
+    for (const operation of ['Enter', 'undo', 'redo', 'second Enter', 'paste over selection']) {
+        test(`LF after CR matches Swing after ${operation} in ${fallback ? 'the textarea' : 'Monaco'}`, async ({ page }) => {
+            if (fallback) await page.route('**/vendor/monaco/**', route => route.abort());
+            let posted = '';
+            await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage('AA\rX\nBB', 'RAW'),
+                'POST /channels/c-started/messagesWithObj': (req: any) => { posted = req.postData(); return { long: 1 }; } });
+            await page.goto('/messages/c-started');
+            await page.getByRole('cell', { name: '12345', exact: true }).dblclick();
+            const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+            const area = dialog.locator('textarea.ce-area');
+            if (fallback) await expect(area).toBeFocused();
+            else await expect(dialog.locator('.monaco-editor.focused')).toBeVisible();
+            await page.keyboard.press('ArrowDown');
+            await page.keyboard.press('Home');
+            if (operation === 'paste over selection') {
+                await page.keyboard.press('Shift+ArrowRight');
+                await page.evaluate(() => {
+                    const data = new DataTransfer();
+                    data.setData('text/plain', '\nY\r\nZ');
+                    const paste = new Event('paste', { bubbles: true, cancelable: true });
+                    Object.defineProperty(paste, 'clipboardData', { value: data });
+                    document.activeElement!.dispatchEvent(paste);
+                });
+            } else await page.keyboard.press('Enter');
+            if (operation === 'undo' || operation === 'redo') {
+                if (fallback) {
+                    await area.evaluate((_, redo) => {
+                        document.execCommand('undo');
+                        if (redo) document.execCommand('redo');
+                    }, operation === 'redo');
+                } else {
+                    await dialog.locator('.monaco-editor').evaluate(async (el, redo) => {
+                        const monaco = (window as any).monaco as typeof import('monaco-editor');
+                        const model = monaco.editor.getEditors().find(ed => ed.getDomNode() === el)!.getModel()!;
+                        await model.undo();
+                        if (redo) await model.redo();
+                    }, operation === 'redo');
+                }
+            } else if (operation === 'second Enter') await page.keyboard.press('Enter');
+            const expected = operation === 'paste over selection' ? 'AA\r\nY\r\nZ\nBB'
+                : operation === 'undo' ? 'AA\rX\nBB'
+                : operation === 'second Enter' ? 'AA\r\n\nX\nBB' : 'AA\r\nX\nBB';
+            const visible = expected.replace(/\r\n?/g, '\n');
+            if (fallback) await expect(area).toHaveValue(visible);
+            else await expect(dialog.locator('.view-line')).toHaveCount(visible.split('\n').length);
+            await dialog.getByRole('button', { name: 'Process Message' }).click();
+            await expect(dialog).toHaveCount(0);
+            const raw = await page.evaluate(async xml => {
+                const { parseMessageDocument } = await import(String('/core/message-xml.js'));
+                return parseMessageDocument(xml).querySelector('rawData')?.textContent;
+            }, posted);
+            expect(raw).toBe(expected);
+        });
+    }
+}
+
 test('Native textarea undo restores a removed CR after a prior edit and a redo', async ({ page }) => {
     await page.route('**/vendor/monaco/**', route => route.abort());
     const raw = 'one\rtwo\r\nthree\nfour';

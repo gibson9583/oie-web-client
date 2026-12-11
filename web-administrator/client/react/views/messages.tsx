@@ -447,6 +447,57 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
         value: payload?.initialText ?? '', language: kind === 'text' ? 'plaintext' : kind,
         literalInput: !!draft, minHeight: '340px', placeholder: 'Raw message payload…'
     });
+    function insertAtCR(event: Event, text: string) {
+        if (!payload || !event.cancelable || !text.startsWith('\n')) return;
+        const instance = editor.monaco;
+        if (instance) {
+            const selections = instance.getSelections();
+            if (!instance.hasTextFocus() || selections?.length !== 1) return;
+            const range = selections[0];
+            const line = range.startLineNumber;
+            if (line <= 1 || range.startColumn !== 1) return;
+            payload.joinLineFeed(line - 1, range.endLineNumber - 1, text, display => {
+                const model = instance.getModel()!;
+                const start = model.getLineMaxColumn(line - 1);
+                instance.pushUndoStop();
+                const applied = instance.executeEdits('complete-crlf', [{
+                    range: range.setStartPosition(line - 1, start), text: display, forceMoveMarkers: true
+                }]);
+                instance.pushUndoStop();
+                if (applied) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    return { value: model.getValue(), version: model.getAlternativeVersionId() };
+                }
+            });
+        } else {
+            const area = editor.area!;
+            const { value, selectionStart, selectionEnd } = area;
+            if (event.target !== area || value[selectionStart - 1] !== '\n') return;
+            const line = value.slice(0, selectionStart).split('\n').length - 1;
+            const span = value.slice(selectionStart, selectionEnd).split('\n').length - 1;
+            payload.joinLineFeed(line, line + span, text, display => {
+                area.setSelectionRange(selectionStart - 1, selectionEnd);
+                if (area.ownerDocument.execCommand('insertText', false, display)) {
+                    event.preventDefault();
+                    return { value: area.value, caret: area.selectionStart };
+                }
+                area.setSelectionRange(selectionStart, selectionEnd);
+            });
+        }
+    }
+    editor.area?.addEventListener('beforeinput', (event: InputEvent) => {
+        if (!event.isComposing && ['insertLineBreak', 'insertParagraph'].includes(event.inputType)) {
+            insertAtCR(event, '\n');
+        }
+    });
+    editor.el.addEventListener('keydown', (event: KeyboardEvent) => {
+        if (editor.monaco && event.key === 'Enter' && !event.isComposing && !event.ctrlKey
+            && !event.altKey && !event.shiftKey && !event.metaKey) insertAtCR(event, '\n');
+    }, true);
+    editor.el.addEventListener('paste', (event: ClipboardEvent) => {
+        insertAtCR(event, event.clipboardData?.getData('text/plain') ?? '');
+    }, true);
     // Initial textarea assignment leaves its caret at EOF. Set it before focus
     // and before the asynchronous Monaco upgrade hands off the selection.
     if (draft) editor.area?.setSelectionRange(0, 0);
