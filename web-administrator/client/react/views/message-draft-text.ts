@@ -44,31 +44,40 @@ export class MessageDraftText {
     // Swing inserts literal text. An LF at the start of a line following a
     // lone CR completes that delimiter. Replace the displayed break as part of
     // the same native edit, preserving the editor's caret and undo history.
-    joinLineFeed(startLine: number, endLine: number, text: string,
-        replace: (display: string) => { value: string; version?: number; caret?: number } | undefined) {
-        const index = startLine - 1;
-        if (this.endings[index] !== '\r' || !text.startsWith('\n')) return;
-        const edit = {
-            index,
-            before: this.endings.slice(index, endLine),
-            after: ('\r' + text).match(breaks)!
-        };
+    joinLineFeeds(ranges: readonly { startLineNumber: number; startColumn: number; endLineNumber: number }[], text: string,
+        replace: (display: string, joins: boolean[]) => { value: string; version?: number; caret?: number } | undefined) {
+        if (!text.startsWith('\n')) return;
+        const joins = ranges.map(range => range.startColumn === 1 && this.endings[range.startLineNumber - 2] === '\r');
+        if (!joins.includes(true)) return;
         this.joining = true;
         try {
             // A native multiline paste can dispatch several input events. Record
             // the complete replacement once, with its original delimiters.
-            const result = replace(text.replace(breaks, '\n'));
+            const result = replace(text.replace(breaks, '\n'), joins);
             if (!result) return;
-            this.applyBreakEdit(edit, false);
             const next = result.value.replace(breaks, '\n');
-            if (result.version === undefined) this.updateTextarea(next, result.caret, edit);
-            else {
-                this.history.length = this.cursor;
-                this.history.push({ version: result.version, ...edit });
-                this.cursor++;
-                this.latestVersion = result.version;
-                this.previous = next;
+            const version = result.version;
+            if (version !== undefined) this.history.length = this.cursor;
+            // All selections refer to the original model. Apply splices from
+            // bottom to top, recording a single Monaco version for the batch.
+            const edits = ranges.map((range, i) => ({ range, join: joins[i] })).sort((a, b) =>
+                b.range.startLineNumber - a.range.startLineNumber || b.range.startColumn - a.range.startColumn);
+            for (const { range, join } of edits) {
+                const start = range.startLineNumber - 1, end = range.endLineNumber - 1;
+                if (!join) {
+                    this.replaceBreaks(start, end - start, countBreaks(text), version);
+                    continue;
+                }
+                const edit = { index: start - 1, before: this.endings.slice(start - 1, end), after: ('\r' + text).match(breaks)! };
+                this.applyBreakEdit(edit, false);
+                if (version === undefined) this.updateTextarea(next, result.caret, edit);
+                else {
+                    this.history.push({ version, ...edit });
+                    this.cursor++;
+                }
             }
+            if (version !== undefined) this.latestVersion = version;
+            this.previous = next;
         } finally { this.joining = false; }
     }
 

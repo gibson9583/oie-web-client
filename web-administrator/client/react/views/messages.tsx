@@ -452,17 +452,19 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
         const instance = editor.monaco;
         if (instance) {
             const selections = instance.getSelections();
-            if (!instance.hasTextFocus() || selections?.length !== 1) return;
-            const range = selections[0];
-            const line = range.startLineNumber;
-            if (line <= 1 || range.startColumn !== 1) return;
-            payload.joinLineFeed(line - 1, range.endLineNumber - 1, text, display => {
+            if (!instance.hasTextFocus() || !selections?.length) return;
+            // Monaco distributes multiline clipboard contents across carets.
+            // Leave that native paste operation intact.
+            if (event.type === 'paste' && selections.length > 1) return;
+            payload.joinLineFeeds(selections, text, (display, joins) => {
                 const model = instance.getModel()!;
-                const start = model.getLineMaxColumn(line - 1);
+                const edits = selections.map((selection, i) => {
+                    const previous = selection.startLineNumber - 1;
+                    const range = joins[i] ? selection.setStartPosition(previous, model.getLineMaxColumn(previous)) : selection;
+                    return { range, text: display, forceMoveMarkers: true };
+                });
                 instance.pushUndoStop();
-                const applied = instance.executeEdits('complete-crlf', [{
-                    range: range.setStartPosition(line - 1, start), text: display, forceMoveMarkers: true
-                }]);
+                const applied = instance.executeEdits('complete-crlf', edits);
                 instance.pushUndoStop();
                 if (applied) {
                     event.preventDefault();
@@ -476,7 +478,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
             if (event.target !== area || value[selectionStart - 1] !== '\n') return;
             const line = value.slice(0, selectionStart).split('\n').length - 1;
             const span = value.slice(selectionStart, selectionEnd).split('\n').length - 1;
-            payload.joinLineFeed(line, line + span, text, display => {
+            payload.joinLineFeeds([{ startLineNumber: line + 1, startColumn: 1, endLineNumber: line + span + 1 }], text, display => {
                 area.setSelectionRange(selectionStart - 1, selectionEnd);
                 if (area.ownerDocument.execCommand('insertText', false, display)) {
                     event.preventDefault();

@@ -366,6 +366,46 @@ for (const fallback of [false, true]) {
     }
 }
 
+for (const operation of ['Enter', 'undo', 'redo', 'type after two joins']) {
+    test(`multi-caret CRLF editing preserves the visible and submitted message after ${operation}`, async ({ page }) => {
+        const bothJoin = operation === 'type after two joins';
+        const original = bothJoin ? 'AA\rX\rBB' : 'AA\rX\nBB';
+        let posted = '';
+        await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(original, 'RAW'),
+            'POST /channels/c-started/messagesWithObj': (req: any) => { posted = req.postData(); return { long: 1 }; } });
+        await page.goto('/messages/c-started');
+        await page.getByRole('cell', { name: '12345', exact: true }).dblclick();
+        const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+        const editor = dialog.locator('.monaco-editor.focused');
+        await expect(editor).toBeVisible();
+        await page.keyboard.press('ArrowDown');
+        await page.keyboard.press('Home');
+        await editor.evaluate(async el => {
+            const monaco = (window as any).monaco as typeof import('monaco-editor');
+            const instance = monaco.editor.getEditors().find(ed => ed.getDomNode() === el)!;
+            await instance.getAction('editor.action.insertCursorBelow')!.run();
+        });
+        await page.keyboard.press('Enter');
+        if (bothJoin) await page.keyboard.type('!');
+        const visible = await editor.evaluate(async (el, action) => {
+            const monaco = (window as any).monaco as typeof import('monaco-editor');
+            const model = monaco.editor.getEditors().find(ed => ed.getDomNode() === el)!.getModel()!;
+            if (action === 'undo' || action === 'redo') await model.undo();
+            if (action === 'redo') await model.redo();
+            return model.getValue(monaco.editor.EndOfLinePreference.LF);
+        }, operation);
+        const expected = bothJoin ? 'AA\r\n!X\r\n!BB' : operation === 'undo' ? original : 'AA\r\nX\n\nBB';
+        expect(visible).toBe(expected.replace(/\r\n?/g, '\n'));
+        await dialog.getByRole('button', { name: 'Process Message' }).click();
+        await expect(dialog).toHaveCount(0);
+        const raw = await page.evaluate(async xml => {
+            const { parseMessageDocument } = await import(String('/core/message-xml.js'));
+            return parseMessageDocument(xml).querySelector('rawData')?.textContent;
+        }, posted);
+        expect(raw).toBe(expected);
+    });
+}
+
 test('Native textarea undo restores a removed CR after a prior edit and a redo', async ({ page }) => {
     await page.route('**/vendor/monaco/**', route => route.abort());
     const raw = 'one\rtwo\r\nthree\nfour';
