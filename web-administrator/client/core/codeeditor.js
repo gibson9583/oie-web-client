@@ -30,9 +30,9 @@ export class CodeEditor {
         });
         this.area.value = opts.value ?? '';
         this.el = h('div.ce', { style: opts.minHeight ? { minHeight: opts.minHeight } : null }, this.gutter, this.area);
-        this.area.addEventListener('input', () => {
+        this.area.addEventListener('input', event => {
             this.syncGutter();
-            opts.onChange && opts.onChange(this.getValue());
+            opts.onChange?.(this.getValue(), undefined, event.inputType);
         });
         this.area.addEventListener('scroll', () => {
             this.gutter.scrollTop = this.area.scrollTop;

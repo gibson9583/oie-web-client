@@ -17,7 +17,7 @@
  */
 import * as oie from './oie.js';
 import { channelScalar, channelTagElements, parseChannelXml, parseChannelListXml } from './channel-xml.js';
-import { requiresXStreamCharacterReferences, toXStreamXml } from './xstream-xml.js';
+import { orderedXStreamChildren, requiresXStreamCharacterReferences, toXStreamXml } from './xstream-xml.js';
 import { API_BASE } from './deployment.js';
 import { engineFetch, assertEngineResponse, captureEngineSession } from './engine-fetch.js';
 import { parseMessageDocument, parseMessageXml, parseMessageListXml, readXStreamElement } from './message-xml.js';
@@ -499,7 +499,7 @@ const hasResponseName = (value, test, parent = '') => Array.isArray(value)
 function needsNativeXml(value) {
     if (typeof value === 'string')
         return requiresXStreamCharacterReferences(value);
-    return value != null && typeof value === 'object' && Object.values(value).some(needsNativeXml);
+    return value != null && typeof value === 'object' && (orderedXStreamChildren.has(value) || Object.values(value).some(needsNativeXml));
 }
 function channelWire(channel) {
     const body = typeof channel === 'string' ? parseChannelXml(channel) : oie.encodeChannelTemplates(cloneJson(channel));
@@ -737,7 +737,7 @@ export const messages = {
     }),
     processNew: (channelId, rawData, destinationMetaDataIds, sourceMapEntries) => {
         const sourceMap = new Map();
-        for (const entry of sourceMapEntries || []) {
+        for (const entry of Array.isArray(sourceMapEntries) ? sourceMapEntries : []) {
             const separator = entry.indexOf('=');
             if (separator > 0)
                 sourceMap.set(entry.slice(0, separator).trim(), entry.slice(separator + 1));
@@ -745,13 +745,20 @@ export const messages = {
         // Swing's existing RawMessage endpoint distinguishes null (all deployed
         // destinations) from an empty collection (source only). Omit the null
         // field: an empty XML/JSON collection would instead select no destinations.
-        return post(`/channels/${enc(channelId)}/messagesWithObj`, {
+        const body = {
             rawData, binary: false, overwrite: false, imported: false,
             ...(destinationMetaDataIds === null ? {} : {
                 destinationMetaDataIds: { '@class': 'list', int: destinationMetaDataIds || [] }
             }),
-            sourceMap: { '@class': 'map', entry: [...sourceMap].map(([key, value]) => ({ string: [key, value] })) }
-        }, { wrapKey: 'com.mirth.connect.donkey.model.message.RawMessage' });
+            sourceMap: { '@class': 'map', entry: sourceMapEntries && !Array.isArray(sourceMapEntries)
+                    ? sourceMapEntries.entry : [...sourceMap].map(([key, value]) => ({ string: [key, value] })) }
+        };
+        const path = `/channels/${enc(channelId)}/messagesWithObj`;
+        const root = 'com.mirth.connect.donkey.model.message.RawMessage';
+        if (sourceMapEntries && !Array.isArray(sourceMapEntries) && needsNativeXml(body)) {
+            return postXml(path, toXStreamXml(root, body, 'message', { allowXStreamCharacterReferences: true }));
+        }
+        return post(path, body, { wrapKey: root });
     },
     reprocess: (channelId, messageId, replace = false, filterDestinations = false, metaDataIds = []) => post(`/channels/${enc(channelId)}/messages/${enc(messageId)}/_reprocess`, null, {
         params: { replace, filterDestinations, metaDataId: metaDataIds }

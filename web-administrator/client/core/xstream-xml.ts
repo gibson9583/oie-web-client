@@ -11,6 +11,9 @@ export function requiresXStreamCharacterReferences(text: string): boolean {
     return text.includes('\r') || hasXStreamOnlyCharacters(text);
 }
 
+// JSON groups repeated tags, which cannot represent interleaved collection types.
+export const orderedXStreamChildren = new WeakMap<object, Array<[string, unknown]>>();
+
 /** Encode XStream attributes, repeated elements and text without normalizing line endings. */
 export function toXStreamXml(root: string, body: unknown, model: string,
     { allowXStreamCharacterReferences = false }: { allowXStreamCharacterReferences?: boolean } = {}): string {
@@ -31,8 +34,9 @@ export function toXStreamXml(root: string, body: unknown, model: string,
         if (Array.isArray(value)) return value.map(item => xml(tag, item)).join('');
         const entries = value && typeof value === 'object' ? Object.entries(value) : [];
         const attributes = entries.filter(([key]) => key.startsWith('@')).map(([key, child]) => ` ${name(key.slice(1))}="${escape(child)}"`).join('');
+        const children = value && typeof value === 'object' ? orderedXStreamChildren.get(value) : undefined;
         const text = value && typeof value === 'object'
-            ? entries.filter(([key]) => !key.startsWith('@')).map(([key, child]) => key === '$' ? escape(child) : xml(key, child)).join('') : escape(value);
+            ? (children ?? entries.filter(([key]) => !key.startsWith('@'))).map(([key, child]) => key === '$' ? escape(child) : xml(key, child)).join('') : escape(value);
         return `<${name(tag)}${attributes}>${text}</${tag}>`;
     };
     return xml(root, body);

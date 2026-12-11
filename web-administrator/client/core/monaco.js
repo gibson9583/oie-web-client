@@ -688,11 +688,14 @@ export function mountMonaco(monaco, editor, opts = {}) {
             hlTo = 0;
         }, 120);
     };
-    const changeSub = instance.onDidChangeModelContent((e) => {
-        opts.onChange && opts.onChange(instance.getValue());
+    const onContentChange = (e) => {
+        opts.onChange && opts.onChange(instance.getValue(), e.changes);
         if (lang === 'javascript')
             scheduleHighlight(e.changes);
-    });
+    };
+    const changeSub = opts.trackUndoVersion
+        ? instance.getModel().onDidChangeContent(onContentChange)
+        : instance.onDidChangeModelContent(onContentChange);
     highlightReservedVars(monaco, instance); // initial paint (whole document)
     // An editor with its own context takes the completion scope on focus. On
     // dispose it gives back the scope it displaced, unless another editor or
