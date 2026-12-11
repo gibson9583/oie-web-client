@@ -1510,7 +1510,7 @@ export function ChannelsView() {
                 { label: 'Cancel' },
                 {
                     label: 'Move', primary: true,
-                    onClick: async () => !(await moveChannelsToGroup(ids, picker.value)) && false
+                    onClick: () => moveChannelsToGroup(ids, picker.value)
                 }
             ]
         });
