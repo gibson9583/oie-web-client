@@ -363,6 +363,7 @@ export async function openSendMessageDialog(platform: any, channelId: any, onSen
 interface SendMessageDraft {
     raw: string;
     metaDataId: number;
+    connectorName: string;
     sourceMap: OieObject[];
     dataType?: string;
 }
@@ -378,6 +379,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
     const canOpen = () => current() && (!isSelected || isSelected());
     if (!canOpen()) return;
     let connectors: any[] = [];
+    let restrictedRouting = false;
     try {
         // Swing's DashboardPanel.getDestinationConnectorNames uses deployed
         // statuses. Saved connector names can differ until the next deployment,
@@ -388,14 +390,21 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
         if (!canOpen()) return;
     } catch (e: any) {
         if (!canOpen()) return;
-        modal({
-            title: 'Unable to Load Destinations',
-            onClose: () => { closed = true; },
-            body: h('div', `No message has been sent. Retry destination discovery before processing. ${e.message || e}`),
-            buttons: [{ label: 'Close' }, { label: 'Retry', primary: true,
-                onClick: () => { if (current()) void discoverSendMessage(platform, channelId, onSent, assertSession, draft); } }]
-        });
-        return;
+        if (draft && e instanceof ApiError && e.status === 403) {
+            // Row detail is available to this operator. Keep the selected connector
+            // explicit when the deployed destination list cannot be read.
+            restrictedRouting = true;
+            if (draft.metaDataId > 0) connectors = [{ metaDataId: draft.metaDataId, name: draft.connectorName }];
+        } else {
+            modal({
+                title: 'Unable to Load Destinations',
+                onClose: () => { closed = true; },
+                body: h('div', `No message has been sent. Retry destination discovery before processing. ${e.message || e}`),
+                buttons: [{ label: 'Close' }, { label: 'Retry', primary: true,
+                    onClick: () => { if (current()) void discoverSendMessage(platform, channelId, onSent, assertSession, draft); } }]
+            });
+            return;
+        }
     }
 
     const kind = draft && detectType(draft.raw, draft.dataType);
@@ -481,12 +490,12 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
         return `key${n}`;
     }
 
-    function addMapRow(key = '', value = '', original?: OieObject) {
+    function addMapRow(key: string | null = '', value = '', original?: OieObject) {
         const row = {
             original, originalKey: key, originalValue: value,
-            key: /[\r\n]/.test(key)
+            key: key !== null && /[\r\n]/.test(key)
                 ? h('textarea', { value: key, rows: 2, class: 'w-full' })
-                : h('input', { type: 'text', value: key, class: 'w-full' }),
+                : h('input', { type: 'text', value: key ?? '', placeholder: key === null ? 'Java null' : undefined, class: 'w-full' }),
             value: typeof original?.boolean === 'boolean'
                 ? h('input', { type: 'checkbox', checked: original.boolean })
                 : h('input', { type: 'text', value, class: 'w-full' })
@@ -504,7 +513,8 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
         const [key, value] = pair;
         // A new send gets its routing from the checkboxes and has no reprocessing history.
         if (key === 'destinationSet' || (typeof entry.boolean === 'boolean' && (key === 'replaced' || key === 'reprocessed'))) continue;
-        addMapRow(key, value, entry);
+        const nullKey = Object.keys(entry).find(tag => !tag.startsWith('@')) === 'null';
+        addMapRow(nullKey ? null : key, value, entry);
     }
 
     const mapTable = h('div.dt-wrap', { class: 'max-h-[126px] overflow-auto' },
@@ -528,7 +538,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
             fileButtons,
             destRows.length ? h('div',
                 h('div.mt-[13px]', 'Send to the following destination(s):'),
-                h('div', { class: 'mt-1.5' }, destTable)) : null,
+                h('div', { class: 'mt-1.5' }, destTable)) : restrictedRouting ? h('div.mt-[13px]', 'Send to all deployed destinations.') : null,
             h('div.mt-[13px]', 'Include the following source map variables:'),
             h('div', { class: 'mt-1.5' }, mapTable),
             mapButtons),
@@ -542,14 +552,15 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
                     const selected = destRows.filter(d => (d.input as any).checked).map(d => d.metaDataId);
                     // Match Swing: all selected means all destinations deployed
                     // when processing starts, including any added while open.
-                    const metaDataIds = selected.length === destRows.length ? null : selected;
+                    const allDestinations = selected.length === destRows.length && !(restrictedRouting && draft?.metaDataId);
+                    const metaDataIds = allDestinations ? null : selected;
                     const namedRows = mapRows.flatMap(row => {
                         if (!row.original) {
                             const key = row.key.value.trim();
                             return key ? [{ row, key }] : [];
                         }
                         // Textareas display CR and CRLF as LF. Keep the stored spelling until renamed.
-                        const key = row.key.value === row.originalKey.replace(/\r\n?/g, '\n') ? row.originalKey : row.key.value;
+                        const key = row.key.value === (row.originalKey ?? '').replace(/\r\n?/g, '\n') ? row.originalKey : row.key.value;
                         return [{ row, key }];
                     });
                     if (new Set(namedRows.map(r => r.key)).size !== namedRows.length) {
@@ -557,14 +568,21 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
                         return false;
                     }
                     const sourceMapEntries = namedRows.map(({ row: r, key }) => {
-                        if (r.value.type === 'checkbox') return { string: key, boolean: r.value.checked };
-                        // Retain the stored XStream value (including its type and any line breaks)
-                        // when only its key changed or the user left the row untouched.
-                        if (r.original && r.value.value === r.originalValue.replace(/[\r\n]/g, '')) {
-                            if (Array.isArray(r.original.string)) return { string: [key, r.original.string[1]] };
-                            return { ...r.original, string: key };
+                        const keyTag = key === null ? 'null' : 'string';
+                        let valueTag = 'string';
+                        let value = r.value.value;
+                        if (r.value.type === 'checkbox') {
+                            valueTag = 'boolean';
+                            value = r.value.checked;
+                        } else if (r.original && value === r.originalValue.replace(/[\r\n]/g, '')) {
+                            if (key === r.originalKey) return r.original;
+                            // XStream groups a key and value of the same Java type under one tag.
+                            const [first, second] = Object.keys(r.original).filter(tag => !tag.startsWith('@'));
+                            valueTag = second ?? first;
+                            value = second ? r.original[second] : r.original[first][1];
                         }
-                        return { string: [key, r.value.value] };
+                        return keyTag === valueTag ? { [keyTag]: [key ?? '', value] }
+                            : { [keyTag]: key ?? '', [valueTag]: value };
                     });
                     sending = true;
                     const submit = dialog.el.querySelector<HTMLButtonElement>('.modal-foot .btn-primary');
@@ -3169,7 +3187,7 @@ export function MessagesView({ params, query }: any) {
             return;
         }
         await discoverSendMessage(platform, channelId, () => searchRef.current(false), assertCurrent, {
-            raw: String(cm.raw.content), dataType: cm.raw.dataType, metaDataId, sourceMap: api.asList((mapNode(cm.sourceMapContent) as OieObject | null)?.entry)
+            raw: String(cm.raw.content), dataType: cm.raw.dataType, metaDataId, connectorName: cm.connectorName || `Destination ${metaDataId}`, sourceMap: api.asList((mapNode(cm.sourceMapContent) as OieObject | null)?.entry)
         }, () => selectedRef.current === selection);
     }
 

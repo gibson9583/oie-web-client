@@ -121,12 +121,43 @@ for (const target of ['source', 'destination']) {
     });
 }
 
+for (const target of ['source', 'destination', 'unchecked destination']) {
+    test(`status forbidden on row resend preserves routing for ${target}`, async ({ page }) => {
+        const message = withDestinationResponse(withRawStage('source payload', 'RAW'), 'ok', 'RAW')
+            .replace('<response><content>ok', '<raw><content>destination payload</content></raw><response><content>ok');
+        let posted: any;
+        await mockEngine(page, { ...fixturesWithDestination,
+            'GET /channels/c-started/messages/12345': message,
+            'GET /channels/c-started/status': { __status: 403, body: 'Forbidden' },
+            'POST /channels/c-started/messagesWithObj': (req: any) => {
+                // Only the source fixture includes XStream control references.
+                posted = req.postData();
+                return { long: 1 };
+            } });
+        await page.goto('/messages/c-started');
+        const source = target === 'source';
+        await page.getByRole('cell', { name: source ? '12345' : destination.connectorName, exact: true }).dblclick();
+        const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+        if (source) await expect(dialog).toContainText('Send to all deployed destinations.');
+        else {
+            const box = dialog.getByRole('row', { name: destination.connectorName }).getByRole('checkbox');
+            await expect(box).toBeChecked();
+            if (target === 'unchecked destination') await box.uncheck();
+        }
+        await dialog.getByRole('button', { name: 'Process Message' }).click();
+        await expect(dialog).toHaveCount(0);
+        if (source) expect(posted).not.toContain('destinationMetaDataIds');
+        else expect(JSON.parse(posted)['com.mirth.connect.donkey.model.message.RawMessage'].destinationMetaDataIds.int)
+            .toEqual(target === 'destination' ? [1] : []);
+    });
+}
+
 test('untouched resend preserves application metadata, exact keys, signed zero and repeated BOMs', async ({ page }) => {
     const raw = '\uFEFF\uFEFFSYNTHETIC';
     const keys = ['replaced', 'reprocessed', '', ' ', '  padded  ', 'first\nsecond', 'firstsecond'];
     const strings = keys.map((key, i) => ({ string: [key, String(i)] }));
     const fields = strings.map(({ string: [key, value] }) => `<entry><string>${key}</string><string>${value}</string></entry>`).join('')
-        + '<entry><string>signed</string><double>-0.0</double></entry>';
+        + '<entry><string>signed</string><double>-0.0</double></entry><entry><null/><string>null key value</string></entry>';
     const message = withRawStage(raw, 'RAW').replace(/<sourceMapContent>[\s\S]*?<\/sourceMapContent>/,
         `<sourceMapContent><content class="map">${fields}</content></sourceMapContent>`);
     let posted: any;
@@ -142,7 +173,7 @@ test('untouched resend preserves application metadata, exact keys, signed zero a
     await dialog.getByRole('button', { name: 'Process Message' }).click();
     await expect(dialog).toHaveCount(0);
     expect(posted.rawData).toBe(raw);
-    expect(posted.sourceMap.entry).toEqual([...strings, { string: 'signed', double: '-0.0' }]);
+    expect(posted.sourceMap.entry).toEqual([...strings, { string: 'signed', double: '-0.0' }, { null: '', string: 'null key value' }]);
 });
 
 for (const fallback of [false, true]) {
