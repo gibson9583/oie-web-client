@@ -49,14 +49,17 @@ function withDestinationResponse(message: string, response: string, dataType: st
         + '</connectorMessage></entry></connectorMessages>');
 }
 
-for (const target of ['source', 'destination']) {
-    test(`double-clicking a ${target} row prepares its raw message for sending`, async ({ page }) => {
+for (const { target, flagged } of [
+    { target: 'source', flagged: 'source' }, { target: 'source', flagged: 'destination' },
+    { target: 'destination', flagged: 'source' }, { target: 'destination', flagged: 'destination' }
+]) {
+    test(`double-clicking a ${target} row prepares its raw message when only the ${flagged} has reprocessing flags`, async ({ page }) => {
         await page.route('**/vendor/monaco/**', route => route.abort());
         const history = '<entry><string>replaced</string><boolean>false</boolean></entry>'
             + '<entry><string>reprocessed</string><boolean>true</boolean></entry>';
         const message = withDestinationResponse(XML, 'ok', 'RAW')
-            .replace('<content class="linked-hash-map">', '<content class="linked-hash-map">' + history)
-            .replace('<response><content>ok', '<sourceMapContent><content class="map">' + history
+            .replace('<content class="linked-hash-map">', '<content class="linked-hash-map">' + (flagged === 'source' ? history : ''))
+            .replace('<response><content>ok', '<sourceMapContent><content class="map">' + (flagged === 'destination' ? history : '')
                 + '</content></sourceMapContent><response><content>ok')
             .replace('<response><content>ok', '<raw><content>destination raw</content></raw><response><content>ok')
             .replace('<string>nested</string>', '<string>destinationSet</string>');
@@ -92,13 +95,21 @@ for (const target of ['source', 'destination']) {
         await expect(editor).toBeFocused();
         expect(await editor.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd, el.scrollTop])).toEqual([0, 0, 0]);
         const variables = dialog.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Variable' }) });
-        await expect(variables.locator('tbody tr')).toHaveCount(source ? 5 : 0);
+        const hasFlags = target === flagged;
+        const flags = hasFlags ? [{ string: 'replaced', boolean: false }, { string: 'reprocessed', boolean: true }] : [];
+        const count = (source ? 5 : 0) + flags.length;
+        await expect(variables.locator('tbody tr')).toHaveCount(count);
+        const displayed = await variables.locator('tbody tr').evaluateAll(rows => rows.flatMap(row => {
+            const [key, value] = row.querySelectorAll('input');
+            return ['replaced', 'reprocessed'].includes(key.value) ? [{ string: key.value, boolean: value.checked, type: value.type }] : [];
+        }));
+        expect(displayed).toEqual(flags.map(entry => ({ ...entry, type: 'checkbox' })));
         const remove = dialog.getByRole('button', { name: 'Delete', exact: true });
         await expect(remove).toBeDisabled();
         await dialog.getByRole('button', { name: 'New', exact: true }).click();
         await expect(remove).toBeEnabled();
         await remove.click();
-        await expect(variables.locator('tbody tr')).toHaveCount(source ? 5 : 0);
+        await expect(variables.locator('tbody tr')).toHaveCount(count);
         await expect(dialog.getByRole('row', { name: 'Connector 1' }).getByRole('checkbox')).toBeChecked();
         await expect(dialog.getByRole('row', { name: 'Connector 3' }).getByRole('checkbox')).toBeChecked({ checked: source });
         expect(sent).toHaveLength(0);
@@ -112,11 +123,12 @@ for (const target of ['source', 'destination']) {
             expect(sent[0].sourceMap.entry).toContainEqual({ string: ['controls', RAW] });
             expect(sent[0].sourceMap.entry).toContainEqual({ string: 'typedInteger', int: 17 });
             expect(sent[0].sourceMap.entry).toContainEqual({ string: 'typedBoolean', boolean: false });
+            for (const flag of flags) expect(sent[0].sourceMap.entry).toContainEqual(flag);
             expect(sent[0].sourceMap.entry.map((entry: any) => Array.isArray(entry.string) ? entry.string[0] : entry.string).sort())
-                .toEqual(['boolean', 'controls', 'numeric', 'typedBoolean', 'typedInteger']);
+                .toEqual(['boolean', 'controls', 'numeric', 'typedBoolean', 'typedInteger', ...flags.map(flag => flag.string)].sort());
         } else {
             expect(sent[0].destinationMetaDataIds.int).toEqual([1]);
-            expect(sent[0].sourceMap.entry).toEqual([]);
+            expect(sent[0].sourceMap.entry).toEqual(flags);
         }
     });
 }

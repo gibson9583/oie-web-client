@@ -542,8 +542,8 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
         const pair = mappingEntries({ entry })[0];
         if (!pair) continue;
         const [key, value] = pair;
-        // A new send gets its routing from the checkboxes and has no reprocessing history.
-        if (key === 'destinationSet' || (typeof entry.boolean === 'boolean' && (key === 'replaced' || key === 'reprocessed'))) continue;
+        // Swing rebuilds destinationSet from the dialog and copies all other variables.
+        if (key === 'destinationSet') continue;
         const nullKey = Object.keys(entry).find(tag => !tag.startsWith('@')) === 'null';
         addMapRow(nullKey ? null : key, value, entry);
     }
