@@ -121,14 +121,44 @@ for (const target of ['source', 'destination']) {
     });
 }
 
-for (const target of ['source', 'destination', 'unchecked destination']) {
+test('first double-click after search keeps the results divider fixed and opens the clicked message once', async ({ page }) => {
+    let discoveryReads = 0;
+    await page.route('**/vendor/monaco/**', route => route.abort());
+    await mockEngine(page, fixtures);
+    await page.route('**/channels/c-started/status', route => { discoveryReads++; return route.fallback(); });
+    await page.goto('/messages/c-started');
+    const cell = page.getByRole('cell', { name: '12346', exact: true });
+    const divider = page.locator('.split-handle[data-orient="v"][data-resize="next"]').last();
+    await expect(cell).toBeVisible();
+    const paneHeight = () => divider.evaluate(el => (el.nextElementSibling as HTMLElement).offsetHeight);
+    const before = await paneHeight();
+    await cell.dblclick();
+    const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+    await expect(dialog.locator('textarea.ce-area')).toHaveValue(/CURRENT-NCPDP/);
+    expect(await paneHeight()).toBe(before);
+    expect(discoveryReads).toBe(1);
+});
+
+for (const target of ['source', 'destination', 'unchecked destination', 'retired destination', 'removed after opening', 'unverified deployment']) {
     test(`status forbidden on row resend preserves routing for ${target}`, async ({ page }) => {
         const message = withDestinationResponse(withRawStage('source payload', 'RAW'), 'ok', 'RAW')
             .replace('<response><content>ok', '<raw><content>destination payload</content></raw><response><content>ok');
         let posted: any;
+        let summaryReads = 0;
+        const summary = (includeOriginal: boolean) => {
+            const connector = (id: number, name: string) => `<connector><metaDataId>${id}</metaDataId><name>${name}</name><enabled>true</enabled></connector>`;
+            const current = connector(2, 'Other writer') + (includeOriginal ? connector(1, destination.connectorName) : '');
+            return `<list><channelSummary><channelId>c-started</channelId><channelStatus><deployedDate><time>1</time></deployedDate>
+                <deployedRevisionDelta>${target === 'unverified deployment' ? 1 : 0}</deployedRevisionDelta><channel><id>c-started</id>
+                <destinationConnectors>${current}</destinationConnectors></channel></channelStatus></channelSummary></list>`;
+        };
         await mockEngine(page, { ...fixturesWithDestination,
             'GET /channels/c-started/messages/12345': message,
             'GET /channels/c-started/status': { __status: 403, body: 'Forbidden' },
+            'POST /channels/_getSummary': () => {
+                summaryReads++;
+                return summary(target !== 'retired destination' && (target !== 'removed after opening' || summaryReads === 1));
+            },
             'POST /channels/c-started/messagesWithObj': (req: any) => {
                 // Only the source fixture includes XStream control references.
                 posted = req.postData();
@@ -139,14 +169,28 @@ for (const target of ['source', 'destination', 'unchecked destination']) {
         await page.getByRole('cell', { name: source ? '12345' : destination.connectorName, exact: true }).dblclick();
         const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
         if (source) await expect(dialog).toContainText('Send to all deployed destinations.');
-        else {
+        else if (target === 'retired destination') {
+            await expect(dialog.getByText(destination.connectorName, { exact: true })).toHaveCount(0);
+            await expect(dialog.getByRole('row', { name: 'Other writer' }).getByRole('checkbox')).not.toBeChecked();
+        } else if (target === 'unverified deployment') {
+            await expect(dialog.getByText(/Individual destinations are unavailable/)).toBeVisible();
+        } else {
             const box = dialog.getByRole('row', { name: destination.connectorName }).getByRole('checkbox');
             await expect(box).toBeChecked();
             if (target === 'unchecked destination') await box.uncheck();
         }
         await dialog.getByRole('button', { name: 'Process Message' }).click();
+        if (target === 'removed after opening') {
+            await expect(page.getByText(/Reopen the message to refresh/)).toBeVisible();
+            expect(posted).toBeUndefined();
+            return;
+        }
+        if (target === 'unverified deployment') {
+            expect(posted).toBeUndefined();
+            await page.getByRole('button', { name: 'Send to All', exact: true }).click();
+        }
         await expect(dialog).toHaveCount(0);
-        if (source) expect(posted).not.toContain('destinationMetaDataIds');
+        if (source || target === 'unverified deployment') expect(posted).not.toContain('destinationMetaDataIds');
         else expect(JSON.parse(posted)['com.mirth.connect.donkey.model.message.RawMessage'].destinationMetaDataIds.int)
             .toEqual(target === 'destination' ? [1] : []);
     });

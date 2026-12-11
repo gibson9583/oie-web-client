@@ -47,6 +47,8 @@ import { routeUrl } from '../../core/deployment.js';
 import { getPref, PREF_DEFAULTS } from '../../core/prefs.js';
 import { serializeTemplate } from '../../core/serialize.js';
 import type { SerializedTemplate } from '../../core/serialize.js';
+import { parseMessageDocument } from '../../core/message-xml.js';
+import { toXStreamXml } from '../../core/xstream-xml.js';
 import { ApiError } from '../../core/api.js';
 import { destinationsOf } from '../../core/oie.js';
 import type { OieObject, WireChannel, WireConnector } from '../../core/wire-types.js';
@@ -350,6 +352,29 @@ function deployedConnectors(xml: string, channelId: string) {
     });
 }
 
+// Operators without dashboard access may still read a channel summary. Its
+// definition and deployment revision come from the same engine response.
+async function matchingDeploymentDestinations(channelId: string) {
+    const entry = { string: channelId, channelHeader: { revision: -1, codeTemplatesChanged: false } };
+    const xml = await api.post('/channels/_getSummary', toXStreamXml('map', { entry }, 'channel header'), {
+        params: { ignoreNewChannels: true }, contentType: 'application/xml', accept: 'application/xml', raw: true
+    });
+    const summary = parseMessageDocument(xml).querySelector('list > channelSummary');
+    const status = summary?.querySelector(':scope > channelStatus');
+    const channel = status?.querySelector(':scope > channel');
+    const destinations = channel?.querySelector(':scope > destinationConnectors');
+    if (!destinations || summary?.querySelector(':scope > channelId')?.textContent !== channelId
+        || channel?.querySelector(':scope > id')?.textContent !== channelId
+        || !status?.querySelector(':scope > deployedDate')
+        || status.querySelector(':scope > deployedRevisionDelta')?.textContent !== '0') return null;
+    return Array.from(destinations.querySelectorAll(':scope > connector'))
+        .filter(node => node.querySelector(':scope > enabled')?.textContent === 'true')
+        .map(node => ({
+            metaDataId: Number(node.querySelector(':scope > metaDataId')?.textContent),
+            name: node.querySelector(':scope > name')?.textContent
+        }));
+}
+
 /* Shared Send Message dialog (parity with the Swing EditMessageDialog) — pops
    over whichever view invokes it. onSent() runs after a successful submit
    (e.g. to refresh a results list). */
@@ -363,7 +388,6 @@ export async function openSendMessageDialog(platform: any, channelId: any, onSen
 interface SendMessageDraft {
     raw: string;
     metaDataId: number;
-    connectorName: string;
     sourceMap: OieObject[];
     dataType?: string;
 }
@@ -380,31 +404,38 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
     if (!canOpen()) return;
     let connectors: any[] = [];
     let restrictedRouting = false;
+    let unverifiedDestination = false;
     try {
         // Swing's DashboardPanel.getDestinationConnectorNames uses deployed
         // statuses. Saved connector names can differ until the next deployment,
         // and discovering them also requires the unrelated View Messages task.
         // XML also preserves names such as "1e3" or "null" that XStream JSON
         // coerces to primitives. This is the same existing status endpoint.
-        connectors = deployedConnectors(await api.getXml(`/channels/${encodeURIComponent(channelId)}/status`), channelId);
+        try {
+            connectors = deployedConnectors(await api.getXml(`/channels/${encodeURIComponent(channelId)}/status`), channelId);
+        } catch (e) {
+            if (!canOpen()) return;
+            if (!draft || !(e instanceof ApiError) || e.status !== 403) throw e;
+            restrictedRouting = true;
+            if (draft.metaDataId > 0) {
+                let deployed = null;
+                try { deployed = await matchingDeploymentDestinations(channelId); }
+                catch (error) { if (!(error instanceof ApiError) || error.status !== 403) throw error; }
+                unverifiedDestination = deployed === null;
+                connectors = deployed ?? [];
+            }
+        }
         if (!canOpen()) return;
     } catch (e: any) {
         if (!canOpen()) return;
-        if (draft && e instanceof ApiError && e.status === 403) {
-            // Row detail is available to this operator. Keep the selected connector
-            // explicit when the deployed destination list cannot be read.
-            restrictedRouting = true;
-            if (draft.metaDataId > 0) connectors = [{ metaDataId: draft.metaDataId, name: draft.connectorName }];
-        } else {
-            modal({
-                title: 'Unable to Load Destinations',
-                onClose: () => { closed = true; },
-                body: h('div', `No message has been sent. Retry destination discovery before processing. ${e.message || e}`),
-                buttons: [{ label: 'Close' }, { label: 'Retry', primary: true,
-                    onClick: () => { if (current()) void discoverSendMessage(platform, channelId, onSent, assertSession, draft); } }]
-            });
-            return;
-        }
+        modal({
+            title: 'Unable to Load Destinations',
+            onClose: () => { closed = true; },
+            body: h('div', `No message has been sent. Retry destination discovery before processing. ${e.message || e}`),
+            buttons: [{ label: 'Close' }, { label: 'Retry', primary: true,
+                onClick: () => { if (current()) void discoverSendMessage(platform, channelId, onSent, assertSession, draft); } }]
+        });
+        return;
     }
 
     const kind = draft && detectType(draft.raw, draft.dataType);
@@ -537,8 +568,12 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
             editor.el,
             fileButtons,
             destRows.length ? h('div',
-                h('div.mt-[13px]', 'Send to the following destination(s):'),
-                h('div', { class: 'mt-1.5' }, destTable)) : restrictedRouting ? h('div.mt-[13px]', 'Send to all deployed destinations.') : null,
+                h('div.mt-[13px]', draft?.metaDataId && !destRows.some(d => d.metaDataId === draft.metaDataId)
+                    ? 'The original destination is no longer deployed. Choose destinations or process the source only.'
+                    : 'Send to the following destination(s):'),
+                h('div', { class: 'mt-1.5' }, destTable)) : unverifiedDestination
+                    ? h('div.mt-[13px]', 'Individual destinations are unavailable. Processing will send to all deployed destinations.')
+                    : restrictedRouting ? h('div.mt-[13px]', draft?.metaDataId ? 'Process source only.' : 'Send to all deployed destinations.') : null,
             h('div.mt-[13px]', 'Include the following source map variables:'),
             h('div', { class: 'mt-1.5' }, mapTable),
             mapButtons),
@@ -553,7 +588,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
                     // Match Swing: all selected means all destinations deployed
                     // when processing starts, including any added while open.
                     const allDestinations = selected.length === destRows.length && !(restrictedRouting && draft?.metaDataId);
-                    const metaDataIds = allDestinations ? null : selected;
+                    const metaDataIds = allDestinations || unverifiedDestination ? null : selected;
                     const namedRows = mapRows.flatMap(row => {
                         if (!row.original) {
                             const key = row.key.value.trim();
@@ -592,6 +627,18 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
                         if (outcomeUnknown && !await confirmDialog('Retry Message',
                             'The previous send could not be confirmed and may already be processing. Verify its outcome in the engine before retrying. Sending again may create a duplicate.',
                             { danger: true, okLabel: 'Resend Message' })) return false;
+                        if (!current()) return false;
+                        if (unverifiedDestination && !await confirmDialog('Send to All Destinations',
+                            'The original destination could not be verified. Send this message to all deployed destinations?',
+                            { okLabel: 'Send to All' })) return false;
+                        if (restrictedRouting && metaDataIds?.length) {
+                            const deployed = await matchingDeploymentDestinations(channelId);
+                            if (!current()) return false;
+                            if (!metaDataIds.every(id => deployed?.some(c => c.metaDataId === id))) {
+                                toast('The selected destinations could not be verified. Reopen the message to refresh the destination list.', 'warn');
+                                return false;
+                            }
+                        }
                         if (!current()) return false;
                         attempted = true;
                         await api.messages.processNew(channelId, rawData, metaDataIds, { entry: sourceMapEntries });
@@ -715,7 +762,16 @@ function ResultsTable({
     const tableRef = useRef<any>(null);
     const colRefs = useRef<any>({});       // key -> <col> element (live resize)
 
+    const clickedKey = useRef<string | null>(null);
+    function selectRow(event: React.MouseEvent, message: any, id: number) {
+        if (event.detail >= 2) return;
+        clickedKey.current = event.detail === 1 ? `${message.messageId}:${id}` : null;
+        onSelect(message, id);
+    }
     useEffect(() => {
+        const clicked = clickedKey.current;
+        clickedKey.current = null;
+        if (clicked === selKey) return;
         tableRef.current?.querySelector('tr.selected')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }, [selKey]);
 
@@ -851,7 +907,7 @@ function ResultsTable({
         bodyRows.push(
             <tr key={`m:${m.messageId}`}
                 className={rowCls(selKey === `${m.messageId}:0` ? 'selected' : '', anchorKey === `${m.messageId}:0`)}
-                onClick={e => { if (e.detail < 2) onSelect(m, 0); }}
+                onClick={e => selectRow(e, m, 0)}
                 onDoubleClick={() => onOpen(m, 0)}
                 onContextMenu={(e: any) => onRowMenu(m, 0, e)}>
                 <td>
@@ -869,7 +925,7 @@ function ResultsTable({
             bodyRows.push(
                 <tr key={`m:${key}`}
                     className={'child ' + (rowCls(selKey === key ? 'selected' : '', anchorKey === key) || '')}
-                    onClick={e => { if (e.detail < 2) onSelect(m, Number(cm.metaDataId)); }}
+                    onClick={e => selectRow(e, m, Number(cm.metaDataId))}
                     onDoubleClick={() => onOpen(m, Number(cm.metaDataId))}
                     onContextMenu={(e: any) => onRowMenu(m, Number(cm.metaDataId), e)}>
                     <td>{anchorMark(key)}</td>
@@ -2916,22 +2972,6 @@ export function MessagesView({ params, query }: any) {
     const detailRef = useRef<any>(detail);
     detailRef.current = detail;
 
-    const detailPaneRef = useRef<any>(null);
-    const detailHeightRef = useRef('38%');   // last expanded height
-    const prevExpandedRef = useRef(false);
-    const detailExpanded = detail.status !== 'empty';
-    useLayoutEffect(() => {
-        const el = detailPaneRef.current;
-        if (!el) return;
-        if (detailExpanded && !prevExpandedRef.current) {
-            el.style.height = detailHeightRef.current;
-        } else if (!detailExpanded) {
-            if (prevExpandedRef.current) detailHeightRef.current = el.style.height || detailHeightRef.current;
-            el.style.height = '36px';
-        }
-        prevExpandedRef.current = detailExpanded;
-    }, [detailExpanded]);
-
     /* ---- table interactions ---- */
 
     function toggleAll() {
@@ -3187,7 +3227,7 @@ export function MessagesView({ params, query }: any) {
             return;
         }
         await discoverSendMessage(platform, channelId, () => searchRef.current(false), assertCurrent, {
-            raw: String(cm.raw.content), dataType: cm.raw.dataType, metaDataId, connectorName: cm.connectorName || `Destination ${metaDataId}`, sourceMap: api.asList((mapNode(cm.sourceMapContent) as OieObject | null)?.entry)
+            raw: String(cm.raw.content), dataType: cm.raw.dataType, metaDataId, sourceMap: api.asList((mapNode(cm.sourceMapContent) as OieObject | null)?.entry)
         }, () => selectedRef.current === selection);
     }
 
@@ -3780,7 +3820,7 @@ export function MessagesView({ params, query }: any) {
                 </div>
 
                 <div className="split-handle mx-[13px]" data-orient="v" data-resize="next" />
-                <div ref={detailPaneRef} className="flex-none h-[32px] overflow-hidden flex flex-col panel mx-[13px] mb-3">
+                <div className="flex-none h-[38%] overflow-hidden flex flex-col panel mx-[13px] mb-3">
                     <DetailBody detail={detail} channelId={channelId} channelName={channelName} channelNames={channelNames} platform={platform}
                         anchor={anchor} onActiveStage={onActiveStage} onStageMenu={stageContextMenu} />
                 </div>
