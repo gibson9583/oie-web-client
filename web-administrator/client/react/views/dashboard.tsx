@@ -851,6 +851,15 @@ function DashboardView({ onToggleView }: any) {
         return set;
     }
 
+    // Expand/Collapse All Groups (groups default expanded; collapsedGroups lists the collapsed ones).
+    function expandAllGroups() {
+        setCollapsedGroups(new Set());
+    }
+
+    function collapseAllGroups() {
+        setCollapsedGroups(new Set(groupedStatuses().map(({ group }: any) => group.id)));
+    }
+
     function onToggleCollapse(key: any) {
         const toggle = (prev: any, value: any) => {
             const next = new Set(prev);
@@ -1151,6 +1160,8 @@ function DashboardView({ onToggleView }: any) {
                     <div className="taskbar" data-pane-title="Dashboard Tasks">
                         {onToggleView && <TaskButton label="Card view" icon="dashboard" onClick={onToggleView} />}
                         <TaskButton label="Refresh" icon="refresh" task="doRefreshStatuses" onClick={() => refresh(true)} />
+                        {viewMode !== 'channel' && <TaskButton label="Expand All Groups" icon="plus" onClick={expandAllGroups} />}
+                        {viewMode !== 'channel' && <TaskButton label="Collapse All Groups" icon="minus" onClick={collapseAllGroups} />}
                         {hasSel && <TaskButton label="Send Message" icon="send" task="doSendMessage" onClick={() => sendMessageTask([...selected])} />}
                         {hasSel && <TaskButton label="View Messages" icon="messages" task="doShowMessages" onClick={() => viewMessagesTask([...selected])} />}
                         {hasSel && <TaskButton label="Remove All Messages" icon="trash" danger task="doRemoveAllMessages" onClick={() => removeAllTask([...selected])} />}

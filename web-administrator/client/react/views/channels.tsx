@@ -918,6 +918,16 @@ export function ChannelsView() {
         });
     }
 
+    // Expand/Collapse All Groups: collapsedGroups holds the ids of the collapsed groups
+    // (default expanded), so expanding clears it and collapsing fills it with every group id.
+    function expandAllGroups() {
+        setCollapsedGroups(new Set());
+    }
+
+    function collapseAllGroups() {
+        setCollapsedGroups(new Set(groupedChannels().map((g: any) => g.id)));
+    }
+
     function onRowActivate(node: any) {
         // Double-click: a group toggles its collapse; a channel opens the editor.
         // Editor navigation needs only the ID, never a cached channel model.
@@ -2071,6 +2081,8 @@ export function ChannelsView() {
                     <div className="taskbar" data-pane-title="Group Tasks">
                         {showAssign && <TaskButton label="Assign To Group" icon="folder" task="doAssignChannelToGroup" onClick={() => moveToGroupTask(selectedChannels())} />}
                         <TaskButton label="New Group" icon="plus" task="doNewGroup" onClick={newGroupTask} />
+                        <TaskButton label="Expand All Groups" icon="plus" disabled={!groupsReady} onClick={expandAllGroups} />
+                        <TaskButton label="Collapse All Groups" icon="minus" disabled={!groupsReady} onClick={collapseAllGroups} />
                         {showGroupEdit && <TaskButton label="Edit Group Details" icon="edit" task="doEditGroupDetails" onClick={() => editGroupTask(currentGroup)} />}
                         <TaskButton label="Import Group" icon="import" task="doImportGroup" onClick={importGroupTask} />
                         <TaskButton label="Export All Groups" icon="export" task="doExportAllGroups" disabled={!groupsReady} onClick={exportGroupsTask} />
