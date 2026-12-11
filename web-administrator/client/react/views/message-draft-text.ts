@@ -23,7 +23,7 @@ export class MessageDraftText {
     private readonly bom: string;
     private endings: string[];
     private previous: string;
-    private joining = false;
+    private applying = false;
 
     // Alternative model versions revisit the same state on undo/redo. Keep only
     // delimiter splices, so ordinary typing adds no history or payload copies.
@@ -41,53 +41,62 @@ export class MessageDraftText {
         this.endings = raw.match(breaks) ?? [];
     }
 
-    // Swing inserts literal text. An LF at the start of a line following a
-    // lone CR completes that delimiter. Replace the displayed break as part of
-    // the same native edit, preserving the editor's caret and undo history.
-    joinLineFeeds(ranges: readonly { startLineNumber: number; startColumn: number; endLineNumber: number }[], text: string,
-        replace: (display: string, joins: boolean[]) => { value: string; version?: number; caret?: number } | undefined) {
-        if (!text.startsWith('\n')) return;
-        const joins = ranges.map(range => range.startColumn === 1 && this.endings[range.startLineNumber - 2] === '\r');
-        if (!joins.includes(true)) return;
-        this.joining = true;
-        try {
-            // A native multiline paste can dispatch several input events. Record
-            // the complete replacement once, with its original delimiters.
-            const result = replace(text.replace(breaks, '\n'), joins);
-            if (!result) return;
-            const next = result.value.replace(breaks, '\n');
-            const version = result.version;
-            if (version !== undefined) this.history.length = this.cursor;
-            // All selections refer to the original model. Apply splices from
-            // bottom to top, recording a single Monaco version for the batch.
-            const edits = ranges.map((range, i) => ({ range, join: joins[i] })).sort((a, b) =>
-                b.range.startLineNumber - a.range.startLineNumber || b.range.startColumn - a.range.startColumn);
-            for (const { range, join } of edits) {
-                const start = range.startLineNumber - 1, end = range.endLineNumber - 1;
-                if (!join) {
-                    this.replaceBreaks(start, end - start, countBreaks(text), version);
-                    continue;
-                }
-                const edit = { index: start - 1, before: this.endings.slice(start - 1, end), after: ('\r' + text).match(breaks)! };
-                this.applyBreakEdit(edit, false);
-                if (version === undefined) this.updateTextarea(next, result.caret, edit);
-                else {
-                    this.history.push({ version, ...edit });
-                    this.cursor++;
-                }
+    // Apply every selection to the original payload, then project the edited
+    // span back into the editor. Including the adjacent line boundaries lets the
+    // same tokenizer recognize separators formed across any edit boundary.
+    replace(ranges: readonly { start: number; end: number; text: string }[],
+        apply: (start: number, end: number, display: string, carets: number[]) =>
+            { value: string; version?: number; caret?: number } | undefined) {
+        const edits = ranges.map((range, order) => ({ ...range, order })).sort((a, b) => a.start - b.start);
+        const first = edits[0].start, last = edits[edits.length - 1].end;
+        const start = this.previous[first - 1] === '\n' ? first - 1 : first;
+        const end = this.previous[last] === '\n' ? last + 1 : last;
+        const index = countBreaks(this.previous.slice(0, start));
+        let separator = index;
+        let cursor = start;
+        let raw = '';
+        const carets: number[] = [];
+        for (const edit of edits) {
+            raw += this.previous.slice(cursor, edit.start).replace(/\n/g, () => this.endings[separator++]);
+            separator += countBreaks(this.previous.slice(edit.start, edit.end));
+            raw += edit.text;
+            carets[edit.order] = raw.length;
+            cursor = edit.end;
+        }
+        raw += this.previous.slice(cursor, end).replace(/\n/g, () => this.endings[separator++]);
+        // Translate all raw cursor offsets in one pass, including a cursor
+        // between the two code units of a newly formed CRLF.
+        let extra = 0, nextBreak = 0;
+        const separators = [...raw.matchAll(breaks)];
+        for (const { order } of edits) {
+            const offset = carets[order];
+            while (nextBreak < separators.length && separators[nextBreak].index! + separators[nextBreak][0].length <= offset) {
+                extra += separators[nextBreak++][0].length - 1;
             }
-            if (version !== undefined) this.latestVersion = version;
-            this.previous = next;
-        } finally { this.joining = false; }
+            carets[order] = start + offset - extra;
+        }
+        const splice = { index, before: this.endings.slice(index, separator), after: separators.map(match => match[0]) };
+        this.applying = true;
+        try {
+            const result = apply(start, end, raw.replace(breaks, '\n'), carets);
+            if (!result) return;
+            this.applyBreakEdit(splice, false);
+            const next = result.value.replace(breaks, '\n');
+            if (result.version === undefined) this.updateTextarea(next, result.caret, splice);
+            else {
+                this.history.length = this.cursor;
+                this.history.push({ version: result.version, ...splice });
+                this.cursor++;
+                this.latestVersion = result.version;
+                this.previous = next;
+            }
+        } finally { this.applying = false; }
     }
 
-    private replaceBreaks(line: number, removed: number, inserted: number, version?: number) {
-        if (removed === inserted) return;
-        const style = this.endings[line] ?? this.endings[line - 1] ?? '\n';
-        const keep = Math.min(removed, inserted);
-        const index = line + keep;
-        const after = Array<string>(inserted - keep).fill(style);
-        const edit = { index, before: this.endings.slice(index, line + removed), after };
+    private replaceBreaks(index: number, removed: number, inserted: string, version?: number) {
+        const after = inserted.match(breaks) ?? [];
+        if (!removed && !after.length) return;
+        const edit = { index, before: this.endings.slice(index, index + removed), after };
         if (version !== undefined) {
             this.history.push({ version, ...edit });
             this.cursor++;
@@ -124,7 +133,7 @@ export class MessageDraftText {
     }
 
     update(value: string, changes?: readonly editor.IModelContentChange[], caret?: number, version?: number, inputType?: string) {
-        if (this.joining) return;
+        if (this.applying) return;
         const next = value.replace(/\r\n?/g, '\n');
         if (version !== undefined) {
             if (version <= this.latestVersion) {
@@ -147,7 +156,7 @@ export class MessageDraftText {
         if (changes?.length) {
             // Monaco supplies simultaneous changes from the end of the old model backwards.
             for (const { range, text } of changes) {
-                this.replaceBreaks(range.startLineNumber - 1, range.endLineNumber - range.startLineNumber, countBreaks(text), version);
+                this.replaceBreaks(range.startLineNumber - 1, range.endLineNumber - range.startLineNumber, text, version);
             }
         } else {
             this.updateTextarea(next, caret);
@@ -165,8 +174,7 @@ export class MessageDraftText {
         while (start < limit && old[start] === next[start]) start++;
         while (oldEnd > start && newEnd > start && old[oldEnd - 1] === next[newEnd - 1]) { oldEnd--; newEnd--; }
         const before = old.slice(start, oldEnd), after = next.slice(start, newEnd);
-        const removed = countBreaks(before), inserted = countBreaks(after);
-        const edit = joined ?? (removed === inserted ? undefined : this.replaceBreaks(countBreaks(old.slice(0, start)), removed, inserted));
+        const edit = joined ?? this.replaceBreaks(countBreaks(old.slice(0, start)), countBreaks(before), after);
         this.textareaHistory.length = this.textareaCursor;
         this.textareaHistory.push({ start, before, after, breaks: edit });
         this.textareaCursor++;

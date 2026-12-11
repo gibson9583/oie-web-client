@@ -72,6 +72,7 @@ import { CompareChip } from '../compare-chip.jsx';
 import { CompareOverlay } from '../compare-overlay.jsx';
 import { openRemoveAllMessagesDialog } from '../remove-all-messages.js';
 import { withEditorSave } from '../save-lock.js';
+import { bindMessageDraftInput } from './message-draft-input.js';
 import { MessageDraftText } from './message-draft-text.js';
 import { messageImportDialog } from './message-import-dialog.js';
 import { readMessageFiles } from '../../core/message-import-files.js';
@@ -447,59 +448,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
         value: payload?.initialText ?? '', language: kind === 'text' ? 'plaintext' : kind,
         literalInput: !!draft, minHeight: '340px', placeholder: 'Raw message payload…'
     });
-    function insertAtCR(event: Event, text: string) {
-        if (!payload || !event.cancelable || !text.startsWith('\n')) return;
-        const instance = editor.monaco;
-        if (instance) {
-            const selections = instance.getSelections();
-            if (!instance.hasTextFocus() || !selections?.length) return;
-            // Monaco distributes multiline clipboard contents across carets.
-            // Leave that native paste operation intact.
-            if (event.type === 'paste' && selections.length > 1) return;
-            payload.joinLineFeeds(selections, text, (display, joins) => {
-                const model = instance.getModel()!;
-                const edits = selections.map((selection, i) => {
-                    const previous = selection.startLineNumber - 1;
-                    const range = joins[i] ? selection.setStartPosition(previous, model.getLineMaxColumn(previous)) : selection;
-                    return { range, text: display, forceMoveMarkers: true };
-                });
-                instance.pushUndoStop();
-                const applied = instance.executeEdits('complete-crlf', edits);
-                instance.pushUndoStop();
-                if (applied) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    return { value: model.getValue(), version: model.getAlternativeVersionId() };
-                }
-            });
-        } else {
-            const area = editor.area!;
-            const { value, selectionStart, selectionEnd } = area;
-            if (event.target !== area || value[selectionStart - 1] !== '\n') return;
-            const line = value.slice(0, selectionStart).split('\n').length - 1;
-            const span = value.slice(selectionStart, selectionEnd).split('\n').length - 1;
-            payload.joinLineFeeds([{ startLineNumber: line + 1, startColumn: 1, endLineNumber: line + span + 1 }], text, display => {
-                area.setSelectionRange(selectionStart - 1, selectionEnd);
-                if (area.ownerDocument.execCommand('insertText', false, display)) {
-                    event.preventDefault();
-                    return { value: area.value, caret: area.selectionStart };
-                }
-                area.setSelectionRange(selectionStart, selectionEnd);
-            });
-        }
-    }
-    editor.area?.addEventListener('beforeinput', (event: InputEvent) => {
-        if (!event.isComposing && ['insertLineBreak', 'insertParagraph'].includes(event.inputType)) {
-            insertAtCR(event, '\n');
-        }
-    });
-    editor.el.addEventListener('keydown', (event: KeyboardEvent) => {
-        if (editor.monaco && event.key === 'Enter' && !event.isComposing && !event.ctrlKey
-            && !event.altKey && !event.shiftKey && !event.metaKey) insertAtCR(event, '\n');
-    }, true);
-    editor.el.addEventListener('paste', (event: ClipboardEvent) => {
-        insertAtCR(event, event.clipboardData?.getData('text/plain') ?? '');
-    }, true);
+    bindMessageDraftInput(editor, () => payload);
     // Initial textarea assignment leaves its caret at EOF. Set it before focus
     // and before the asynchronous Monaco upgrade hands off the selection.
     if (draft) editor.area?.setSelectionRange(0, 0);

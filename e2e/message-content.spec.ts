@@ -305,7 +305,7 @@ for (const fallback of [false, true]) {
             const { parseMessageDocument } = await import(String('/core/message-xml.js'));
             return parseMessageDocument(xml).querySelector('rawData')?.textContent;
         }, posted);
-        expect(result).toBe('\uFEFFadded\rone\redited-two\r\nthree\nfour');
+        expect(result).toBe('\uFEFFadded\none\redited-two\r\nthree\nfour');
     });
 }
 
@@ -366,7 +366,48 @@ for (const fallback of [false, true]) {
     }
 }
 
-for (const operation of ['Enter', 'undo', 'redo', 'type after two joins']) {
+for (const fallback of [false, true]) {
+    for (const selection of ['insert', 'replace across separator', 'replace separator']) {
+        test(`literal multiline paste into a resend draft: ${selection} in ${fallback ? 'textarea' : 'Monaco'}`, async ({ page }) => {
+            if (fallback) await page.route('**/vendor/monaco/**', route => route.abort());
+            const original = 'AA\rX\nBB';
+            const text = selection === 'replace separator' ? '\n' : 'C\nD\r\nE\r';
+            let posted = '';
+            await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(original, 'RAW'),
+                'POST /channels/c-started/messagesWithObj': (req: any) => { posted = req.postData(); return { long: 1 }; } });
+            await page.goto('/messages/c-started');
+            await page.getByRole('cell', { name: '12345', exact: true }).dblclick();
+            const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+            const area = dialog.locator('textarea.ce-area');
+            if (fallback) await expect(area).toBeFocused();
+            else await expect(dialog.locator('.monaco-editor.focused')).toBeVisible();
+            const start = selection === 'insert' ? 0 : selection === 'replace separator' ? 2 : 1;
+            const end = selection === 'insert' ? 0 : selection === 'replace separator' ? 3 : 4;
+            for (let i = 0; i < start; i++) await page.keyboard.press('ArrowRight');
+            for (let i = start; i < end; i++) await page.keyboard.press('Shift+ArrowRight');
+            await page.evaluate(value => {
+                const clipboard = new DataTransfer();
+                clipboard.setData('text/plain', value);
+                const event = new Event('paste', { bubbles: true, cancelable: true });
+                Object.defineProperty(event, 'clipboardData', { value: clipboard });
+                document.activeElement!.dispatchEvent(event);
+            }, text);
+            const expected = original.slice(0, start) + text + original.slice(end);
+            const visible = expected.replace(/\r\n?/g, '\n');
+            if (fallback) await expect(area).toHaveValue(visible);
+            else await expect(dialog.locator('.view-line')).toHaveCount(visible.split('\n').length);
+            await dialog.getByRole('button', { name: 'Process Message' }).click();
+            await expect(dialog).toHaveCount(0);
+            const raw = await page.evaluate(async xml => {
+                const { parseMessageDocument } = await import(String('/core/message-xml.js'));
+                return parseMessageDocument(xml).querySelector('rawData')?.textContent;
+            }, posted);
+            expect(raw).toBe(expected);
+        });
+    }
+}
+
+for (const operation of ['Enter', 'undo', 'redo', 'type after two joins', 'type at adjacent carets']) {
     test(`multi-caret CRLF editing preserves the visible and submitted message after ${operation}`, async ({ page }) => {
         const bothJoin = operation === 'type after two joins';
         const original = bothJoin ? 'AA\rX\rBB' : 'AA\rX\nBB';
@@ -380,13 +421,14 @@ for (const operation of ['Enter', 'undo', 'redo', 'type after two joins']) {
         await expect(editor).toBeVisible();
         await page.keyboard.press('ArrowDown');
         await page.keyboard.press('Home');
-        await editor.evaluate(async el => {
+        await editor.evaluate(async (el, adjacent) => {
             const monaco = (window as any).monaco as typeof import('monaco-editor');
             const instance = monaco.editor.getEditors().find(ed => ed.getDomNode() === el)!;
             await instance.getAction('editor.action.insertCursorBelow')!.run();
-        });
+            if (adjacent) instance.setSelections([new monaco.Selection(1, 3, 1, 3), new monaco.Selection(2, 1, 2, 1)]);
+        }, operation === 'type at adjacent carets');
         await page.keyboard.press('Enter');
-        if (bothJoin) await page.keyboard.type('!');
+        if (bothJoin || operation === 'type at adjacent carets') await page.keyboard.type('!');
         const visible = await editor.evaluate(async (el, action) => {
             const monaco = (window as any).monaco as typeof import('monaco-editor');
             const model = monaco.editor.getEditors().find(ed => ed.getDomNode() === el)!.getModel()!;
@@ -394,7 +436,8 @@ for (const operation of ['Enter', 'undo', 'redo', 'type after two joins']) {
             if (action === 'redo') await model.redo();
             return model.getValue(monaco.editor.EndOfLinePreference.LF);
         }, operation);
-        const expected = bothJoin ? 'AA\r\n!X\r\n!BB' : operation === 'undo' ? original : 'AA\r\nX\n\nBB';
+        const expected = operation === 'type at adjacent carets' ? 'AA\n!\r\n!X\nBB'
+            : bothJoin ? 'AA\r\n!X\r\n!BB' : operation === 'undo' ? original : 'AA\r\nX\n\nBB';
         expect(visible).toBe(expected.replace(/\r\n?/g, '\n'));
         await dialog.getByRole('button', { name: 'Process Message' }).click();
         await expect(dialog).toHaveCount(0);
