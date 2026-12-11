@@ -3767,7 +3767,7 @@ export function MessagesView({ params, query }: any) {
                 </div>
 
                 <div role="region" aria-label="Message results" aria-busy={searching}
-                    className="flex-1 min-h-0 flex flex-col overflow-hidden oie-tablecard px-[13px] pt-3 pb-3">
+                    className="flex-1 min-h-28 flex flex-col overflow-hidden oie-tablecard px-[13px] pt-3 pb-3">
                     {!channelId ? (
                         <div className="dt-empty">
                             <div className="empty-icon"><Icon name="messages" size={30} /></div>
@@ -3820,7 +3820,7 @@ export function MessagesView({ params, query }: any) {
                 </div>
 
                 <div className="split-handle mx-[13px]" data-orient="v" data-resize="next" />
-                <div className="flex-none h-[38%] overflow-hidden flex flex-col panel mx-[13px] mb-3">
+                <div className="shrink! h-[38%] min-h-12 overflow-hidden flex flex-col panel mx-[13px] mb-3">
                     <DetailBody detail={detail} channelId={channelId} channelName={channelName} channelNames={channelNames} platform={platform}
                         anchor={anchor} onActiveStage={onActiveStage} onStageMenu={stageContextMenu} />
                 </div>

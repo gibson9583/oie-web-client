@@ -121,6 +121,27 @@ for (const target of ['source', 'destination']) {
     });
 }
 
+test('short message windows keep the results header and rows accessible', async ({ page }) => {
+    await mockEngine(page, fixtures);
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await page.goto('/messages/c-started');
+    const region = page.getByRole('region', { name: 'Message results' });
+    const cell = region.getByRole('cell', { name: '12345', exact: true });
+    await cell.waitFor({ state: 'visible' });
+    async function expectRows() {
+        const scroller = region.locator('.dt-wrap');
+        await expect.poll(() => scroller.evaluate(el =>
+            el.clientHeight - el.querySelector('thead')!.offsetHeight - el.querySelector('tbody tr')!.getBoundingClientRect().height
+        )).toBeGreaterThanOrEqual(0);
+        await expect(cell).toBeInViewport();
+    }
+    await expectRows();
+    await page.setViewportSize({ width: 1280, height: 560 });
+    await expectRows();
+    await cell.dblclick();
+    await page.getByRole('dialog', { name: 'Message', exact: true }).waitFor({ state: 'visible' });
+});
+
 test('first double-click after search keeps the results divider fixed and opens the clicked message once', async ({ page }) => {
     let discoveryReads = 0;
     await page.route('**/vendor/monaco/**', route => route.abort());
