@@ -26,6 +26,7 @@ import { h, modal, toast, taskButton, icon } from '../core/ui.js';
 import { destinationMappingsFor } from '../core/mappings.js';
 import { createCodeEditor } from '../core/codeeditor.js';
 import * as api from '../core/api.js';
+import { subscribe } from '../core/store.js';
 import {
     CHARSETS, getPath, setPath, mapEntries, writeMapEntries, asBool,
     postConnectorProperties, successToast, apiErrorMessage
@@ -389,36 +390,36 @@ function KeyValueEditor({ properties, field, onChange, disabled }: { properties:
     );
 }
 
-// The shell installs a fresh user object on login. Share even in-flight
-// requests across connector panels without carrying results into another login.
-const charsetRequests = new WeakMap<object, Promise<typeof CHARSETS>>();
+// All session exits clear the user. Editing a profile replaces the user
+// object without ending the session, so keep the list through that refresh.
+let charsetRequest: Promise<typeof CHARSETS> | undefined;
+subscribe('user', user => {
+    if (!user) charsetRequest = undefined;
+});
 
-function loadCharsets(user: object) {
-    const pending = charsetRequests.get(user);
-    if (pending) return pending;
+function loadCharsets() {
+    if (charsetRequest) return charsetRequest;
     const request = api.server.charsets().then(names => {
         const unique = new Set(names.filter(name => typeof name === 'string' && name.trim()));
         unique.delete('DEFAULT_ENCODING');
         if (unique.size) return [CHARSETS[0], ...Array.from(unique, value => ({ value, label: value }))];
         return CHARSETS;
     }).catch(() => CHARSETS);
-    charsetRequests.set(user, request);
+    charsetRequest = request;
     // Retry on the next mount if the server was unavailable or returned no list.
     void request.then(options => {
-        if (options === CHARSETS) charsetRequests.delete(user);
+        if (options === CHARSETS && charsetRequest === request) charsetRequest = undefined;
     });
     return request;
 }
 
 function CharsetSelect({ value, ...props }: React.SelectHTMLAttributes<HTMLSelectElement>) {
     const [options, setOptions] = useState(CHARSETS);
-    const user = platform.store.getState('user');
     useEffect(() => {
-        if (!user) return;
         let active = true;
-        void loadCharsets(user).then(list => { if (active) setOptions(list); });
+        void loadCharsets().then(list => { if (active) setOptions(list); });
         return () => { active = false; };
-    }, [user]);
+    }, []);
 
     // Keep saved aliases and unsupported names local to this field, including
     // while loading. A late response must never overwrite a user's selection.

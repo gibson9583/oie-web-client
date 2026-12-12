@@ -1,9 +1,10 @@
 import { test, expect } from './base.js';
+import { SAMPLE_USER } from './fixtures.js';
 import { mockEngine } from './mock.js';
 import { CASES, makeChannel } from './connector-fixtures.js';
 import type { Page } from '@playwright/test';
 
-async function openReader(page: Page, encoding: string, charsets: () => unknown) {
+async function openReader(page: Page, encoding: string, charsets: () => unknown, overrides = {}) {
     const connector = (transportName: string, charsetEncoding: string) => ({
         transportName,
         properties: { ...CASES.find(c => c.name === transportName)!.properties(), charsetEncoding },
@@ -16,6 +17,7 @@ async function openReader(page: Page, encoding: string, charsets: () => unknown)
         'GET /channels/encodings': { channel },
         'GET /server/charsets': charsets,
         'PUT /channels/encodings': 'true',
+        ...overrides,
     });
     await page.goto('/channels/encodings/edit');
     await page.getByRole('tab', { name: 'Source', exact: true }).click();
@@ -67,4 +69,30 @@ test('a failed request keeps the stored encoding and allows retry on remount', a
     await page.getByRole('tab', { name: 'Source', exact: true }).click();
     await expect(encoding.locator('option')).toHaveText(['Default', 'IBM437', 'windows-1252']);
     await expect(encoding).toHaveValue('IBM437');
+});
+
+test('refreshing the account profile keeps the charset list for this login', async ({ page }) => {
+    let reads = 0;
+    let edited = false;
+    const encoding = await openReader(page, 'IBM437', () => {
+        reads++;
+        return { list: ['IBM437', 'windows-1252'] };
+    }, {
+        'PUT /users/1': () => { edited = true; return ''; },
+        'GET /users/current': () => ({ user: { ...SAMPLE_USER, firstName: edited ? 'Changed' : 'Original' } }),
+    });
+    await expect(encoding.locator('option')).toHaveText(['Default', 'IBM437', 'windows-1252']);
+    await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+    await page.locator('button.user-chip').click();
+    await page.getByRole('menuitem', { name: 'Edit Account', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: /Edit User/ });
+    await dialog.locator('input[type=text]').nth(1).fill('Changed');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await page.locator('button.user-chip').click();
+    await expect(page.getByRole('menu')).toContainText('Changed');
+    await page.keyboard.press('Escape');
+    await page.getByRole('tab', { name: 'Source', exact: true }).click();
+    await expect(encoding.locator('option')).toHaveText(['Default', 'IBM437', 'windows-1252']);
+    expect(reads).toBe(1);
 });
