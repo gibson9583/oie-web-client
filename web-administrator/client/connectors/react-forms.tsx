@@ -413,7 +413,7 @@ function loadCharsets() {
     return request;
 }
 
-function CharsetSelect({ value, ...props }: React.SelectHTMLAttributes<HTMLSelectElement>) {
+function CharsetSelect({ value, allowNoCharset, ...props }: React.SelectHTMLAttributes<HTMLSelectElement> & { allowNoCharset?: boolean }) {
     const [options, setOptions] = useState(CHARSETS);
     useEffect(() => {
         let active = true;
@@ -423,11 +423,16 @@ function CharsetSelect({ value, ...props }: React.SelectHTMLAttributes<HTMLSelec
 
     // Keep saved aliases and unsupported names local to this field, including
     // while loading. A late response must never overwrite a user's selection.
-    const current = String(value || 'DEFAULT_ENCODING');
+    const saved = String(value || 'DEFAULT_ENCODING');
+    const current = allowNoCharset && saved.toUpperCase() === 'NONE' ? 'NONE' : saved;
+    // Swing inserts None immediately after Default for HTTP Sender only.
+    const choices = allowNoCharset
+        ? [options[0], { value: 'NONE', label: 'None' }, ...options.slice(1)]
+        : options;
     return (
         <select {...props} value={current}>
-            {options.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-            {!options.some(opt => opt.value === current) && <option value={current}>{current}</option>}
+            {choices.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+            {!choices.some(opt => opt.value === current) && <option value={current}>{current}</option>}
         </select>
     );
 }
@@ -522,7 +527,7 @@ function FieldRow({ properties, field, onChange, repaint }: { properties: any; f
             break;
         case 'select':
             if (f.options === CHARSETS) {
-                control = <CharsetSelect value={value} data-fkey={f.key} style={inputStyle} disabled={disabled}
+                control = <CharsetSelect value={value} allowNoCharset={f.allowNoCharset} data-fkey={f.key} style={inputStyle} disabled={disabled}
                     onChange={e => set(e.target.value)} />;
                 break;
             }

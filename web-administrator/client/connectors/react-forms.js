@@ -316,7 +316,7 @@ function loadCharsets() {
     });
     return request;
 }
-function CharsetSelect({ value, ...props }) {
+function CharsetSelect({ value, allowNoCharset, ...props }) {
     const [options, setOptions] = useState(CHARSETS);
     useEffect(() => {
         let active = true;
@@ -326,10 +326,15 @@ function CharsetSelect({ value, ...props }) {
     }, []);
     // Keep saved aliases and unsupported names local to this field, including
     // while loading. A late response must never overwrite a user's selection.
-    const current = String(value || 'DEFAULT_ENCODING');
+    const saved = String(value || 'DEFAULT_ENCODING');
+    const current = allowNoCharset && saved.toUpperCase() === 'NONE' ? 'NONE' : saved;
+    // Swing inserts None immediately after Default for HTTP Sender only.
+    const choices = allowNoCharset
+        ? [options[0], { value: 'NONE', label: 'None' }, ...options.slice(1)]
+        : options;
     return (React.createElement("select", { ...props, value: current },
-        options.map(opt => React.createElement("option", { key: opt.value, value: opt.value }, opt.label)),
-        !options.some(opt => opt.value === current) && React.createElement("option", { value: current }, current)));
+        choices.map(opt => React.createElement("option", { key: opt.value, value: opt.value }, opt.label)),
+        !choices.some(opt => opt.value === current) && React.createElement("option", { value: current }, current)));
 }
 /* ---- one form row (control + label), React port of renderRow ---------------- */
 function FieldRow({ properties, field, onChange, repaint }) {
@@ -393,7 +398,7 @@ function FieldRow({ properties, field, onChange, repaint }) {
             break;
         case 'select':
             if (f.options === CHARSETS) {
-                control = React.createElement(CharsetSelect, { value: value, "data-fkey": f.key, style: inputStyle, disabled: disabled, onChange: e => set(e.target.value) });
+                control = React.createElement(CharsetSelect, { value: value, allowNoCharset: f.allowNoCharset, "data-fkey": f.key, style: inputStyle, disabled: disabled, onChange: e => set(e.target.value) });
                 break;
             }
             control = (React.createElement("select", { value: value ?? '', "data-fkey": f.key, style: inputStyle, disabled: disabled, onChange: (e) => set(f.numeric ? parseInt(e.target.value, 10) : e.target.value) }, (typeof f.options === 'function' ? f.options(properties) : f.options || []).map((opt, i) => {

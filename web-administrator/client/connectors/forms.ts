@@ -23,6 +23,8 @@ export interface FormField {
     section?: string | null;
     type?: 'text' | 'password' | 'number' | 'select' | 'checkbox' | 'radio' | 'display' | 'textarea' | 'code' | 'keyvalue' | 'custom' | string;
     options?: Array<string | { value: any; label: string }> | ((properties: any) => Array<string | { value: any; label: string }>);
+    /** HTTP Sender can omit the charset instead of using the JVM default. */
+    allowNoCharset?: boolean;
     width?: string;
     /** Allow the field to contain templates*/
     templatable?: boolean;

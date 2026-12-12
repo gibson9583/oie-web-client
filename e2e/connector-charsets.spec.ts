@@ -2,7 +2,7 @@ import { test, expect } from './base.js';
 import { SAMPLE_USER } from './fixtures.js';
 import { mockEngine } from './mock.js';
 import { CASES, makeChannel } from './connector-fixtures.js';
-import type { Page } from '@playwright/test';
+import type { Page, Request } from '@playwright/test';
 
 async function openReader(page: Page, encoding: string, charsets: () => unknown, overrides = {}) {
     const connector = (transportName: string, charsetEncoding: string) => ({
@@ -95,4 +95,64 @@ test('refreshing the account profile keeps the charset list for this login', asy
     await page.getByRole('tab', { name: 'Source', exact: true }).click();
     await expect(encoding.locator('option')).toHaveText(['Default', 'IBM437', 'windows-1252']);
     expect(reads).toBe(1);
+});
+
+test('only HTTP Sender offers None after Default and round-trips NONE', async ({ page }) => {
+    const connector = (transportName: string) => ({
+        transportName, properties: CASES.find(c => c.name === transportName)!.properties(),
+    });
+    const channel = makeChannel('http-charset', {
+        source: connector('HTTP Listener'),
+        destination: connector('HTTP Sender'),
+    });
+    let savedCharset: string | undefined;
+    await mockEngine(page, {
+        'GET /channels/http-charset': () => ({ channel }),
+        'GET /server/charsets': { list: ['IBM437', 'UTF-8'] },
+        'PUT /channels/http-charset': (request: Request) => {
+            const connectors = request.postDataJSON().channel.destinationConnectors.connector;
+            savedCharset = (Array.isArray(connectors) ? connectors[0] : connectors).properties.charset;
+            channel.destinationConnectors.connector[0].properties.charset = savedCharset;
+            return 'true';
+        },
+    });
+    const encoding = page.locator('select[data-fkey="charset"]:visible');
+    const openSender = async () => {
+        await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
+        await page.getByRole('cell', { name: 'HTTP Sender', exact: true }).first().click();
+        await expect(encoding.locator('option')).toHaveText(['Default', 'None', 'IBM437', 'UTF-8']);
+    };
+    await page.goto('/channels/http-charset/edit');
+    await page.getByRole('tab', { name: 'Source', exact: true }).click();
+    await expect(encoding.locator('option')).toHaveText(['Default', 'IBM437', 'UTF-8']);
+    await openSender();
+    await encoding.selectOption({ label: 'None' });
+    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    await expect.poll(() => savedCharset).toBe('NONE');
+
+    await page.reload();
+    await openSender();
+    await expect(encoding).toHaveValue('NONE');
+    await page.locator('[data-fkey="dataTypeBinary"]').getByRole('radio', { name: 'Binary' }).check();
+    await expect(encoding).toBeDisabled();
+    await expect(encoding).toHaveValue('DEFAULT_ENCODING');
+});
+
+test('HTTP Sender recognizes mixed-case None when the charset request fails', async ({ page }) => {
+    const sender = CASES.find(c => c.name === 'HTTP Sender')!;
+    const channel = makeChannel('http-fallback', {
+        destination: { transportName: sender.name, properties: { ...sender.properties(), charset: 'None' } },
+    });
+    await mockEngine(page, {
+        'GET /channels/http-fallback': { channel },
+        'GET /server/charsets': { __status: 500 },
+    });
+    await page.goto('/channels/http-fallback/edit');
+    const failed = page.waitForResponse(r => r.url().includes('/server/charsets') && r.status() === 500);
+    await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
+    await page.getByRole('cell', { name: sender.name, exact: true }).first().click();
+    await failed;
+    const encoding = page.locator('select[data-fkey="charset"]:visible');
+    await expect(encoding.locator('option')).toHaveText(['Default', 'None', 'UTF-8', 'ISO-8859-1', 'US-ASCII', 'UTF-16']);
+    await expect(encoding).toHaveValue('NONE');
 });

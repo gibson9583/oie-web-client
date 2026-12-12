@@ -14,6 +14,8 @@ export interface FormField {
         value: any;
         label: string;
     }>);
+    /** HTTP Sender can omit the charset instead of using the JVM default. */
+    allowNoCharset?: boolean;
     width?: string;
     /** Allow the field to contain templates*/
     templatable?: boolean;
