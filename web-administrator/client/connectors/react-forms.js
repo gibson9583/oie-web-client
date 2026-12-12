@@ -26,7 +26,8 @@ import { h, modal, toast, taskButton, icon } from '../core/ui.js';
 import { destinationMappingsFor } from '../core/mappings.js';
 import { createCodeEditor } from '../core/codeeditor.js';
 import * as api from '../core/api.js';
-import { getPath, setPath, mapEntries, writeMapEntries, asBool, postConnectorProperties, successToast, apiErrorMessage } from './forms.js';
+import { subscribe } from '../core/store.js';
+import { CHARSETS, getPath, setPath, mapEntries, writeMapEntries, asBool, postConnectorProperties, successToast, apiErrorMessage } from './forms.js';
 let mappingContext;
 const getMappingContext = () => mappingContext ??= React.createContext(null);
 export function ConnectorMappingProvider({ channel, connector, children }) {
@@ -290,6 +291,46 @@ function KeyValueEditor({ properties, field, onChange, disabled }) {
                 React.createElement(Icon, { name: "x" }))))),
         React.createElement("button", { type: "button", className: "btn", disabled: disabled, onClick: () => { rows.push(['', '']); tick(); } }, "Add")));
 }
+// All session exits clear the user. Editing a profile replaces the user
+// object without ending the session, so keep the list through that refresh.
+let charsetRequest;
+subscribe('user', user => {
+    if (!user)
+        charsetRequest = undefined;
+});
+function loadCharsets() {
+    if (charsetRequest)
+        return charsetRequest;
+    const request = api.server.charsets().then(names => {
+        const unique = new Set(names.filter(name => typeof name === 'string' && name.trim()));
+        unique.delete('DEFAULT_ENCODING');
+        if (unique.size)
+            return [CHARSETS[0], ...Array.from(unique, value => ({ value, label: value }))];
+        return CHARSETS;
+    }).catch(() => CHARSETS);
+    charsetRequest = request;
+    // Retry on the next mount if the server was unavailable or returned no list.
+    void request.then(options => {
+        if (options === CHARSETS && charsetRequest === request)
+            charsetRequest = undefined;
+    });
+    return request;
+}
+function CharsetSelect({ value, ...props }) {
+    const [options, setOptions] = useState(CHARSETS);
+    useEffect(() => {
+        let active = true;
+        void loadCharsets().then(list => { if (active)
+            setOptions(list); });
+        return () => { active = false; };
+    }, []);
+    // Keep saved aliases and unsupported names local to this field, including
+    // while loading. A late response must never overwrite a user's selection.
+    const current = String(value || 'DEFAULT_ENCODING');
+    return (React.createElement("select", { ...props, value: current },
+        options.map(opt => React.createElement("option", { key: opt.value, value: opt.value }, opt.label)),
+        !options.some(opt => opt.value === current) && React.createElement("option", { value: current }, current)));
+}
 /* ---- one form row (control + label), React port of renderRow ---------------- */
 function FieldRow({ properties, field, onChange, repaint }) {
     const f = field;
@@ -351,6 +392,10 @@ function FieldRow({ properties, field, onChange, repaint }) {
             control = (React.createElement(NumericTemplatableInput, { value: value, dataFkey: f.key, placeholder: f.placeholder, width: f.width || DEFAULT_WIDTHS.number, textWidth: f.textWidth || DEFAULT_WIDTHS.text, disabled: disabled, templatable: f.templatable, numeric: f.numeric, step: f.step, min: f.min, max: f.max, onChange: (v) => set(v) }));
             break;
         case 'select':
+            if (f.options === CHARSETS) {
+                control = React.createElement(CharsetSelect, { value: value, "data-fkey": f.key, style: inputStyle, disabled: disabled, onChange: e => set(e.target.value) });
+                break;
+            }
             control = (React.createElement("select", { value: value ?? '', "data-fkey": f.key, style: inputStyle, disabled: disabled, onChange: (e) => set(f.numeric ? parseInt(e.target.value, 10) : e.target.value) }, (typeof f.options === 'function' ? f.options(properties) : f.options || []).map((opt, i) => {
                 const o = typeof opt === 'object' ? opt : { value: opt, label: String(opt) };
                 return React.createElement("option", { key: i, value: o.value }, o.label);

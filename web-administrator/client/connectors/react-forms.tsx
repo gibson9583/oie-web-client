@@ -26,8 +26,9 @@ import { h, modal, toast, taskButton, icon } from '../core/ui.js';
 import { destinationMappingsFor } from '../core/mappings.js';
 import { createCodeEditor } from '../core/codeeditor.js';
 import * as api from '../core/api.js';
+import { subscribe } from '../core/store.js';
 import {
-    getPath, setPath, mapEntries, writeMapEntries, asBool,
+    CHARSETS, getPath, setPath, mapEntries, writeMapEntries, asBool,
     postConnectorProperties, successToast, apiErrorMessage
 } from './forms.js';
 import type { FormField } from './forms.js';
@@ -389,6 +390,48 @@ function KeyValueEditor({ properties, field, onChange, disabled }: { properties:
     );
 }
 
+// All session exits clear the user. Editing a profile replaces the user
+// object without ending the session, so keep the list through that refresh.
+let charsetRequest: Promise<typeof CHARSETS> | undefined;
+subscribe('user', user => {
+    if (!user) charsetRequest = undefined;
+});
+
+function loadCharsets() {
+    if (charsetRequest) return charsetRequest;
+    const request = api.server.charsets().then(names => {
+        const unique = new Set(names.filter(name => typeof name === 'string' && name.trim()));
+        unique.delete('DEFAULT_ENCODING');
+        if (unique.size) return [CHARSETS[0], ...Array.from(unique, value => ({ value, label: value }))];
+        return CHARSETS;
+    }).catch(() => CHARSETS);
+    charsetRequest = request;
+    // Retry on the next mount if the server was unavailable or returned no list.
+    void request.then(options => {
+        if (options === CHARSETS && charsetRequest === request) charsetRequest = undefined;
+    });
+    return request;
+}
+
+function CharsetSelect({ value, ...props }: React.SelectHTMLAttributes<HTMLSelectElement>) {
+    const [options, setOptions] = useState(CHARSETS);
+    useEffect(() => {
+        let active = true;
+        void loadCharsets().then(list => { if (active) setOptions(list); });
+        return () => { active = false; };
+    }, []);
+
+    // Keep saved aliases and unsupported names local to this field, including
+    // while loading. A late response must never overwrite a user's selection.
+    const current = String(value || 'DEFAULT_ENCODING');
+    return (
+        <select {...props} value={current}>
+            {options.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+            {!options.some(opt => opt.value === current) && <option value={current}>{current}</option>}
+        </select>
+    );
+}
+
 /* ---- one form row (control + label), React port of renderRow ---------------- */
 
 function FieldRow({ properties, field, onChange, repaint }: { properties: any; field: FormField; onChange: () => void; repaint: (() => void) | null }) {
@@ -478,6 +521,11 @@ function FieldRow({ properties, field, onChange, repaint }: { properties: any; f
             );
             break;
         case 'select':
+            if (f.options === CHARSETS) {
+                control = <CharsetSelect value={value} data-fkey={f.key} style={inputStyle} disabled={disabled}
+                    onChange={e => set(e.target.value)} />;
+                break;
+            }
             control = (
                 <select value={value ?? ''} data-fkey={f.key} style={inputStyle} disabled={disabled}
                     onChange={(e) => set(f.numeric ? parseInt(e.target.value, 10) : e.target.value)}>
