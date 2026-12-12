@@ -322,6 +322,26 @@ test('expands connector child rows and double-click opens the filtered message b
     await expect(page).toHaveURL(/\/messages\/c-conn\?metaDataId=1$/);
 });
 
+test('View Messages task filters to the selected source and keeps channel actions hidden', async ({ page }) => {
+    await mockEngine(page, { 'GET /channels/statuses': STATUSES_WITH_CONNECTORS });
+    await page.goto('/dashboard');
+    await page.locator('tr', { hasText: 'Conn Channel' }).first().locator('.twisty').click();
+    await page.getByText('Source', { exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Remove All Messages', exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: 'View Messages', exact: true }).click();
+    await expect(page).toHaveURL(/\/messages\/c-conn\?metaDataId=0$/);
+});
+
+test('View Messages menu uses the right-clicked destination even when the source was selected', async ({ page }) => {
+    await mockEngine(page, { 'GET /channels/statuses': STATUSES_WITH_CONNECTORS });
+    await page.goto('/dashboard');
+    await page.locator('tr', { hasText: 'Conn Channel' }).first().locator('.twisty').click();
+    await page.getByText('Source', { exact: true }).click();
+    await page.getByText('Destination 1', { exact: true }).click({ button: 'right' });
+    await page.getByRole('menu').getByText('View Messages', { exact: true }).click();
+    await expect(page).toHaveURL(/\/messages\/c-conn\?metaDataId=1$/);
+});
+
 // A started channel whose destination has queueing toggled per-test.
 const channelWithDest = (queueEnabled: any) => ({
     list: {

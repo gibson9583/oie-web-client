@@ -519,7 +519,12 @@ function DashboardView({ onToggleView }: any) {
         }
         openSendMessageDialog(platform, ids[0], () => refresh());
     }
-    function viewMessagesTask(ids: any) {
+    function viewConnectorMessages(child: any) {
+        router.navigate(`/messages/${child.channelId}?metaDataId=${child.metaDataId}`);
+    }
+    function viewMessagesTask() {
+        if (selectedChild) return viewConnectorMessages(selectedChild);
+        const ids = [...selected];
         if (needIds(ids)) router.navigate(`/messages/${ids[0]}`);
     }
     function removeAllTask(ids: any) {
@@ -903,7 +908,7 @@ function DashboardView({ onToggleView }: any) {
     // Double-click: connector → message browser filtered to it; channel → the
     // channel's message browser (Swing parity); group → no-op.
     function onActivate(node: any) {
-        if (node.kind === 'connector') router.navigate(`/messages/${node.child.channelId}?metaDataId=${node.child.metaDataId}`);
+        if (node.kind === 'connector') viewConnectorMessages(node.child);
         else if (node.kind === 'channel') router.navigate(`/messages/${node.st.channelId}`);
     }
 
@@ -1010,9 +1015,13 @@ function DashboardView({ onToggleView }: any) {
     function connectorMenu(child: any, e: any) {
         e.preventDefault();
         if (selectedConnector?.channelId !== child.channelId || selectedConnector?.metaDataId !== child.metaDataId) selectConnector(child);
-        const clearStats = () => {
+        const currentConnector = () => {
             const channel = displayedRows.current?.statuses.find(s => s.channelId === child.channelId);
             const connector = childrenOf(channel).find((c: any) => c.metaDataId === child.metaDataId);
+            return { channel, connector };
+        };
+        const clearStats = () => {
+            const { channel, connector } = currentConnector();
             if (channel && connector) openClearConnectorStatisticsDialog(channel, connector, refresh);
         };
         const runConnector = (method: any) => async () => {
@@ -1043,6 +1052,10 @@ function DashboardView({ onToggleView }: any) {
         contextMenu(e.clientX, e.clientY, [
             { label: 'Refresh', icon: 'refresh', task: 'doRefreshStatuses', onClick: () => refresh() },
             '-',
+            { label: 'View Messages', icon: 'messages', task: 'doShowMessages', onClick: () => {
+                const { connector } = currentConnector();
+                if (connector) viewConnectorMessages(connector);
+            } },
             { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: clearStats },
             { label: 'Start Connector', icon: 'play', hidden: !(child.state === 'STOPPED' || child.state === 'PAUSED'), task: 'doStartConnector', onClick: runConnector('startConnector') },
             { label: 'Stop Connector', icon: 'stop', hidden: !(child.state === 'STARTED' || child.state === 'PAUSED'), task: 'doStopConnector', onClick: stopConnector }
@@ -1152,7 +1165,7 @@ function DashboardView({ onToggleView }: any) {
                         {onToggleView && <TaskButton label="Card view" icon="dashboard" onClick={onToggleView} />}
                         <TaskButton label="Refresh" icon="refresh" task="doRefreshStatuses" onClick={() => refresh(true)} />
                         {hasSel && <TaskButton label="Send Message" icon="send" task="doSendMessage" onClick={() => sendMessageTask([...selected])} />}
-                        {hasSel && <TaskButton label="View Messages" icon="messages" task="doShowMessages" onClick={() => viewMessagesTask([...selected])} />}
+                        {(hasSel || selectedChild) && <TaskButton label="View Messages" icon="messages" task="doShowMessages" onClick={viewMessagesTask} />}
                         {hasSel && <TaskButton label="Remove All Messages" icon="trash" danger task="doRemoveAllMessages" onClick={() => removeAllTask([...selected])} />}
                         {showClearStats && <TaskButton label="Clear Statistics" icon="clear" task="doClearStats" onClick={clearSelectedStats} />}
                         {showStart && <TaskButton label="Start" icon="play" task="doStart" onClick={() => startTask([...selected])} />}
