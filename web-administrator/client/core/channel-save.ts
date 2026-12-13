@@ -6,11 +6,13 @@ import { toXStreamXml } from './xstream-xml.js';
 import { encodeChannelTemplates } from './oie.js';
 import { captureEngineSession } from './engine-fetch.js';
 import { normalizeChannelDataTypeArrays } from './datatype-arrays.js';
-import type { ChannelTag } from './wire-types.js';
+import type { ChannelTag, MetaDataColumn } from './wire-types.js';
 
 type EditState = {
     isNew: boolean; baseline: string | null; workingBaseline: string | null; saving: boolean; creationAttempts?: any[];
     imported?: boolean; serialize?: (submitted: any) => string; savedSnapshot?: string | object; savedAsInvalid?: boolean;
+    initialMetaDataColumns?: MetaDataColumn[];
+    savedScriptIssue?: 'invalid' | 'unavailable';
 };
 const sessions = new WeakMap<object, EditState>();
 const clone = (value: any): any => JSON.parse(JSON.stringify(value));
@@ -111,6 +113,7 @@ export function channelEditState(channel: any, isNew = false): EditState {
     let state = sessions.get(channel);
     if (!state) {
         state = { isNew, baseline: null, workingBaseline: null, saving: false };
+        if (isNew) state.initialMetaDataColumns = clone(metaDataColumns(channel));
         sessions.set(channel, state);
     }
     return state;
@@ -120,6 +123,33 @@ export function beginImportedChannelEdit(channel: object, serialize?: (submitted
     const state = channelEditState(channel, true);
     state.imported = true;
     state.serialize = serialize;
+}
+
+function metaDataColumns(channel: any): MetaDataColumn[] {
+    return api.asList<MetaDataColumn>(channel?.properties?.metaDataColumns, 'metaDataColumn');
+}
+
+/** Read a detached copy so edits and tab remounts cannot move the saved baseline. */
+export function savedMetaDataColumns(channel: object): MetaDataColumn[] {
+    const state = sessions.get(channel);
+    if (state?.savedAsInvalid && state.savedSnapshot) {
+        const snapshot = typeof state.savedSnapshot === 'string'
+            ? channelDraftFromXml(parseMessageDocument(state.savedSnapshot).documentElement).model
+            : clone(state.savedSnapshot);
+        return metaDataColumns(snapshot);
+    }
+    return state?.baseline ? metaDataColumns(JSON.parse(state.baseline)) : clone(state?.initialMetaDataColumns ?? []);
+}
+
+type MetaDataLoss = { name: string; previousType?: string; newType?: string };
+
+function changedMetaDataColumns(channel: object, submitted: any): MetaDataLoss[] {
+    const next = new Map(metaDataColumns(submitted).map(column => [column.name, column]));
+    return savedMetaDataColumns(channel).flatMap(column => {
+        const replacement = next.get(column.name);
+        if (!column.name || (replacement && replacement.type === column.type)) return [];
+        return [{ name: column.name, previousType: column.type, newType: replacement?.type }];
+    });
 }
 
 export function savedChannelXml(channel: object): string {
@@ -255,6 +285,8 @@ export async function saveChannelModel(channel: any, options: {
     userId?: string | number;
     confirmConflict: () => Promise<boolean>;
     confirmCreationRetry?: () => Promise<boolean>;
+    confirmMetaDataLoss?: (columns: MetaDataLoss[]) => Promise<boolean>;
+    validateScripts?: (submitted: any) => Promise<boolean | 'unavailable' | null>;
     skipUnchanged?: boolean;
 }): Promise<boolean> {
     const assertSession = captureEngineSession();
@@ -292,6 +324,7 @@ export async function saveChannelModel(channel: any, options: {
                 // The lost response belonged to our UUID and submitted model.
                 // Keep any edits made since then, but never POST another create.
                 state.isNew = false;
+                delete state.initialMetaDataColumns;
                 state.baseline = fingerprint(current);
                 state.savedSnapshot = currentXml ?? clone(current);
                 const acknowledged = clone(attempt);
@@ -316,12 +349,39 @@ export async function saveChannelModel(channel: any, options: {
         const submitted = clone(channel);
         const workingAtSubmit = fingerprint(channel);
         const credentialRepair = repairFileCredentials(submitted);
-        const normalizedAtSubmit = credentialRepair ? fingerprint(submitted) : workingAtSubmit;
+        // Validate the exact copied scripts that will be submitted. Disable only
+        // this payload and update the live enabled flag on acknowledged save.
+        const scriptValidation = options.validateScripts ? await options.validateScripts(submitted) : null;
+        const invalidScripts = scriptValidation === false;
+        const scriptIssue = invalidScripts ? 'invalid' : scriptValidation === 'unavailable' ? 'unavailable' : undefined;
+        assertSession();
+        if (options.validateScripts && fingerprint(channel) !== workingAtSubmit) {
+            throw new Error('The channel changed during script validation. Save again to validate the current draft.');
+        }
+        if (invalidScripts) {
+            const exportData = submitted.exportData = submitted.exportData || {};
+            const metadata = exportData.metadata = exportData.metadata || {};
+            metadata.enabled = false;
+        }
+        const normalized = credentialRepair || invalidScripts;
+        const normalizedAtSubmit = normalized ? fingerprint(submitted) : workingAtSubmit;
         if (!state.isNew && !conflict && options.skipUnchanged
             && normalizedAtSubmit === state.workingBaseline) {
             // A recovered create may already have persisted this repair.
             if (credentialRepair) repairFileCredentials(channel);
+            if (invalidScripts) {
+                const exportData = channel.exportData = channel.exportData || {};
+                (exportData.metadata = exportData.metadata || {}).enabled = false;
+            }
+            if (scriptValidation !== null) state.savedScriptIssue = scriptIssue;
             return true;
+        }
+        if (!state.isNew) {
+            const affected = changedMetaDataColumns(channel, submitted);
+            if (affected.length) {
+                if (!options.confirmMetaDataLoss) throw new Error('Saving these custom metadata changes requires data-loss confirmation.');
+                if (!await confirm(options.confirmMetaDataLoss(affected))) return false;
+            }
         }
         normalizeChannelDataTypeArrays(submitted);
         const original = state.baseline ? JSON.parse(state.baseline) : null;
@@ -358,12 +418,14 @@ export async function saveChannelModel(channel: any, options: {
         const unchangedDuringWrite = fingerprint(channel) === workingAtSubmit;
         // Creation is accepted independently of later dependency/deploy stages.
         state.isNew = false;
+        delete state.initialMetaDataColumns;
         state.creationAttempts = undefined;
         channel.revision = submitted.revision || 1;
         (channel.exportData = channel.exportData || {}).metadata = metadata;
         if (credentialRepair && unchangedDuringWrite) repairFileCredentials(channel);
         state.baseline = fingerprint({ ...submitted, revision: channel.revision });
         state.savedSnapshot = body;
+        if (scriptValidation !== null) state.savedScriptIssue = scriptIssue;
         // Only this write's readback can confirm that this save was invalid.
         state.savedAsInvalid = false;
         // The engine can retain the old revision for a metadata-only save and
@@ -398,9 +460,8 @@ export async function saveChannelModel(channel: any, options: {
             // library/dependency/deployment stages as a departed user.
             assertSession();
         }
-        // A credential edit made during the request must remain unsaved. Force
-        // the next Save to send it instead of treating the live draft as sent.
-        state.workingBaseline = credentialRepair && !unchangedDuringWrite
+        // An edit made during a normalizing save must remain unsaved.
+        state.workingBaseline = normalized && !unchangedDuringWrite
             ? workingAtSubmit : fingerprint(channel);
         return true;
     } finally {

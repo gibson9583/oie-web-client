@@ -394,12 +394,56 @@ function connectorProblems(connector, label, problems) {
         problems.push(`${label} has no connector settings (properties are missing)`);
     }
 }
+/** Match the storage requirements checked by Swing ChannelSetup on save. */
+export function validateChannelStorageQueues(channel) {
+    const mode = channel.properties?.messageStorageMode;
+    if (mode !== 'RAW' && mode !== 'METADATA' && mode !== 'DISABLED')
+        return [];
+    const storage = mode[0] + mode.slice(1).toLowerCase();
+    const problems = [];
+    const respondAfterProcessing = channel.sourceConnector?.properties?.sourceConnectorProperties?.respondAfterProcessing;
+    if (mode !== 'RAW' && (respondAfterProcessing === false || respondAfterProcessing === 'false')) {
+        problems.push(`Disable source connector queueing before using ${storage} message storage.`);
+    }
+    // Swing checks every configured destination, including disabled ones.
+    const queued = destinationsOf(channel).filter(destination => {
+        const enabled = destination?.properties?.destinationConnectorProperties?.queueEnabled;
+        return enabled === true || enabled === 'true';
+    });
+    if (queued.length) {
+        const names = queued.map(destination => destination.name || `Destination ${destination.metaDataId}`);
+        problems.push(`Disable destination queueing before using ${storage} message storage (${names.join(', ')}).`);
+    }
+    return problems;
+}
+/** ChannelSetup validates only the enabled pruning ages before saving. */
+export function validateChannelPruning(channel) {
+    const pruning = channel.exportData?.metadata?.pruningSettings;
+    const metadata = pruning?.pruneMetaDataDays;
+    const content = pruning?.pruneContentDays;
+    const problems = [];
+    for (const [label, age] of [['Metadata', metadata], ['Content', content]]) {
+        if (age == null)
+            continue;
+        if (age === '') {
+            problems.push(`${label} pruning age cannot be blank when enabled.`);
+        }
+        else if (!/^\d+$/.test(String(age)) || Number(age) > 2147483647) {
+            problems.push(`${label} pruning age must be a whole number of days from 0 to 2147483647.`);
+        }
+    }
+    if (!problems.length && metadata != null && content != null && Number(content) > Number(metadata)) {
+        problems.push('Content pruning age cannot be greater than metadata pruning age.');
+    }
+    return problems;
+}
 export function validateChannel(channel) {
     const problems = [];
     if (!channel || typeof channel !== 'object')
         return ['Channel is empty'];
     if (!channel.name || !String(channel.name).trim())
         problems.push('Channel name is required');
+    problems.push(...validateChannelStorageQueues(channel), ...validateChannelPruning(channel));
     connectorProblems(channel.sourceConnector, 'Source connector', problems);
     const dests = destinationsOf(channel);
     if (!dests.length)

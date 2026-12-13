@@ -43,4 +43,8 @@ export declare function setDestinations(channel: OieObject, destinations: OieObj
 export declare function decodeChannelTemplates<T>(channel: T): T;
 /** Re-encode plain-text template fields to the engine's base64 wrapper form. */
 export declare function encodeChannelTemplates<T>(channel: T): T;
+/** Match the storage requirements checked by Swing ChannelSetup on save. */
+export declare function validateChannelStorageQueues(channel: OieObject): string[];
+/** ChannelSetup validates only the enabled pruning ages before saving. */
+export declare function validateChannelPruning(channel: OieObject): string[];
 export declare function validateChannel(channel: OieObject | null | undefined): string[];

@@ -92,6 +92,12 @@ test.describe('Channels React view', () => {
                 { id: visible, name: 'Demo Started', revision: 1, exportData: { metadata: { enabled: enabled.get(visible) } } },
                 { id: hidden, name: 'Demo Stopped', revision: 1, exportData: { metadata: { enabled: enabled.get(hidden) } } }
             ] } }),
+            'GET /channels/c-started': () => ({ channel: {
+                id: visible, name: 'Demo Started', revision: 1, exportData: { metadata: { enabled: enabled.get(visible) } }
+            } }),
+            'GET /channels/c-stopped': () => ({ channel: {
+                id: hidden, name: 'Demo Stopped', revision: 1, exportData: { metadata: { enabled: enabled.get(hidden) } }
+            } }),
             'POST /channels/c-started/enabled/false': () => setEnabled(visible, false),
             'POST /channels/c-started/enabled/true': () => setEnabled(visible, true),
             'POST /channels/c-stopped/enabled/false': () => setEnabled(hidden, false),

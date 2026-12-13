@@ -103,6 +103,26 @@ const checkpointWrites = writes.length;
 await saveChannelModel(draft, { ...allow, skipUnchanged: true });
 assert.equal(writes.length, checkpointWrites, 'retrying a later stage must not save the accepted channel again');
 
+server = original();
+const scriptDraft = await loadChannelForEdit('one');
+const invalidScript = 'var invalid = ;';
+const scriptSave = { ...allow, skipUnchanged: true, validateScripts: async submitted => submitted.deployScript !== invalidScript };
+scriptDraft.deployScript = invalidScript;
+assert.equal(await saveChannelModel(scriptDraft, scriptSave), true);
+assert.equal(server.exportData.metadata.enabled, false, 'save forces the invalid channel disabled');
+
+const disabledWrites = writes.length;
+scriptDraft.exportData.metadata.enabled = true;
+assert.equal(await saveChannelModel(scriptDraft, scriptSave), true);
+assert.equal(writes.length, disabledWrites, 'retrying only Enabled on an invalid channel does not rewrite the same disabled model');
+assert.equal(scriptDraft.exportData.metadata.enabled, false, 'an unchanged invalid save clears the live Enabled selection');
+
+scriptDraft.deployScript = 'return;';
+assert.equal(await saveChannelModel(scriptDraft, scriptSave), true);
+assert.equal(server.exportData.metadata.enabled, false, 'fixing the script alone does not enable the channel');
+assert.equal(channelEditState(scriptDraft).savedScriptIssue, undefined);
+
+
 for (const editAfterFailure of [false, true]) {
     server = null;
     const interrupted = { id: 'interrupted', name: 'Interrupted creation', revision: 0,

@@ -21,6 +21,7 @@ import { mountReact } from '../mount.jsx';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
 import { CodeEditor } from '../ui.jsx';
 import { loadErrorMessage } from '../load-error.js';
+import { pruningAgeDraft } from '../pruning-age-draft.js';
 import { Icon } from '../bridges.jsx';
 import { openRadixDialog } from '../dialog-host.jsx';
 import { setActiveScope, clearActiveScope } from '../../core/script-completions.js';
@@ -800,7 +801,9 @@ export function ChannelSettings({ channel, version, onChange }: any) {
     const meta = channel.exportData = channel.exportData || {};
     meta.metadata = meta.metadata || { enabled: true, pruningSettings: {} };
     const prune = meta.metadata.pruningSettings = meta.metadata.pruningSettings || {};
+    const ages = pruningAgeDraft(channel, prune);
     const storageDisabled = p.messageStorageMode === 'METADATA' || p.messageStorageMode === 'DISABLED';
+    const queueProblems = oie.validateChannelStorageQueues(channel);
     const nothingPruned = prune.pruneMetaDataDays == null && prune.pruneContentDays == null;
 
     const cols = () => {
@@ -839,6 +842,9 @@ export function ChannelSettings({ channel, version, onChange }: any) {
                 <div className="panel-header">Message Storage</div>
                 <div className="panel-body flex flex-col gap-3">
                     <StorageSlider value={p.messageStorageMode || 'DEVELOPMENT'} onChange={(v: any) => { p.messageStorageMode = v; tick(); }} />
+                    {queueProblems.length > 0 && (
+                        <ul className="text-err text-[11px]">{queueProblems.map(problem => <li key={problem}>{problem}</li>)}</ul>
+                    )}
                     <div className="grid sm:grid-cols-2 gap-x-6 gap-y-2 pt-1">
                         {chk(p, 'encryptData', 'Encrypt message content')}
                         {chk(p, 'encryptAttachments', 'Encrypt attachments')}
@@ -858,13 +864,13 @@ export function ChannelSettings({ channel, version, onChange }: any) {
                             <div className="cform-section-title">Metadata</div>
                             <label className="flex items-center gap-2">
                                 <input type="radio" name="prune-meta" checked={prune.pruneMetaDataDays == null}
-                                    onChange={() => { delete prune.pruneMetaDataDays; tick(); }} />Store indefinitely
+                                    onChange={() => { ages.setEnabled('pruneMetaDataDays', false); tick(); }} />Store indefinitely
                             </label>
                             <label className="flex items-center gap-2">
                                 <input type="radio" name="prune-meta" checked={prune.pruneMetaDataDays != null}
-                                    onChange={() => { prune.pruneMetaDataDays = Number(prune.pruneMetaDataDays) || 30; tick(); }} />Prune older than
-                                <input type="number" min="1" className="w-[72px]" disabled={prune.pruneMetaDataDays == null}
-                                    value={prune.pruneMetaDataDays ?? ''} onChange={(e: any) => { prune.pruneMetaDataDays = Math.max(1, Number(e.target.value) || 1); tick(); }} />
+                                    onChange={() => { ages.setEnabled('pruneMetaDataDays', true); tick(); }} />Prune older than
+                                <input type="number" min={0} className="w-[72px]" aria-label="Metadata pruning age (days)" disabled={prune.pruneMetaDataDays == null}
+                                    value={ages.value('pruneMetaDataDays')} onChange={(e) => { ages.setValue('pruneMetaDataDays', e.target.value); tick(); }} />
                                 <span className="text-text-dim text-[11px]">days</span>
                             </label>
                         </div>
@@ -872,13 +878,13 @@ export function ChannelSettings({ channel, version, onChange }: any) {
                             <div className="cform-section-title">Content</div>
                             <label className="flex items-center gap-2">
                                 <input type="radio" name="prune-content" checked={prune.pruneContentDays == null}
-                                    onChange={() => { delete prune.pruneContentDays; tick(); }} />Prune when metadata is removed
+                                    onChange={() => { ages.setEnabled('pruneContentDays', false); tick(); }} />Prune when metadata is removed
                             </label>
                             <label className="flex items-center gap-2">
                                 <input type="radio" name="prune-content" checked={prune.pruneContentDays != null}
-                                    onChange={() => { prune.pruneContentDays = Number(prune.pruneContentDays) || 30; tick(); }} />Prune older than
-                                <input type="number" min="1" className="w-[72px]" disabled={prune.pruneContentDays == null}
-                                    value={prune.pruneContentDays ?? ''} onChange={(e: any) => { prune.pruneContentDays = Math.max(1, Number(e.target.value) || 1); tick(); }} />
+                                    onChange={() => { ages.setEnabled('pruneContentDays', true); tick(); }} />Prune older than
+                                <input type="number" min={0} className="w-[72px]" aria-label="Content pruning age (days)" disabled={prune.pruneContentDays == null}
+                                    value={ages.value('pruneContentDays')} onChange={(e) => { ages.setValue('pruneContentDays', e.target.value); tick(); }} />
                                 <span className="text-text-dim text-[11px]">days</span>
                             </label>
                         </div>

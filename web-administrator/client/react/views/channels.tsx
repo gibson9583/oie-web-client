@@ -35,6 +35,7 @@ import { decodeChannelTemplates } from '../../core/oie.js';
 import { beginImportedChannelEdit, channelEditState, readOriginalInvalidChannels, updateChannelWithConflict } from '../../core/channel-save.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
 import { confirmChannelOverwrite } from '../channel-persistence.js';
+import { channelScripts, channelScriptsMatch, validateChannelScripts } from '../channel-script-validation.js';
 import * as router from '../../core/router.js';
 import { getPref, setPrefs } from '../../core/prefs.js';
 import { checkImportVersion, checkImportVersionFromDoc, compareVersions } from '../../core/import-guard.js';
@@ -1464,12 +1465,58 @@ export function ChannelsView() {
         refresh();
     }
 
-    async function setEnabledTask(enabled: any, rows: any) {
+    async function setEnabledTask(enabled: boolean, rows: typeof channels) {
         if (!actionsReadyRef.current) return;
         if (!rows.length) { toast('Select a channel or group first', 'warn'); return; }
-        for (const channel of rows) {
-            try { await api.channels.setEnabled(channel.id, enabled); } catch (e: any) { toast(e.message, 'error'); }
+        let assertSession: () => void;
+        try { assertSession = captureEngineSession(); } catch { return; }
+        const isCurrent = () => {
+            try { assertSession(); } catch { return false; }
+            return mountedRef.current && actionsReadyRef.current
+                && platform.checkTask('channel', enabled ? 'doEnableChannel' : 'doDisableChannel');
+        };
+        const skipped: string[] = [];
+        for (const row of rows) {
+            if (!isCurrent()) return;
+            const ids = new Set<string>([row.id]);
+            if (!currentTargets(ids).length) continue;
+            try {
+                if (enabled) {
+                    const fresh = await api.channels.get(row.id);
+                    if (!isCurrent()) return;
+                    if (!fresh || fresh.id !== row.id || isInvalid(fresh)) {
+                        skipped.push(`${row.name}: The saved channel is unavailable or invalid.`);
+                        continue;
+                    }
+                    const scripts = channelScripts(fresh);
+                    const result = await validateChannelScripts(scripts, assertSession);
+                    if (!isCurrent()) return;
+                    const problems = [...result.errors, ...result.unavailable];
+                    if (problems.length) {
+                        skipped.push(`${fresh.name}: ${problems.join(' ')}`);
+                        continue;
+                    }
+                    if (!result.unsupported && scripts.some(script => script.text.trim())) {
+                        // The compile request returns no channel version. Check
+                        // that the saved scripts still match before enabling.
+                        const latest = await api.channels.get(row.id);
+                        if (!isCurrent()) return;
+                        if (!latest || latest.id !== row.id || isInvalid(latest) || !channelScriptsMatch(latest, scripts)) {
+                            skipped.push(`${fresh.name}: The channel changed during validation. Try enabling it again.`);
+                            continue;
+                        }
+                    }
+                }
+                if (!currentTargets(ids).length) continue;
+                await api.channels.setEnabled(row.id, enabled);
+            } catch (e: any) {
+                if (!isCurrent()) return;
+                if (enabled) skipped.push(`${row.name}: ${e.message}`);
+                else toast(e.message, 'error');
+            }
         }
+        if (!isCurrent()) return;
+        if (skipped.length) toast(`Could not enable these channels.\n${skipped.join('\n')}`, 'warn');
         refresh();
     }
 

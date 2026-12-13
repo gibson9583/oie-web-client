@@ -1,9 +1,10 @@
 import { describeTargets } from '../action-targets.js';
+import { pruningAgeDraft } from '../pruning-age-draft.js';
 import { loadErrorMessage } from '../load-error.js';
-import { channelEditState, loadChannelForEdit, savedChannelXml } from '../../core/channel-save.js';
+import { channelEditState, loadChannelForEdit, savedChannelXml, savedMetaDataColumns } from '../../core/channel-save.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
 import { channelEditorOrigin } from '../channel-editor-return.js';
-import { persistChannelEdits, notifyChannelSaved, warnIfChannelSavedAsInvalid, confirmLibraryOverwrite, channelSessionActive } from '../channel-persistence.js';
+import { persistChannelEdits, notifyChannelSaved, warnIfChannelSavedAsInvalid, confirmLibraryOverwrite, channelSessionActive, warnIfChannelDisabled } from '../channel-persistence.js';
 import { channelDependencyState, copyLibrarySelection, copyDependencySelection, dependencySelection, librarySelection, refreshLibraryChoices, refreshDependencyChoices, hasDependencyChanges, hasLibraryChanges, persistChannelDependencies, persistLibraryAssociations } from '../../core/channel-dependencies.js';
 /*
  * Channel editor — parity with the Swing Administrator's channel setup pane,
@@ -48,7 +49,7 @@ import { captureEngineSession } from '../../core/engine-fetch.js';
 import * as router from '../../core/router.js';
 import { routeUrl } from '../../core/deployment.js';
 import { registerUnsavedCheck } from '../../core/unsaved.js';
-import { validateScript } from '../../core/serialize.js';
+import { channelScripts, channelScriptsMatch, validateChannelScripts as checkChannelScripts } from '../channel-script-validation.js';
 import { channelResponseVariables, loadCustomResponseVariables } from '../../core/channel-response.js';
 import { setActiveScope, clearActiveScope } from '../../core/script-completions.js';
 import { getPref } from '../../core/prefs.js';
@@ -1140,7 +1141,8 @@ function openDebugDeployModal(channel: any, save: any) {
                     if (!isCurrent()) return false;
                     const saved = await save();
                     if (!isCurrent() || !saved) return false;
-                    if (channelEditState(channel).savedAsInvalid) return true;
+                    const editState = channelEditState(channel);
+                    if (editState.savedAsInvalid || editState.savedScriptIssue || warnIfChannelDisabled(channel)) return true;
                     const debugOptions = state.map(on => on ? 't' : 'f').join(',');
                     try {
                         await api.post(`/channels/${channel.id}/_deploy`, null,
@@ -1436,8 +1438,7 @@ function MessageStoragePanel({ channel, markDirty }: any) {
     for (const k of ['encryptData', 'encryptAttachments', 'removeContentOnCompletion', 'removeAttachmentsOnCompletion']) {
         if (!(disabled as any)[k] && props[k]) perf -= 3;
     }
-    const queued = (mode === 'RAW' || mode === 'METADATA' || mode === 'DISABLED') &&
-        oie.destinationsOf(channel).some(d => d.properties && (d.properties as any).destinationConnectorProperties && (d.properties as any).destinationConnectorProperties.queueEnabled);
+    const queueProblems = oie.validateChannelStorageQueues(channel);
 
     const box = (def: any) => (
         <label className="check" key={def.key}>
@@ -1453,7 +1454,7 @@ function MessageStoragePanel({ channel, markDirty }: any) {
             <div className="panel-body">
                 <div className="flex gap-4">
                     <div className="flex gap-1.5">
-                        <input type="range" min="1" max="5" step="1"
+                        <input type="range" min="1" max="5" step="1" aria-label="Message storage mode"
                             className="[writing-mode:vertical-lr] [direction:rtl] h-[135px] w-[20px] p-0"
                             value={String(STORAGE_SLIDER.indexOf(mode) + 1)}
                             onChange={(e: any) => {
@@ -1479,7 +1480,9 @@ function MessageStoragePanel({ channel, markDirty }: any) {
                         <div className="flex flex-wrap gap-y-1 gap-x-3.5 mt-1">{[box(STORAGE_CHECKS[0]), box(STORAGE_CHECKS[1]), box(STORAGE_CHECKS[2])]}</div>
                         <div className="flex flex-wrap gap-y-1 gap-x-3.5">{[box(STORAGE_CHECKS[3]), box(STORAGE_CHECKS[4])]}</div>
                         {box(STORAGE_CHECKS[5])}
-                        <div className="text-[#d00] text-[10px] min-h-3.5">{queued ? 'Disable destination queueing before using this mode' : ''}</div>
+                        <div className="text-err text-[10px] min-h-3.5">
+                            {queueProblems.map(problem => <div key={problem}>{problem}</div>)}
+                        </div>
                     </div>
                 </div>
             </div>
@@ -1495,13 +1498,12 @@ function PruningPanel({ channel, markDirty }: any) {
     const pruning = metadata.pruningSettings = metadata.pruningSettings || { archiveEnabled: true };
     const nothingPruned = pruning.pruneMetaDataDays == null && pruning.pruneContentDays == null;
 
-    // Uncontrolled + keyed on the enabled state: re-seeds from the model when
-    // the radio toggles, and the clamp never overwrites the text mid-edit.
-    const daysInput = (key: any) => (
-        <input key={`${key}:${pruning[key] == null}`} type="number" min={1} className="w-[81px]"
-            disabled={pruning[key] == null}
-            defaultValue={pruning[key] ?? ''}
-            onChange={(e: any) => { pruning[key] = Math.max(1, Number(e.target.value) || 1); markDirty(); }} />
+    const ages = pruningAgeDraft(channel, pruning);
+    const daysInput = (key: 'pruneMetaDataDays' | 'pruneContentDays', label: string) => (
+        <input key={`${key}:${pruning[key] == null}`} type="number" min={0} className="w-[81px]"
+            aria-label={label} disabled={pruning[key] == null}
+            defaultValue={ages.value(key)}
+            onChange={(e) => { ages.setValue(key, e.target.value); markDirty(); }} />
     );
     const radio = (name: any, checked: any, onChange: any, label: any) => (
         <label className="check">
@@ -1519,13 +1521,13 @@ function PruningPanel({ channel, markDirty }: any) {
                         <label>Metadata</label>
                         <div className="radio-group">
                             {radio('prune-metadata', pruning.pruneMetaDataDays == null, () => {
-                                delete pruning.pruneMetaDataDays; markDirty(); bump();
+                                ages.setEnabled('pruneMetaDataDays', false); markDirty(); bump();
                             }, 'Store indefinitely')}
                             <div className="flex items-center gap-2">
                                 {radio('prune-metadata', pruning.pruneMetaDataDays != null, () => {
-                                    pruning.pruneMetaDataDays = pruning.pruneMetaDataDays || 30; markDirty(); bump();
+                                    ages.setEnabled('pruneMetaDataDays', true); markDirty(); bump();
                                 }, 'Prune metadata older than')}
-                                {daysInput('pruneMetaDataDays')}
+                                {daysInput('pruneMetaDataDays', 'Metadata pruning age (days)')}
                                 <span className="text-text-dim">days</span>
                             </div>
                         </div>
@@ -1534,13 +1536,13 @@ function PruningPanel({ channel, markDirty }: any) {
                         <label>Content</label>
                         <div className="radio-group">
                             {radio('prune-content', pruning.pruneContentDays == null, () => {
-                                delete pruning.pruneContentDays; markDirty(); bump();
+                                ages.setEnabled('pruneContentDays', false); markDirty(); bump();
                             }, 'Prune when message metadata is removed')}
                             <div className="flex items-center gap-2">
                                 {radio('prune-content', pruning.pruneContentDays != null, () => {
-                                    pruning.pruneContentDays = pruning.pruneContentDays || 30; markDirty(); bump();
+                                    ages.setEnabled('pruneContentDays', true); markDirty(); bump();
                                 }, 'Prune content older than')}
-                                {daysInput('pruneContentDays')}
+                                {daysInput('pruneContentDays', 'Content pruning age (days)')}
                                 <span className="text-text-dim">days</span>
                             </div>
                         </div>
@@ -1573,14 +1575,8 @@ function PruningPanel({ channel, markDirty }: any) {
 function MetaDataColumnsPanel({ channel, markDirty }: any) {
     const [, bump] = useReducer((x: any) => x + 1, 0);
     const props = channel.properties;
-    // The live array is normalized once per tab activation; Revert restores the
-    // snapshot taken at that activation (legacy renderSummary parity).
-    const columnsRef = useRef<any>(null);
-    const snapshotRef = useRef<any>(null);
-    if (!columnsRef.current) {
-        columnsRef.current = api.asList(props.metaDataColumns, 'metaDataColumn');
-        snapshotRef.current = JSON.parse(JSON.stringify(columnsRef.current));
-    }
+    const columnsRef = useRef<any[] | null>(null);
+    if (!columnsRef.current) columnsRef.current = api.asList(props.metaDataColumns, 'metaDataColumn');
     const columns = columnsRef.current;
 
     const commit = () => {
@@ -1598,9 +1594,13 @@ function MetaDataColumnsPanel({ channel, markDirty }: any) {
                         <Icon name="plus" />Add
                     </button>
                     <button className="btn btn-sm" title="Revert the custom metadata settings to the last save."
-                        onClick={() => {
-                            columns.length = 0;
-                            for (const c of JSON.parse(JSON.stringify(snapshotRef.current))) columns.push(c);
+                        onClick={async () => {
+                            const isCurrent = channelSessionActive();
+                            if (!isCurrent() || !await confirmDialog('Revert Custom Metadata',
+                                (channelEditState(channel).isNew ? 'Restore the custom metadata columns and mappings from the initial draft?'
+                                : 'Restore the custom metadata columns and mappings from the last save?'), { okLabel: 'Revert' })
+                                || !isCurrent()) return;
+                            columns.splice(0, columns.length, ...savedMetaDataColumns(channel));
                             commit();
                         }}>Revert</button>
                 </div>
@@ -2818,12 +2818,15 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
                 { okLabel: 'Save and Deploy' });
             if (!isCurrent() || !confirmed) return;
             const saved = await save();
-            if (!isCurrent() || !saved || channelEditState(channel).savedAsInvalid) return;
+            if (!isCurrent() || !saved) return;
+            const state = channelEditState(channel);
+            if (state.savedAsInvalid || state.savedScriptIssue) return;
         } else {
-            if (warnIfChannelSavedAsInvalid(channel)) return;
+            if (warnIfChannelSavedAsInvalid(channel) || warnIfChannelDisabled(channel)) return;
             const confirmed = await confirmDialog('Deploy Channel', `Deploy ${describeTargets('channel', [channel])}?`, { okLabel: 'Deploy' });
             if (!isCurrent() || !confirmed) return;
         }
+        if (!isCurrent() || !mountedRef.current || warnIfChannelDisabled(channel)) return;
         try {
             await api.engine.deploy(channel.id);
             if (!isCurrent()) return;
@@ -2855,19 +2858,17 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     // Validate Script (Swing) — real Rhino compile check of the four channel
     // scripts via the engine bridge.
     async function validateChannelScripts() {
-        const list = [
-            ['Deploy', channel.deployScript],
-            ['Undeploy', channel.undeployScript],
-            ['Preprocessor', channel.preprocessingScript],
-            ['Postprocessor', channel.postprocessingScript]
-        ];
-        for (const [label, code] of list) {
-            if (typeof code !== 'string' || !code.trim()) continue;
-            const result = await validateScript(code);
-            if (result.ok === null) { toast(result.message, 'warn'); return; }
-            if (result.ok === false) { toast(`${label} script — ${result.message}`, 'error'); return; }
-        }
-        toast('Channel scripts validated successfully');
+        let assertSession: () => void;
+        try { assertSession = captureEngineSession(); } catch { return; }
+        const scripts = channelScripts(channel);
+        try {
+            const result = await checkChannelScripts(scripts, assertSession);
+            if (!mountedRef.current || !channelScriptsMatch(channel, scripts)) return;
+            if (result.errors.length) toast(result.errors.join('\n'), 'error');
+            else if (result.unsupported) toast('Script validation unavailable because Web Support is not installed.', 'warn');
+            else if (result.unavailable.length) toast(result.unavailable.join('\n'), 'warn');
+            else toast('Channel scripts validated successfully');
+        } catch { /* the engine session ended */ }
     }
 
     async function exportChannel() {
