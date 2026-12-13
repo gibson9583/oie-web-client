@@ -121,7 +121,7 @@ export interface SettingsPanel {
 }
 export interface AttachmentViewer {
     id: string;
-    /** Opt in to Open with for any single attachment, even when canHandle returns false. Added in API 4.12. */
+    /** Opt in to Open with for any single attachment, even when canHandle returns false. Added in API 4.13. */
     manualLabel?: string;
     /** Reassemble a whole message once. These viewers are automatic only. */
     handleMultiple?: boolean;
@@ -138,11 +138,15 @@ export interface AttachmentViewer {
 }
 export interface StepRuleType {
     label: string;
+    /** Set false when the plugin generates the name shown in the grid. Defaults to true. */
+    nameEditable?: boolean;
     create(): OieObject;
     component: PluginComponent<{
         element: OieObject;
         onChange(): void;
         platform: Platform;
+        /** Commit an Iterator index and its child references together. An empty string means success. */
+        onRenameIteratorIndex(element: OieObject, index: string): string;
     }>;
     [key: string]: any;
 }
@@ -343,7 +347,7 @@ export interface PluginManifest {
     apiMin?: string | null;
     [key: string]: any;
 }
-export declare const OIE_API_VERSION = "4.12.0";
+export declare const OIE_API_VERSION = "4.13.0";
 export declare function apiCompatible(provided: string, requiredMin?: string | null): boolean;
 /** The platform handed to every plugin's `register(platform)`. */
 export interface Platform {
