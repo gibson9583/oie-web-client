@@ -766,6 +766,31 @@ test('View Attachment opens a generic file as an image and forgets the override 
     await expect(dialog.getByRole('button', { name: 'Fetch Content' })).toBeVisible();
 });
 
+for (const storage of ['direct', 'Base64']) test(`manual Image Viewer decodes ${storage} SVG after an invalid image retry`, async ({ page }) => {
+    const file = { id: 'graphic', type: 'application/octet-stream' };
+    const svg = storage === 'direct'
+        ? '<ns0:svg xmlns:ns0="http://www.w3.org/2000/svg" width="7" height="3"><ns0:rect width="7" height="3"/></ns0:svg>'
+        : `<!--${'x'.repeat(4096)}--><svg xmlns="http://www.w3.org/2000/svg" width="7" height="3"><rect width="7" height="3"/></svg>`;
+    const stored = storage === 'direct' ? svg : Buffer.from(svg).toString('base64');
+    let reads = 0;
+    await mockEngine(page, {
+        ...MESSAGE_FIXTURES,
+        [`GET ${attachmentPath}`]: { list: { attachment: file } },
+        [`GET ${attachmentPath}/graphic`]: () => ({
+            attachment: { ...file, content: Buffer.from(++reads === 1 ? 'invalid image' : stored).toString('base64') }
+        })
+    });
+    await openAttachments(page);
+    await page.getByRole('combobox', { name: /Open with/i }).selectOption('imageviewer');
+    await expect(page.getByText(/Could not load image/)).toBeVisible();
+    expect(reads).toBe(1);
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    const image = page.getByAltText('Message attachment');
+    await expect(image).toHaveJSProperty('naturalWidth', 7);
+    await expect(image).toHaveJSProperty('naturalHeight', 3);
+    expect(reads).toBe(2);
+});
+
 test('without installed viewers, attachment details and export remain available', async ({ page }) => {
     await page.route('**/webadmin/plugins.json', route => route.fulfill({ json: [] }));
     await mockEngine(page, {

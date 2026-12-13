@@ -6,12 +6,9 @@ function typeOf(att) {
   const t = att && att.type;
   return String(typeof t === "string" ? t : t && (t._ || t.$) || "").trim();
 }
-function manualImage(b64) {
+function manualImageData(b64) {
   const bytes = atob(b64);
-  if (/^[A-Za-z0-9+/=\s]+$/.test(bytes)) b64 = bytes.replace(/\s+/g, "");
-  const header = atob(b64.slice(0, 4096));
-  const mime = /<svg(?:\s|>)/i.test(header) ? "image/svg+xml" : "image/png";
-  return `data:${mime};base64,${b64}`;
+  return /^[A-Za-z0-9+/=\s]+$/.test(bytes) ? bytes.replace(/\s+/g, "") : b64;
 }
 function register(platform2) {
   function ImageViewer({ attachment, channelId, messageId, platform: platform3, manual }) {
@@ -28,12 +25,12 @@ function register(platform2) {
           if (cancelled) return;
           const b64 = String(full?.content ?? "").replace(/\s+/g, "");
           if (manual) {
-            setState({ status: "ready", key, src: manualImage(b64) });
+            setState({ status: "ready", key, mime: "image/png", b64: manualImageData(b64) });
             return;
           }
           let mime = typeOf(full) || fallbackType || "image/png";
           if (!mime.includes("/")) mime = "image/" + (mime.toLowerCase() === "jpg" ? "jpeg" : mime.toLowerCase());
-          setState({ status: "ready", key, src: `data:${mime};base64,${b64}` });
+          setState({ status: "ready", key, mime, b64 });
         } catch (e) {
           if (cancelled) return;
           setState({ status: "error", key, message: e.message });
@@ -52,9 +49,13 @@ function register(platform2) {
     return /* @__PURE__ */ React.createElement("div", { className: "mt-[13px]" }, /* @__PURE__ */ React.createElement(
       "img",
       {
+        key: state.mime,
         alt: "Message attachment",
-        src: state.src,
-        onError: manual ? () => setState({ status: "error", key, message: "the browser could not decode this image" }) : void 0,
+        src: `data:${state.mime};base64,${state.b64}`,
+        onError: manual ? () => {
+          if (state.mime === "image/png") setState({ ...state, mime: "image/svg+xml" });
+          else setState({ status: "error", key, message: "the browser could not decode this image" });
+        } : void 0,
         className: "max-w-full max-h-[540px] border border-[var(--bg3)] rounded-[4px]"
       }
     ));

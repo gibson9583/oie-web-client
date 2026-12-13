@@ -21,14 +21,10 @@ function typeOf(att: any) {
 }
 
 // Ignore the reported MIME type for Open with. Identity stores binary input
-// as Base64, while other handlers may store the original bytes. The browser
-// decodes raster images by signature, but SVG needs its own media type.
-function manualImage(b64: string) {
+// as Base64, while other handlers may store the original bytes.
+function manualImageData(b64: string) {
     const bytes = atob(b64);
-    if (/^[A-Za-z0-9+/=\s]+$/.test(bytes)) b64 = bytes.replace(/\s+/g, '');
-    const header = atob(b64.slice(0, 4096));
-    const mime = /<svg(?:\s|>)/i.test(header) ? 'image/svg+xml' : 'image/png';
-    return `data:${mime};base64,${b64}`;
+    return /^[A-Za-z0-9+/=\s]+$/.test(bytes) ? bytes.replace(/\s+/g, '') : b64;
 }
 
 export function register(platform: Platform) {
@@ -48,12 +44,12 @@ export function register(platform: Platform) {
                     if (cancelled) return;
                     const b64 = String(full?.content ?? '').replace(/\s+/g, '');
                     if (manual) {
-                        setState({ status: 'ready', key, src: manualImage(b64) });
+                        setState({ status: 'ready', key, mime: 'image/png', b64: manualImageData(b64) });
                         return;
                     }
                     let mime = typeOf(full) || fallbackType || 'image/png';
                     if (!mime.includes('/')) mime = 'image/' + (mime.toLowerCase() === 'jpg' ? 'jpeg' : mime.toLowerCase());
-                    setState({ status: 'ready', key, src: `data:${mime};base64,${b64}` });
+                    setState({ status: 'ready', key, mime, b64 });
                 } catch (e: any) {
                     if (cancelled) return;
                     setState({ status: 'error', key, message: e.message });
@@ -80,9 +76,15 @@ export function register(platform: Platform) {
         return (
             <div className="mt-[13px]">
                 <img
+                    key={state.mime}
                     alt="Message attachment"
-                    src={state.src}
-                    onError={manual ? () => setState({ status: 'error', key, message: 'the browser could not decode this image' }) : undefined}
+                    src={`data:${state.mime};base64,${state.b64}`}
+                    onError={manual ? () => {
+                        // Browsers recognize raster signatures but SVG needs its own MIME type.
+                        // Let the image decoder try SVG once, including prefixed roots and long XML prologs.
+                        if (state.mime === 'image/png') setState({ ...state, mime: 'image/svg+xml' });
+                        else setState({ status: 'error', key, message: 'the browser could not decode this image' });
+                    } : undefined}
                     className="max-w-full max-h-[540px] border border-[var(--bg3)] rounded-[4px]"
                 />
             </div>
