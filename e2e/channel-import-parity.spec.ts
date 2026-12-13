@@ -419,7 +419,9 @@ test('a 3.6 draft saves disabled and newly added steps after the Swing migration
     await expect(archived).toBeChecked();
     await archived.uncheck();
     await page.getByRole('button', { name: 'Add New Step', exact: true }).first().click();
-    await page.getByRole('dialog', { name: 'Add Step' }).getByText('JavaScript', { exact: true }).click();
+    const addedType = page.locator('tr[data-path="1"] select');
+    await expect(addedType).toHaveValue('com.mirth.connect.plugins.mapper.MapperStep');
+    await addedType.selectOption(stepType);
     await page.getByRole('button', { name: 'Back to Channel', exact: true }).click();
     expect(posted).toHaveLength(0);
     await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
