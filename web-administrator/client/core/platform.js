@@ -64,7 +64,7 @@ import { addReferences, registeredReferences, registerTemplateCompletionSource }
  * plugin built for 4.6 keeps working on 4.7, 4.9, … (older APIs never removed
  * within a major); it's rejected only when THIS web admin is too old (its apiMin
  * is newer than us) or a major bump dropped what it relies on. */
-export const OIE_API_VERSION = '4.11.0'; // 4.11: connector connection-test overrides
+export const OIE_API_VERSION = '4.12.0'; // 4.12: Iterator helpers and step/rule editor contracts
 function parseApiVersion(v) {
     const [major, minor] = String(v == null ? '' : v).split('.');
     return { major: parseInt(major, 10) || 0, minor: parseInt(minor, 10) || 0 };

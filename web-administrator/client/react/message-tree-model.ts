@@ -8,11 +8,16 @@ interface MessageTreeNode {
     accessor: string;
     children: MessageTreeNode[];
     index?: number;
+    arrayIndex?: number;
+    declaration?: boolean;
+    wildcard?: boolean;
+    attribute?: boolean;
 }
 
 export interface MessageTreeRow {
     key: string;
     node: MessageTreeNode;
+    path: { node: MessageTreeNode; parent: MessageTreeRow['path'] } | null;
     source: MessageTreeNode;
     children: MessageTreeRow[];
     field: string;
@@ -30,28 +35,64 @@ interface Hl7Separators {
 }
 
 function escapeKey(key: string) {
-    return String(key).replace(/\\/g, '\\\\').replace(/'/g, '\\\'');
+    return String(key).replace(/\\/g, '\\\\').replace(/'/g, '\\\'').replace(/[\r\n\u2028\u2029]/g,
+        ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
-function xmlElementNode(element: Element, accessor: string, descriptions: Record<string, unknown> | null): MessageTreeNode {
+function repeatedPositions<T>(siblings: T[], keyOf: (sibling: T) => string) {
+    const groups = new Map<string, T[]>();
+    for (const sibling of siblings) {
+        const key = keyOf(sibling);
+        const group = groups.get(key);
+        if (group) group.push(sibling);
+        else groups.set(key, [sibling]);
+    }
+    const positions = new Map<T, number>();
+    for (const group of groups.values()) {
+        if (group.length > 1) group.forEach((sibling, i) => positions.set(sibling, i));
+    }
+    return positions;
+}
+
+function position(index?: number) {
+    return index === undefined ? '' : `[${index}]`;
+}
+
+function xmlElementNode(element: Element, accessor: string, suffix: string, descriptions: Record<string, unknown> | null,
+    wildcardBranch = false): MessageTreeNode {
     const children: MessageTreeNode[] = [];
-    for (const attr of element.attributes) {
+    const attributes = [...element.attributes];
+    // Stock Rhino's underlying XML DOM enumerates attributes by qualified name.
+    const ordinary = attributes.filter(attr => attr.name !== 'xmlns' && attr.prefix !== 'xmlns');
+    const attrPositions = repeatedPositions(ordinary.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+        attr => attr.localName);
+    for (const attr of attributes) {
+        let part: string;
+        const declaration = attr.name === 'xmlns' || attr.prefix === 'xmlns';
+        if (declaration) {
+            part = `.namespace('${attr.prefix ? escapeKey(attr.localName) : ''}')`;
+        } else if (attr.prefix) {
+            part = `.@*::['${escapeKey(attr.localName)}']` + position(attrPositions.get(attr));
+        } else part = `['@${escapeKey(attr.name)}']`;
         children.push({
             label: `@${attr.name}`, name: `@${attr.name}`, desc: '', value: attr.value,
-            accessor: `${accessor}['@${escapeKey(attr.name)}'].toString()`, children: []
+            accessor: accessor + part + suffix, declaration, wildcard: !!attr.prefix, attribute: true, children: []
         });
     }
     const childElements = [...element.children];
-    const counts: Record<string, number> = Object.create(null);
-    for (const child of childElements) counts[child.tagName] = (counts[child.tagName] || 0) + 1;
-    const seen: Record<string, number> = Object.create(null);
+    const exactPositions = repeatedPositions(childElements, child => (child.namespaceURI ?? '') + '\0' + child.localName);
+    const wildcardPositions = repeatedPositions(childElements, child => child.localName);
     for (const child of childElements) {
-        const index = seen[child.tagName] || 0;
-        seen[child.tagName] = index + 1;
-        let childAcc = `${accessor}['${escapeKey(child.tagName)}']`;
-        if (counts[child.tagName] > 1) childAcc += `[${index}]`;
-        const node = xmlElementNode(child, childAcc, descriptions);
-        if (counts[child.tagName] > 1) node.index = index;
+        // Swing starts wildcarding descendants at a non-root default namespace
+        // declaration. A prefixed element alone does not change its descendants.
+        const childBranch = wildcardBranch || child.hasAttribute('xmlns');
+        const wildcard = childBranch || !!child.prefix;
+        const key = `['${escapeKey(child.localName)}']`;
+        const index = exactPositions.get(child);
+        const part = wildcard ? '.*::' + key + position(wildcardPositions.get(child)) : key + position(index);
+        const node = xmlElementNode(child, accessor + part, suffix, descriptions, childBranch);
+        node.wildcard = wildcard;
+        if (index !== undefined) node.index = index;
         children.push(node);
     }
     const directText = Array.from(element.childNodes)
@@ -63,7 +104,7 @@ function xmlElementNode(element: Element, accessor: string, descriptions: Record
     const description = descriptions && Object.hasOwn(descriptions, element.tagName) ? descriptions[element.tagName] : null;
     const desc = typeof description === 'string' ? description : '';
     const label = desc ? `${element.tagName} (${desc})` : element.tagName;
-    return { label, name: element.tagName, desc, value: text, accessor: `${accessor}.toString()`, children };
+    return { label, name: element.tagName, desc, value: text, accessor: accessor + suffix, children };
 }
 
 export function xmlTree(text: string, varName: string, meta?: Record<string, unknown> | null) {
@@ -73,7 +114,7 @@ export function xmlTree(text: string, varName: string, meta?: Record<string, unk
         || !doc.documentElement) throw new Error('Invalid XML');
     // The E4X root element is the msg/tmp variable itself.
     const descriptions = meta?.descriptions as Record<string, unknown> | undefined;
-    const root = xmlElementNode(doc.documentElement, varName, descriptions ?? null);
+    const root = xmlElementNode(doc.documentElement, varName, varName === 'msg' ? '.toString()' : '', descriptions ?? null);
     // Label the root with the message type/version/description (e.g.
     // "OML-O21 (2.5.1) (Laboratory Order)") while keeping its accessor.
     if (typeof meta?.root === 'string' && meta.root) root.label = meta.root;
@@ -84,7 +125,7 @@ function jsonValueNode(label: string, value: unknown, accessor: string): Message
     if (Array.isArray(value)) {
         return {
             label, name: label, desc: '', value: null, accessor,
-            children: value.map((item, i) => jsonValueNode(`[${i}]`, item, `${accessor}[${i}]`))
+            children: value.map((item, i) => ({ ...jsonValueNode(`[${i}]`, item, `${accessor}[${i}]`), arrayIndex: i }))
         };
     }
     if (value && typeof value === 'object') {
@@ -144,13 +185,13 @@ function joinedValue(node: MessageTreeNode, seps: Hl7Separators | null): string 
 // The non-strict HL7 v2 serializer stores every simple field as a lone `.1`
 // component. Such a field is one row that reads, drags and maps that component.
 // Segments (no dot) and strict-parser components (HD.1) keep their own rows.
-function treeRow(node: MessageTreeNode, key: string, seps: Hl7Separators | null, top: boolean): MessageTreeRow {
+function treeRow(node: MessageTreeNode, key: string, seps: Hl7Separators | null, top: boolean, path: MessageTreeRow['path']): MessageTreeRow {
     const only = seps && node.name.includes('.') && node.children.length === 1 ? node.children[0] : null;
     const source = only && !only.children.length && only.name === `${node.name}.1` ? only : node;
-    const children = source === node ? node.children.map((c, i) => treeRow(c, `${key}/${i}`, seps, false)) : [];
+    const children = source === node ? node.children.map((c, i) => treeRow(c, `${key}/${i}`, seps, false, { node: c, parent: path })) : [];
     const joined = source.value == null && source.children.length ? joinedValue(source, seps) : null;
     const row: MessageTreeRow = {
-        key, node, source, children,
+        key, node, source, children, path,
         field: node.index == null ? node.name : `${node.name}[${node.index}]`,
         desc: node.desc || source.desc || '',
         value: joined ?? source.value,
@@ -165,7 +206,7 @@ function treeRow(node: MessageTreeNode, key: string, seps: Hl7Separators | null,
 export function messageRows(root: MessageTreeNode, side: string, hl7: boolean) {
     const seps = hl7 ? hl7Separators(root) : null;
     const nodes = root.children.length && root.value == null ? root.children : [root];
-    return nodes.map((node, i) => treeRow(node, `${side}/${i}`, seps, true));
+    return nodes.map((node, i) => treeRow(node, `${side}/${i}`, seps, true, node === root ? null : { node, parent: null }));
 }
 
 export function branchKeys(rows: MessageTreeRow[], out = new Set<string>()) {
