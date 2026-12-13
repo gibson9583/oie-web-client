@@ -21,14 +21,14 @@
 
 import { withEditorSave } from '../save-lock.js';
 import { loadConfigurationMapImport, serializeConfigurationMap } from './configuration-map-import.js';
-import { useState, useEffect, useRef, useReducer, useMemo, type CSSProperties } from 'react';
+import { useState, useEffect, useRef, useReducer, useMemo, useSyncExternalStore, type CSSProperties } from 'react';
 import { h, icon, toast, taskButton, confirmDialog, promptDialog, modal, field, textInput, checkbox, saveFile, pickFile, contextMenu, createCodeEditor } from '@oie/web-ui';
 import { registerUnsavedCheck } from '../../core/unsaved.js';
 import { detectType } from '../../core/content-highlight.js';
 import { captureEngineSession } from '../../core/engine-fetch.js';
 import api from '@oie/web-api';
 import { platform } from '@oie/web-shell';
-import { getPref, setPrefs, resetPrefs, PREF_DEFAULTS, DASHBOARD_REFRESH_SECONDS } from '../../core/prefs.js';
+import { getPref, setPrefs, resetPrefs, onPrefsChange, PREF_DEFAULTS, DASHBOARD_REFRESH_SECONDS } from '../../core/prefs.js';
 import { checkImportVersionFromDoc } from '../../core/import-guard.js';
 import { setTheme, setTableDensity, setFontUi, setFontMono, FONT_UI_OPTIONS, FONT_MONO_OPTIONS, getState, setState } from '../../core/store.js';
 import { ViewTasks, mountReact } from '../mount.jsx';
@@ -665,6 +665,9 @@ function channelIdNamePairs(raw: any) {
 
 function AdministratorTab({ ctx }: any) {
     const current = useSettingsSession();
+    // The attachment chooser can change this in another tab. Keep only an
+    // explicit edit in the form so unrelated saves never replay an old value.
+    const showChooser = useSyncExternalStore(onPrefsChange, () => getPref('messageBrowserShowAttachmentTypeDialog') !== false);
     const [form, setForm] = useState<any>(null);
     const patch = (p: any) => setForm((f: any) => ({ ...f, ...p }));
     const loadSequence = useRef(0);
@@ -683,7 +686,6 @@ function AdministratorTab({ ctx }: any) {
             msgPageSize: String(Number(getPref('messagePageSize')) || PREF_DEFAULTS.messagePageSize),
             evtPageSize: String(Number(getPref('eventPageSize')) || PREF_DEFAULTS.eventPageSize),
             formatMsgs: getPref('formatMessages') !== false,
-            showAttachmentTypeDialog: getPref('messageBrowserShowAttachmentTypeDialog') !== false,
             confirmReprocess: getPref('confirmReprocessRemove') !== false,
             showIteratorDialog: getPref('filterTransformerShowIteratorDialog') !== false,
             importLibs: yesNoAskValue(getPref('importLibrariesWithChannels')),
@@ -729,7 +731,7 @@ function AdministratorTab({ ctx }: any) {
             messagePageSize: Number(f.msgPageSize),
             eventPageSize: Number(f.evtPageSize),
             formatMessages: f.formatMsgs,
-            messageBrowserShowAttachmentTypeDialog: f.showAttachmentTypeDialog,
+            ...(f.showAttachmentTypeDialog !== undefined && { messageBrowserShowAttachmentTypeDialog: f.showAttachmentTypeDialog }),
             confirmReprocessRemove: f.confirmReprocess,
             filterTransformerShowIteratorDialog: f.showIteratorDialog,
             importLibrariesWithChannels: f.importLibs,
@@ -741,6 +743,7 @@ function AdministratorTab({ ctx }: any) {
             fontUi: f.fontUi,
             fontMono: f.fontMono
         });
+        if (f.showAttachmentTypeDialog !== undefined) patch({ showAttachmentTypeDialog: undefined });
         setTheme(f.theme);
         setTableDensity(f.tableDensity);   // takes effect now, like the theme
         setFontUi(f.fontUi);
@@ -846,7 +849,8 @@ function AdministratorTab({ ctx }: any) {
                     </PrefRow>
                     <PrefRow label="Message browser attachment type dialog">
                         <div title="Show the viewer chooser for every attachment. Choose No to hide it when the MIME type matches a viewer.">
-                            <YesNo value={form.showAttachmentTypeDialog} onChange={(v: boolean) => patch({ showAttachmentTypeDialog: v })} />
+                            <YesNo value={form.showAttachmentTypeDialog ?? showChooser}
+                                onChange={(v: boolean) => patch({ showAttachmentTypeDialog: v === showChooser ? undefined : v })} />
                         </div>
                     </PrefRow>
                     <PrefRow label="Reprocess/remove messages confirmation">

@@ -931,39 +931,87 @@ test('automatic viewer preference is shared by matching files but isolated by en
     await expect(boxes).toHaveCount(0);
 });
 
+const viewerFixtures = {
+    ...MESSAGE_FIXTURES,
+    [`GET ${attachmentPath}`]: { list: { attachment: [{ id: 'report', type: 'text/plain' }] } },
+    [`GET ${attachmentPath}/report`]: { content: Buffer.from('delivery report').toString('base64') }
+};
+
+async function openAdministrator(page: Page) {
+    await page.goto('/settings?tab=administrator');
+    await expect(page.locator('select', { hasText: 'Server Default' })).toBeEnabled();
+}
+
+async function saveAdministrator(page: Page) {
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.locator('.toast-msg', { hasText: 'Preferences saved' })).toBeVisible();
+}
+
 test('Administrator can save and reset the attachment chooser preference', async ({ page }) => {
-    const file = { id: 'report', type: 'text/plain' };
-    await mockEngine(page, {
-        ...MESSAGE_FIXTURES,
-        [`GET ${attachmentPath}`]: { list: { attachment: [file] } },
-        [`GET ${attachmentPath}/report`]: { ...file, content: Buffer.from('delivery report').toString('base64') }
-    });
+    await mockEngine(page, viewerFixtures);
     await openAttachments(page);
     await page.getByRole('checkbox', { name: alwaysChoose }).check();
     const row = page.getByText('Message browser attachment type dialog', { exact: true }).locator('..');
     const show = row.getByRole('radio', { name: 'Yes' });
     const hide = row.getByRole('radio', { name: 'No' });
-    const settings = async () => {
-        await page.goto('/settings?tab=administrator');
-        await expect(page.locator('select', { hasText: 'Server Default' })).toBeEnabled();
-    };
-    const save = async () => {
-        await page.getByRole('button', { name: 'Save', exact: true }).click();
-        await expect(page.locator('.toast-msg', { hasText: 'Preferences saved' })).toBeVisible();
-    };
-    await settings();
+    await openAdministrator(page);
     await expect(hide).toBeChecked();
     await show.check();
-    await save();
+    await saveAdministrator(page);
     await openAttachments(page);
     await expect(page.getByRole('checkbox', { name: alwaysChoose })).not.toBeChecked();
-    await settings();
+    await openAdministrator(page);
     await hide.check();
-    await save();
-    await settings();
+    await saveAdministrator(page);
+    await openAdministrator(page);
     await expect(hide).toBeChecked();
     await page.getByRole('button', { name: 'Restore Defaults', exact: true }).click();
     await expect(show).toBeChecked();
     await openAttachments(page);
     await expect(page.getByRole('checkbox', { name: alwaysChoose })).not.toBeChecked();
+});
+
+test('an older attachment tab preserves newer confirmation and page size preferences', async ({ page, context }) => {
+    const settings = await context.newPage();
+    await mockEngine(page, viewerFixtures);
+    await mockEngine(settings);
+    const confirmation = settings.getByText('Reprocess/remove messages confirmation', { exact: true }).locator('..');
+    await openAdministrator(settings);
+    await confirmation.getByRole('radio', { name: 'No' }).check();
+    await saveAdministrator(settings);
+    await openAttachments(page);
+    const automatic = page.getByRole('checkbox', { name: alwaysChoose });
+    await expect(automatic).not.toBeChecked();
+
+    await openAdministrator(settings);
+    await confirmation.getByRole('radio', { name: 'Yes' }).check();
+    const size = settings.getByRole('spinbutton', { name: 'Message browser page size' });
+    await size.fill('197');
+    await saveAdministrator(settings);
+    await automatic.check();
+    await openAdministrator(settings);
+    await expect(confirmation.getByRole('radio', { name: 'Yes' })).toBeChecked();
+    await expect(size).toHaveValue('197');
+});
+
+for (const tab of ['Dashboard', 'Administrator']) test(`an older ${tab} tab preserves a newer automatic viewer choice`, async ({ page, context }) => {
+    const other = await context.newPage();
+    await mockEngine(page, viewerFixtures);
+    await mockEngine(other);
+    const cards = other.getByRole('button', { name: 'Card view', exact: true });
+    if (tab === 'Administrator') {
+        await openAdministrator(other);
+        await other.getByRole('spinbutton', { name: 'Message browser page size' }).fill('197');
+    } else {
+        await other.goto('/dashboard');
+        await expect(cards).toBeVisible();
+    }
+    await openAttachments(page);
+    await page.getByRole('checkbox', { name: alwaysChoose }).check();
+    if (tab === 'Administrator') await saveAdministrator(other);
+    else await cards.click();
+
+    await openAttachments(page);
+    await expect(page.getByRole('button', { name: 'Open with…' })).toBeVisible();
+    if (tab === 'Administrator') await expect(page.getByRole('spinbutton', { name: 'Page Size', exact: true })).toHaveValue('197');
 });

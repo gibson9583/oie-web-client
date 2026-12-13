@@ -97,7 +97,7 @@ export const PREF_DEFAULTS: PrefValues = {
 
 const listeners = new Set<() => void>();
 
-/** Observe same-window preference edits, including resets. */
+/** Observe preference edits in this window and other tabs, including resets. */
 export function onPrefsChange(listener: () => void): () => void {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
@@ -106,16 +106,28 @@ export function onPrefsChange(listener: () => void): () => void {
 let cache: Record<string, any> | null = null;
 let cacheKey: string | null = null;   // storageKey the cache belongs to; re-reads when the server namespace changes
 
-function all(): Record<string, any> {
+// Keep changes made while storage was unavailable across subsequent merges.
+let unsaved: Record<string, any> | null = null;
+
+function all(refresh = false): Record<string, any> {
     const key = storageKey();
-    if (cache && cacheKey === key) return cache;
-    let next: Record<string, any>;
-    try { next = { ...PREF_DEFAULTS, ...JSON.parse(localStorage.getItem(key) || '{}') }; }
-    catch { next = { ...PREF_DEFAULTS }; }
-    cache = next;
-    cacheKey = key;
-    return next;
+    if (cacheKey !== key) {
+        cacheKey = key;
+        cache = unsaved = null;
+    }
+    if (cache && !refresh) return cache;
+    let stored: Record<string, any> | null;
+    try { stored = JSON.parse(localStorage.getItem(key) || '{}'); }
+    catch { stored = cache; }
+    cache = { ...PREF_DEFAULTS, ...stored, ...unsaved };
+    return cache;
 }
+
+if (typeof window !== 'undefined') window.addEventListener?.('storage', event => {
+    if (event.key !== null && event.key !== storageKey()) return;
+    all(true);
+    for (const listener of listeners) listener();
+});
 
 /** Read one preference (falls back to its default). */
 export function getPref(key: string): any {
@@ -125,9 +137,12 @@ export function getPref(key: string): any {
 
 /** Merge and persist a set of preferences. */
 export function setPrefs(obj: Partial<PrefValues> & Record<string, any>): void {
-    cache = { ...all(), ...obj };
-    cacheKey = storageKey();
-    try { localStorage.setItem(storageKey(), JSON.stringify(cache)); } catch { /* private mode */ }
+    // A storage event from another tab may still be queued when we save.
+    cache = { ...all(true), ...obj };
+    try {
+        localStorage.setItem(storageKey(), JSON.stringify(cache));
+        unsaved = null;
+    } catch { unsaved = { ...unsaved, ...obj }; }
     for (const listener of listeners) listener();
 }
 
@@ -135,6 +150,9 @@ export function setPrefs(obj: Partial<PrefValues> & Record<string, any>): void {
 export function resetPrefs(): void {
     cache = { ...PREF_DEFAULTS };
     cacheKey = storageKey();
-    try { localStorage.removeItem(storageKey()); } catch { /* private mode */ }
+    try {
+        localStorage.removeItem(cacheKey);
+        unsaved = null;
+    } catch { unsaved = cache; }
     for (const listener of listeners) listener();
 }
