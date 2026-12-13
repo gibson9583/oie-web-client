@@ -294,7 +294,7 @@ function accessorDragProps(dragRef: AccessorDragRef, getText: AccessorText, addT
 
 type TreeAccessorSource = { accessor: string; declaration?: boolean; wildcard?: boolean; attribute?: boolean };
 
-function treeMessageSegment(source: TreeAccessorSource, ancestors: any[]): string {
+function treeMessageSegment(source: TreeAccessorSource, ancestors: any[], transformer?: Record<string, any>): string {
     if (source.declaration) {
         toast('A namespace declaration cannot be assigned by a Message Builder.', 'warn');
         return '';
@@ -306,7 +306,7 @@ function treeMessageSegment(source: TreeAccessorSource, ancestors: any[]): strin
         return '';
     }
     const raw = source.accessor.replace(/\.toString\(\)$/, '');
-    const target = treeWritePath(raw, ancestors);
+    const target = treeWritePath(raw, ancestors, transformer);
     if (target === null) {
         toast('The Iterator uses a different selector for this repeating field. Enter its indexed Message Segment manually.', 'warn');
         return '';
@@ -1988,7 +1988,7 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
             if (iterator && !created && (!pathOf(iterator, elementsRef.current) || !isIteratorType(iterator.__type))) return;
             const scope = !iterator ? [] : created ? [...ancestors, iterator]
                 : [...iteratorAncestors(pathOf(iterator, elementsRef.current)), iterator];
-            if (writeSource && iterator && !treeMessageSegment(writeSource, scope)) return;
+            if (writeSource && iterator && !treeMessageSegment(writeSource, scope, transformer)) return;
             if (typeId === ElementType.Mapper) {
                 el.name = el.variable = availableMapperKey(channel, el.variable, elementsRef.current, scope[0]);
             }
@@ -2142,8 +2142,8 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
                 const segment = event.target instanceof Element && event.target.closest('[data-message-segment]');
                 const raw = source.accessor.replace(/\.toString\(\)$/, '');
                 const ancestors = iteratorAncestors(selectedPathRef.current || []);
-                if (segment) return treeMessageSegment(source, ancestors);
-                return rewriteIteratorExpression(treeDragModifier(event) ? raw : source.accessor, ancestors, true);
+                if (segment) return treeMessageSegment(source, ancestors, transformer);
+                return rewriteIteratorExpression(treeDragModifier(event) ? raw : source.accessor, ancestors, true, transformer);
             },
             referenceRefreshRef,
             getVariables: () => {

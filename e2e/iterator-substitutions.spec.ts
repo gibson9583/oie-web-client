@@ -882,21 +882,25 @@ test('filter Iterator options survive a save and drive the generated predicate',
     await expect(script).toHaveValue(/var _iterator_flag_0 = false;[\s\S]*if \(\s*\(function[\s\S]*_iterator_flag_0 = true; }/);
 });
 
-test('a modified inbound tree drop saves a writable Message Builder target', async ({ page }) => {
-    const builder = { type: BUILDER, name: 'Write observation', messageSegment: '', mapping: "'new'", defaultValue: '', replacements: '' };
-    const save = await openEditor(page, [iterator('Observations', 'i', [builder])], 'transformer',
-        '<m><OBX><value>one</value></OBX><OBX><value>two</value></OBX></m>');
-    await row(page, builder.name).locator('td.num').click();
-    await page.getByRole('tab', { name: 'Message Trees' }).click();
-    const tree = page.getByRole('region', { name: 'Inbound message tree (msg)' });
-    await tree.getByRole('row').filter({ has: page.getByText('OBX[0]', { exact: true }) }).locator('.twisty').click();
-    const source = tree.getByRole('row').filter({ has: page.getByText('value', { exact: true }) });
-    const transfer = await page.evaluateHandle(() => new DataTransfer());
-    await source.dispatchEvent('dragstart', { dataTransfer: transfer });
-    const segment = page.locator('.step-editor-fill .field:has(label:text-is("Message Segment")) input');
-    await segment.dispatchEvent('drop', { dataTransfer: transfer, altKey: true });
-    expect(children(await save(), 'Observations')[BUILDER][0].messageSegment).toBe(PREFIX + "[i]['value']");
-});
+for (const [prefix, bound] of [[PREFIX, PREFIX + "[i]['value']"], [PREFIX + "['value']", PREFIX + "['value'][i]"]]) {
+    test(`a modified inbound tree drop saves a writable Message Builder target under ${prefix}`, async ({ page }) => {
+        const builder = { type: BUILDER, name: 'Write observation', messageSegment: '', mapping: "'new'", defaultValue: '', replacements: '' };
+        const save = await openEditor(page, [iterator('Observations', 'i', [builder], [prefix])], 'transformer',
+            '<m><OBX><value><text>one</text></value></OBX><OBX><value><text>two</text></value></OBX></m>');
+        await row(page, builder.name).locator('td.num').click();
+        await page.getByRole('tab', { name: 'Message Trees' }).click();
+        const tree = page.getByRole('region', { name: 'Inbound message tree (msg)' });
+        for (const name of ['OBX[0]', 'value']) {
+            await tree.getByRole('row').filter({ has: page.getByText(name, { exact: true }) }).locator('.twisty').click();
+        }
+        const source = tree.getByRole('row').filter({ has: page.getByText('text', { exact: true }) });
+        const transfer = await page.evaluateHandle(() => new DataTransfer());
+        await source.dispatchEvent('dragstart', { dataTransfer: transfer });
+        const segment = page.locator('[data-message-segment]');
+        await segment.dispatchEvent('drop', { dataTransfer: transfer, altKey: true });
+        expect(children(await save(), 'Observations')[BUILDER][0].messageSegment).toBe(bound + "['text']");
+    });
+}
 
 test('a Message Builder preview creates missing output objects and XML segments inside its Iterator', async ({ page }) => {
     await page.route('**/vendor/monaco/**', route => route.abort());
@@ -1000,20 +1004,22 @@ for (const kind of ['filter', 'transformer']) {
     });
 }
 
-test('dropping a repeated tree field into an existing Mapper uses the receiving Iterator', async ({ page }) => {
-    const save = await openEditor(page, [iterator('Observations', 'i', [mapper()])], 'transformer',
-        '<m><OBX><value>one</value></OBX><OBX><value>two</value></OBX></m>');
-    await row(page, 'Observation').locator('td.num').click();
-    await page.getByRole('tab', { name: 'Message Trees' }).click();
-    const tree = page.getByRole('region', { name: 'Inbound message tree (msg)' });
-    await tree.getByRole('row').filter({ has: page.getByText('OBX[0]', { exact: true }) }).locator('.twisty').click();
-    const field = page.locator('.step-editor-fill .field:has(label:text-is("Mapping")) input');
-    await field.fill('');
-    await tree.getByRole('row').filter({ has: page.getByText('value', { exact: true }) }).dragTo(field);
-    const expression = PREFIX + "[i]['value'].toString()";
-    await expect(field).toHaveValue(expression);
-    expect(children(await save(), 'Observations')[MAPPER][0].mapping).toBe(expression);
-});
+for (const [prefix, bound] of [[PREFIX, PREFIX + "[i]['value']"], [PREFIX + "['value']", PREFIX + "['value'][i]"]]) {
+    test(`dropping a repeated tree field into an existing Mapper uses the Iterator over ${prefix}`, async ({ page }) => {
+        const save = await openEditor(page, [iterator('Observations', 'i', [mapper()], [prefix])], 'transformer',
+            '<m><OBX><value>one</value></OBX><OBX><value>two</value></OBX></m>');
+        await row(page, 'Observation').locator('td.num').click();
+        await page.getByRole('tab', { name: 'Message Trees' }).click();
+        const tree = page.getByRole('region', { name: 'Inbound message tree (msg)' });
+        await tree.getByRole('row').filter({ has: page.getByText('OBX[0]', { exact: true }) }).locator('.twisty').click();
+        const field = page.locator('.step-editor-fill .field:has(label:text-is("Mapping")) input');
+        await field.fill('');
+        await tree.getByRole('row').filter({ has: page.getByText('value', { exact: true }) }).dragTo(field);
+        const expression = bound + '.toString()';
+        expect(children(await save(), 'Observations')[MAPPER][0].mapping).toBe(expression);
+        await expect(field).toHaveValue(expression);
+    });
+}
 
 test('an ambiguous prefix returned by 4.6.0 never matches unrelated Mapper fields', async ({ page }) => {
     const parent = iterator('Observations');

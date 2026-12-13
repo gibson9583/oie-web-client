@@ -240,9 +240,9 @@ function overlapsRepeatedTreeAncestor(path: string, prefix: string): boolean {
     return differentSelector;
 }
 
-export function treeWritePath(path: string, ancestors: Element[]): string | null {
+export function treeWritePath(path: string, ancestors: Element[], transformer?: Element): string | null {
     for (const iterator of ancestors) {
-        const scoped = rewriteIteratorIndex(path, iterator, true);
+        const scoped = rewriteIteratorIndex(path, iterator, true, { transformer });
         if (scoped === path && path.includes('.*::[')) {
             const prefixes = [...iteratorPrefixes(iterator), iterator.properties?.target];
             if (prefixes.some(prefix => typeof prefix === 'string' && overlapsRepeatedTreeAncestor(path, prefix.trim()))) return null;
