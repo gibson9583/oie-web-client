@@ -32,7 +32,7 @@ import { describeTargets } from '../action-targets.js';
  * (which otherwise resets the banner to the static route title).
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import * as Collapsible from '@radix-ui/react-collapsible';
@@ -44,7 +44,7 @@ import type { Hl7Descriptions } from '../../core/content-highlight.js';
 import { formatSentProperties } from '../../core/sent-format.js';
 import { mapNode, mappingEntries, messageIdString, sourceMessageReferences, parseResponse, toDisplayString } from '../../core/xstream.js';
 import { routeUrl } from '../../core/deployment.js';
-import { getPref, PREF_DEFAULTS } from '../../core/prefs.js';
+import { getPref, onPrefsChange, PREF_DEFAULTS, setPrefs } from '../../core/prefs.js';
 import { serializeTemplate } from '../../core/serialize.js';
 import type { SerializedTemplate } from '../../core/serialize.js';
 import { parseMessageDocument } from '../../core/message-xml.js';
@@ -1463,6 +1463,34 @@ function AttachmentFallback({ channelId, message, attachment }: any) {
 
 type AttachmentGroup = { automatic?: AttachmentViewer; attachments: OieObject[] };
 
+/* The checkbox is shared across attachments and the separate dialog root.
+   Once shown, keep this chooser open for the rest of the view so changing
+   the default never hides an override already in use. */
+function AttachmentChooser({ matched, children }: { matched: boolean; children: ReactNode }) {
+    const showChooser = useSyncExternalStore(onPrefsChange, () => getPref('messageBrowserShowAttachmentTypeDialog') !== false);
+    const [expanded, setExpanded] = useState(showChooser);
+    useEffect(() => {
+        if (showChooser) setExpanded(true);
+    }, [showChooser]);
+
+    if (!matched) return <>{children}</>;
+    if (!expanded) {
+        return <button type="button" className="btn btn-sm" onClick={() => setExpanded(true)}>Open with…</button>;
+    }
+    return (
+        <>
+            {children}
+            <label className="check" title="Hide the chooser for future MIME matches. You can change this in Settings → Administrator.">
+                <input type="checkbox" checked={!showChooser} onChange={e => {
+                    try { captureEngineSession(); } catch { return; }
+                    setPrefs({ messageBrowserShowAttachmentTypeDialog: !e.target.checked });
+                }} />
+                Always choose viewer automatically from MIME type
+            </label>
+        </>
+    );
+}
+
 /* Keep the choice local to this block and this open tab/dialog. A grouped
    viewer always gets the same representative attachment. Only a manual
    single-attachment viewer uses the selected fragment. */
@@ -1481,21 +1509,23 @@ function AttachmentBlock({ platform, channelId, message, group, choices }: {
         <div className="mt-[13px]">
             {choices.size > 0 && (
                 <div className="flex flex-wrap items-center gap-2 text-text-dim">
-                    <label className="inline-flex items-center max-w-full gap-2 whitespace-nowrap">
-                        Open with
-                        <select className="min-w-0" value={manual?.id ?? ''} onChange={e => setChoice(e.target.value)}>
-                            <option value="">{automatic?.handleMultiple ? 'Automatic (whole message)' : 'Automatic'}</option>
-                            {Array.from(choices.values(), v => <option key={v.id} value={v.id}>{v.manualLabel}</option>)}
-                        </select>
-                    </label>
-                    {attachments.length > 1 && (
+                    <AttachmentChooser matched={!!automatic}>
                         <label className="inline-flex items-center max-w-full gap-2 whitespace-nowrap">
-                            Attachment
-                            <select className="min-w-0" value={displayValue(target.id)} onChange={e => setTargetId(e.target.value)}>
-                                {attachments.map(a => <option key={displayValue(a.id)} value={displayValue(a.id)}>{displayValue(a.id)}</option>)}
+                            Open with
+                            <select className="min-w-0" value={manual?.id ?? ''} onChange={e => setChoice(e.target.value)}>
+                                <option value="">{automatic?.handleMultiple ? 'Automatic (whole message)' : 'Automatic'}</option>
+                                {Array.from(choices.values(), v => <option key={v.id} value={v.id}>{v.manualLabel}</option>)}
                             </select>
                         </label>
-                    )}
+                        {attachments.length > 1 && (
+                            <label className="inline-flex items-center max-w-full gap-2 whitespace-nowrap">
+                                Attachment
+                                <select className="min-w-0" value={displayValue(target.id)} onChange={e => setTargetId(e.target.value)}>
+                                    {attachments.map(a => <option key={displayValue(a.id)} value={displayValue(a.id)}>{displayValue(a.id)}</option>)}
+                                </select>
+                            </label>
+                        )}
+                    </AttachmentChooser>
                     {viewer && <span className="truncate">{displayValue(target.type)}{attachments.length === 1 && ` · ${displayValue(target.id)}`}</span>}
                 </div>
             )}

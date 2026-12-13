@@ -683,6 +683,7 @@ function AdministratorTab({ ctx }: any) {
             msgPageSize: String(Number(getPref('messagePageSize')) || PREF_DEFAULTS.messagePageSize),
             evtPageSize: String(Number(getPref('eventPageSize')) || PREF_DEFAULTS.eventPageSize),
             formatMsgs: getPref('formatMessages') !== false,
+            showAttachmentTypeDialog: getPref('messageBrowserShowAttachmentTypeDialog') !== false,
             confirmReprocess: getPref('confirmReprocessRemove') !== false,
             showIteratorDialog: getPref('filterTransformerShowIteratorDialog') !== false,
             importLibs: yesNoAskValue(getPref('importLibrariesWithChannels')),
@@ -728,6 +729,7 @@ function AdministratorTab({ ctx }: any) {
             messagePageSize: Number(f.msgPageSize),
             eventPageSize: Number(f.evtPageSize),
             formatMessages: f.formatMsgs,
+            messageBrowserShowAttachmentTypeDialog: f.showAttachmentTypeDialog,
             confirmReprocessRemove: f.confirmReprocess,
             filterTransformerShowIteratorDialog: f.showIteratorDialog,
             importLibrariesWithChannels: f.importLibs,
@@ -841,6 +843,11 @@ function AdministratorTab({ ctx }: any) {
                     </PrefRow>
                     <PrefRow label="Format text in message browser">
                         <YesNo value={form.formatMsgs} onChange={(v: any) => patch({ formatMsgs: v })} />
+                    </PrefRow>
+                    <PrefRow label="Message browser attachment type dialog">
+                        <div title="Show the viewer chooser for every attachment. Choose No to hide it when the MIME type matches a viewer.">
+                            <YesNo value={form.showAttachmentTypeDialog} onChange={(v: boolean) => patch({ showAttachmentTypeDialog: v })} />
+                        </div>
                     </PrefRow>
                     <PrefRow label="Reprocess/remove messages confirmation">
                         <YesNo value={form.confirmReprocess} onChange={(v: any) => patch({ confirmReprocess: v })} />

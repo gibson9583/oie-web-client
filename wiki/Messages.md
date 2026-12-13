@@ -42,6 +42,12 @@ choose an installed viewer such as Text, Image, or PDF. Choose **Automatic**
 to return to MIME detection. The choice applies only to the current view and
 leaves the stored attachment unchanged.
 
+When a viewer matches, check **Always choose viewer automatically from MIME type**
+to hide the chooser on future matches. The web client saves this preference
+immediately for your account and engine in this browser. Your current viewer
+stays open. Choose **Open with…** to override a match or clear the checkbox.
+If no viewer matches, the chooser stays visible.
+
 If you choose **Text Viewer** and the stored content is Base64, use
 **Decode Base64 Data** to switch between the decoded text and the stored
 value. Readable UTF-8 text opens decoded by default.

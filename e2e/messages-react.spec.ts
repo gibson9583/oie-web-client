@@ -854,3 +854,116 @@ test('Open with lists only opted-in file viewers and recovers from a plugin rend
     await choice.selectOption('');
     await expect(page.getByText('Automatic note', { exact: true })).toBeVisible();
 });
+
+const alwaysChoose = 'Always choose viewer automatically from MIME type';
+
+test('matched attachments remember automatic viewing across surfaces and keep manual overrides available', async ({ page }) => {
+    const matched = { id: 'report', type: 'text/plain' };
+    const unknown = { id: 'untyped', type: 'application/octet-stream' };
+    let reads = 0;
+    await mockEngine(page, {
+        ...MESSAGE_FIXTURES,
+        [`GET ${attachmentPath}`]: { list: { attachment: [matched, unknown] } },
+        [`GET ${attachmentPath}/report`]: () => {
+            reads++;
+            return { ...matched, content: Buffer.from('delivery report').toString('base64') };
+        },
+        [`GET ${attachmentPath}/untyped`]: { ...unknown, content: Buffer.from('other report').toString('base64') }
+    });
+    await openAttachments(page);
+    const checkbox = page.getByRole('checkbox', { name: alwaysChoose });
+    const choices = page.getByRole('combobox', { name: /Open with/ });
+    await expect(choices).toHaveCount(2);
+    await expect(checkbox).not.toBeChecked();
+    await choices.first().selectOption('textviewer');
+    await expect(page.getByText('delivery report', { exact: true })).toBeVisible();
+    const initialReads = reads;
+    await checkbox.check();
+    await expect(choices.first()).toHaveValue('textviewer');
+    expect(reads).toBe(initialReads);
+
+    await page.goto(`/messages/${CID}`);
+    await page.getByRole('cell', { name: MESSAGE.messageId, exact: true }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'View Attachment', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: /Attachments — Message/ });
+    await expect(dialog.getByText('delivery report', { exact: true })).toBeVisible();
+    await expect(dialog.getByRole('checkbox', { name: alwaysChoose })).toHaveCount(0);
+    const inDialog = dialog.getByRole('combobox', { name: /Open with/ });
+    await expect(inDialog).toHaveCount(1);
+    await inDialog.selectOption('textviewer');
+    await expect(dialog.getByText('other report', { exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: /Open with/ }).click();
+    const automatic = dialog.getByRole('checkbox', { name: alwaysChoose });
+    await expect(automatic).toBeChecked();
+    await inDialog.first().selectOption('textviewer');
+    await automatic.uncheck();
+    await expect(inDialog.last()).toHaveValue('textviewer');
+    await openAttachments(page);
+    await expect(choices).toHaveCount(2);
+    await expect(checkbox).not.toBeChecked();
+});
+
+test('automatic viewer preference is shared by matching files but isolated by engine and user', async ({ page }) => {
+    const files = [{ id: 'first', type: 'text/plain' }, { id: 'second', type: 'text/plain' }];
+    let engine = 'e2e-server-1';
+    let user = 1;
+    await mockEngine(page, {
+        ...MESSAGE_FIXTURES,
+        'GET /server/id': () => engine,
+        'GET /users/current': () => ({ user: { id: user, username: user === 1 ? 'admin' : 'operator' } }),
+        [`GET ${attachmentPath}`]: { list: { attachment: files } },
+        [`GET ${attachmentPath}/*`]: { content: Buffer.from('attachment preview').toString('base64') }
+    });
+    const boxes = page.getByRole('checkbox', { name: alwaysChoose });
+    await openAttachments(page);
+    await boxes.first().check();
+    await expect(boxes.last()).toBeChecked();
+    user = 2;
+    await openAttachments(page);
+    await expect(boxes.first()).not.toBeChecked();
+    user = 1;
+    engine = 'another-engine';
+    await openAttachments(page);
+    await expect(boxes.first()).not.toBeChecked();
+    engine = 'e2e-server-1';
+    await openAttachments(page);
+    await expect(page.getByRole('button', { name: /Open with/ })).toHaveCount(2);
+    await expect(boxes).toHaveCount(0);
+});
+
+test('Administrator can save and reset the attachment chooser preference', async ({ page }) => {
+    const file = { id: 'report', type: 'text/plain' };
+    await mockEngine(page, {
+        ...MESSAGE_FIXTURES,
+        [`GET ${attachmentPath}`]: { list: { attachment: [file] } },
+        [`GET ${attachmentPath}/report`]: { ...file, content: Buffer.from('delivery report').toString('base64') }
+    });
+    await openAttachments(page);
+    await page.getByRole('checkbox', { name: alwaysChoose }).check();
+    const row = page.getByText('Message browser attachment type dialog', { exact: true }).locator('..');
+    const show = row.getByRole('radio', { name: 'Yes' });
+    const hide = row.getByRole('radio', { name: 'No' });
+    const settings = async () => {
+        await page.goto('/settings?tab=administrator');
+        await expect(page.locator('select', { hasText: 'Server Default' })).toBeEnabled();
+    };
+    const save = async () => {
+        await page.getByRole('button', { name: 'Save', exact: true }).click();
+        await expect(page.locator('.toast-msg', { hasText: 'Preferences saved' })).toBeVisible();
+    };
+    await settings();
+    await expect(hide).toBeChecked();
+    await show.check();
+    await save();
+    await openAttachments(page);
+    await expect(page.getByRole('checkbox', { name: alwaysChoose })).not.toBeChecked();
+    await settings();
+    await hide.check();
+    await save();
+    await settings();
+    await expect(hide).toBeChecked();
+    await page.getByRole('button', { name: 'Restore Defaults', exact: true }).click();
+    await expect(show).toBeChecked();
+    await openAttachments(page);
+    await expect(page.getByRole('checkbox', { name: alwaysChoose })).not.toBeChecked();
+});

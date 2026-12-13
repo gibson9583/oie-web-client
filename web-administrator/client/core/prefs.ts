@@ -37,6 +37,8 @@ export interface PrefValues {
     eventPageSize: number;
     /** pretty-print XML/JSON in the message browser by default */
     formatMessages: boolean;
+    /** show the viewer chooser even when an attachment's MIME type matches */
+    messageBrowserShowAttachmentTypeDialog: boolean;
     /** require the REPROCESSALL / remove confirmations */
     confirmReprocessRemove: boolean;
     /** ask whether message-tree additions should use an iterator */
@@ -75,6 +77,7 @@ export const PREF_DEFAULTS: PrefValues = {
     messagePageSize: 20,
     eventPageSize: 100,
     formatMessages: true,
+    messageBrowserShowAttachmentTypeDialog: true,
     confirmReprocessRemove: true,
     filterTransformerShowIteratorDialog: true,
     importLibrariesWithChannels: 'ask',

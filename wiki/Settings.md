@@ -33,6 +33,12 @@ Administrator preferences include:
 - table density;
 - theme, environment color, UI font, and data font.
 
+**Message browser attachment type dialog** controls the **Open with** chooser
+in the Attachments tab and the View Attachment dialog. Select **Yes** (the
+default) to show it every time, or **No** to show it only when no viewer
+matches the MIME type. Choose **Save** to apply the change. You can still
+select **Open with…** to override an automatic match.
+
 The preview renders pending table density, theme/color, UI typography, and
 monospaced table data before Save. Preferences are per user where supported;
 saved data-font changes also apply to code editors and other monospaced content.

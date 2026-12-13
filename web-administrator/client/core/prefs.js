@@ -30,6 +30,7 @@ export const PREF_DEFAULTS = {
     messagePageSize: 20,
     eventPageSize: 100,
     formatMessages: true,
+    messageBrowserShowAttachmentTypeDialog: true,
     confirmReprocessRemove: true,
     filterTransformerShowIteratorDialog: true,
     importLibrariesWithChannels: 'ask',
