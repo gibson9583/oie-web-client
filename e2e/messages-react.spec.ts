@@ -994,6 +994,34 @@ test('an older attachment tab preserves newer confirmation and page size prefere
     await expect(size).toHaveValue('197');
 });
 
+test('saving only the viewer setting preserves newer confirmations in an open message browser', async ({ page, context }) => {
+    const other = await context.newPage();
+    await mockEngine(page);
+    await mockEngine(other, viewerFixtures);
+    const confirmation = other.getByText('Reprocess/remove messages confirmation', { exact: true }).locator('..');
+    await openAdministrator(other);
+    await confirmation.getByRole('radio', { name: 'No' }).check();
+    await saveAdministrator(other);
+    await openAdministrator(page);
+
+    await openAdministrator(other);
+    await confirmation.getByRole('radio', { name: 'Yes' }).check();
+    await other.getByRole('spinbutton', { name: 'Message browser page size' }).fill('197');
+    await saveAdministrator(other);
+    await openAttachments(other);
+    const automatic = other.getByRole('checkbox', { name: alwaysChoose });
+    await expect(automatic).not.toBeChecked();
+
+    const viewer = page.getByText('Message browser attachment type dialog', { exact: true }).locator('..');
+    await viewer.getByRole('radio', { name: 'No' }).check();
+    await saveAdministrator(page);
+    await expect(automatic).toBeChecked();
+    await other.getByRole('button', { name: 'Remove Results', exact: true }).click();
+    await expect(other.getByRole('dialog', { name: 'Remove Results', exact: true })).toBeVisible();
+    await openAdministrator(page);
+    await expect(page.getByRole('spinbutton', { name: 'Message browser page size' })).toHaveValue('197');
+});
+
 for (const tab of ['Dashboard', 'Administrator']) test(`an older ${tab} tab preserves a newer automatic viewer choice`, async ({ page, context }) => {
     const other = await context.newPage();
     await mockEngine(page, viewerFixtures);

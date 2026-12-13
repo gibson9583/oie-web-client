@@ -678,10 +678,30 @@ function AdministratorTab({ ctx }: any) {
     const fontUiValue = (val: any) => (FONT_UI_OPTIONS.includes(val) ? val : 'inter');
     const fontMonoValue = (val: any) => (FONT_MONO_OPTIONS.includes(val) ? val : 'jetbrains');
 
+    const savedPrefs = useRef<Record<string, unknown>>({});
+    function localPreferences(f: any) {
+        return {
+            dashboardRefreshSeconds: Math.max(1, parseInt(f.dashRefresh, 10) || DASHBOARD_REFRESH_SECONDS),
+            messagePageSize: Number(f.msgPageSize),
+            eventPageSize: Number(f.evtPageSize),
+            formatMessages: f.formatMsgs,
+            confirmReprocessRemove: f.confirmReprocess,
+            filterTransformerShowIteratorDialog: f.showIteratorDialog,
+            importLibrariesWithChannels: f.importLibs,
+            exportLibrariesWithChannels: f.exportLibs,
+            newChannelDefault: f.newChannelDefault,
+            newAlertDefault: f.newAlertDefault,
+            showViewSwitch: f.showViewSwitch,
+            tableDensity: f.tableDensity,
+            fontUi: f.fontUi,
+            fontMono: f.fontMono
+        };
+    }
+
     async function load() {
         if (!current()) return;
         const sequence = ++loadSequence.current;
-        setForm({
+        const initial = {
             dashRefresh: String(getPref('dashboardRefreshSeconds') ?? ''),
             msgPageSize: String(Number(getPref('messagePageSize')) || PREF_DEFAULTS.messagePageSize),
             evtPageSize: String(Number(getPref('eventPageSize')) || PREF_DEFAULTS.eventPageSize),
@@ -699,7 +719,9 @@ function AdministratorTab({ ctx }: any) {
             fontMono: fontMonoValue(getPref('fontMono')),
             bgMode: 'loading',
             bgColor: '#2a75b2'
-        });
+        };
+        savedPrefs.current = localPreferences(initial);
+        setForm(initial);
         const [server, preference] = await Promise.all([
             api.server.publicSettings().catch(() => api.server.settings()).catch(() => null),
             userId != null ? api.users.getPreference(userId, 'backgroundColor', { raw: true }).catch(() => null) : null
@@ -726,23 +748,13 @@ function AdministratorTab({ ctx }: any) {
                 return false;
             }
         }
-        setPrefs({
-            dashboardRefreshSeconds: Math.max(1, parseInt(f.dashRefresh, 10) || DASHBOARD_REFRESH_SECONDS),
-            messagePageSize: Number(f.msgPageSize),
-            eventPageSize: Number(f.evtPageSize),
-            formatMessages: f.formatMsgs,
-            ...(f.showAttachmentTypeDialog !== undefined && { messageBrowserShowAttachmentTypeDialog: f.showAttachmentTypeDialog }),
-            confirmReprocessRemove: f.confirmReprocess,
-            filterTransformerShowIteratorDialog: f.showIteratorDialog,
-            importLibrariesWithChannels: f.importLibs,
-            exportLibrariesWithChannels: f.exportLibs,
-            newChannelDefault: f.newChannelDefault,
-            newAlertDefault: f.newAlertDefault,
-            showViewSwitch: f.showViewSwitch,
-            tableDensity: f.tableDensity,
-            fontUi: f.fontUi,
-            fontMono: f.fontMono
-        });
+        // Merge only edits since load or the last local save. Another tab
+        // may have changed untouched fields while this form was open.
+        const next = localPreferences(f);
+        const changes = Object.fromEntries(Object.entries(next).filter(([key, value]) => savedPrefs.current[key] !== value));
+        if (f.showAttachmentTypeDialog !== undefined) changes.messageBrowserShowAttachmentTypeDialog = f.showAttachmentTypeDialog;
+        setPrefs(changes);
+        savedPrefs.current = next;
         if (f.showAttachmentTypeDialog !== undefined) patch({ showAttachmentTypeDialog: undefined });
         setTheme(f.theme);
         setTableDensity(f.tableDensity);   // takes effect now, like the theme
