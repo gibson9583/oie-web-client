@@ -26,8 +26,9 @@ import { h, modal, toast, taskButton, icon } from '../core/ui.js';
 import { destinationMappingsFor } from '../core/mappings.js';
 import { createCodeEditor } from '../core/codeeditor.js';
 import * as api from '../core/api.js';
+import { CharsetSelect, HTTP_SENDER_CHARSETS } from './charset-select.js';
 import {
-    getPath, setPath, mapEntries, writeMapEntries, asBool,
+    CHARSETS, getPath, setPath, mapEntries, writeMapEntries, asBool,
     postConnectorProperties, successToast, apiErrorMessage
 } from './forms.js';
 import type { FormField } from './forms.js';
@@ -478,6 +479,12 @@ function FieldRow({ properties, field, onChange, repaint }: { properties: any; f
             );
             break;
         case 'select':
+            if (f.options === CHARSETS || f.options === HTTP_SENDER_CHARSETS) {
+                control = <CharsetSelect value={value} data-fkey={f.key} style={inputStyle} disabled={disabled}
+                    isSender={f.options === HTTP_SENDER_CHARSETS}
+                    onChange={e => set(e.target.value)} />;
+                break;
+            }
             control = (
                 <select value={value ?? ''} data-fkey={f.key} style={inputStyle} disabled={disabled}
                     onChange={(e) => set(f.numeric ? parseInt(e.target.value, 10) : e.target.value)}>
