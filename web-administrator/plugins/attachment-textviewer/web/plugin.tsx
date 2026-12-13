@@ -55,7 +55,7 @@ export function register(platform: Platform) {
                         if (manual) throw new Error('invalid Base64 attachment content');
                         // Automatic viewing has historically shown plain content as-is.
                     }
-                    const decoded = manual ? decodeStoredBase64(text) : undefined;
+                    const decoded = decodeStoredBase64(text);
                     // Ordinary words like "test" also pass Base64 validation.
                     // Default to decoded text only when it looks readable.
                     const decode = !!decoded && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ufffd]/.test(decoded);

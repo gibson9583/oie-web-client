@@ -1503,8 +1503,9 @@ function AttachmentBlock({ platform, channelId, message, group, choices }: {
     const [targetId, setTargetId] = useState('');
     const manual = choices.get(choice);
     const viewer = manual ?? automatic;
-    const target = attachments.find(a => displayValue(a.id) === targetId) ?? attachments[0];
-    const attachment = manual ? target : attachments[0];
+    const attachment = manual
+        ? attachments.find(a => displayValue(a.id) === targetId) ?? attachments[0]
+        : attachments[0];
     return (
         <div className="mt-[13px]">
             {choices.size > 0 && (
@@ -1517,16 +1518,16 @@ function AttachmentBlock({ platform, channelId, message, group, choices }: {
                                 {Array.from(choices.values(), v => <option key={v.id} value={v.id}>{v.manualLabel}</option>)}
                             </select>
                         </label>
-                        {attachments.length > 1 && (
+                        {manual && attachments.length > 1 && (
                             <label className="inline-flex items-center max-w-full gap-2 whitespace-nowrap">
                                 Attachment
-                                <select className="min-w-0" value={displayValue(target.id)} onChange={e => setTargetId(e.target.value)}>
+                                <select className="min-w-0" value={displayValue(attachment.id)} onChange={e => setTargetId(e.target.value)}>
                                     {attachments.map(a => <option key={displayValue(a.id)} value={displayValue(a.id)}>{displayValue(a.id)}</option>)}
                                 </select>
                             </label>
                         )}
                     </AttachmentChooser>
-                    {viewer && <span className="truncate">{displayValue(target.type)}{attachments.length === 1 && ` · ${displayValue(target.id)}`}</span>}
+                    {viewer && <span className="truncate">{displayValue(attachment.type)}{attachments.length === 1 && ` · ${displayValue(attachment.id)}`}</span>}
                 </div>
             )}
             {viewer ? (

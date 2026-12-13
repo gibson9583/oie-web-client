@@ -44,7 +44,7 @@ function register(platform2) {
           } catch {
             if (manual) throw new Error("invalid Base64 attachment content");
           }
-          const decoded = manual ? decodeStoredBase64(text) : void 0;
+          const decoded = decodeStoredBase64(text);
           const decode = !!decoded && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ufffd]/.test(decoded);
           setState({ status: "ready", key, text, decoded, decode });
         } catch (e) {

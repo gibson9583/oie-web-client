@@ -673,8 +673,8 @@ test('Open with overrides a wrong MIME match independently and restores automati
     await expect(page.getByText('Résumé', { exact: true })).toHaveCount(0);
 });
 
-for (const surface of ['tab', 'dialog']) test(`manual Text Viewer reverses stored Base64 in the ${surface}`, async ({ page }) => {
-    const file = { id: 'note', type: 'application/octet-stream' };
+for (const mode of ['manual', 'automatic']) for (const surface of ['tab', 'dialog']) test(`${mode} Text Viewer reverses stored Base64 in the ${surface}`, async ({ page }) => {
+    const file = { id: 'note', type: mode === 'manual' ? 'application/octet-stream' : 'text/plain' };
     const text = 'Registration note: the appointment is confirmed. Résumé.';
     // Identity encodes binary input before XStream encodes the attachment bytes.
     const stored = Buffer.from(text).toString('base64') + '\r\n';
@@ -697,7 +697,7 @@ for (const surface of ['tab', 'dialog']) test(`manual Text Viewer reverses store
     const choice = scope.getByRole('combobox', { name: /Open with/ });
     const decode = scope.getByRole('checkbox', { name: 'Decode Base64 Data' });
     const preview = scope.locator('pre');
-    await choice.selectOption('textviewer');
+    if (mode === 'manual') await choice.selectOption('textviewer');
     await expect(decode).toBeChecked();
     await expect(preview).toHaveText(text);
     await decode.uncheck();
@@ -706,14 +706,15 @@ for (const surface of ['tab', 'dialog']) test(`manual Text Viewer reverses store
     await expect(preview).toHaveText(text);
     expect(reads).toBe(1);
 
-    await choice.selectOption('');
+    if (mode === 'manual') await choice.selectOption('');
     await choice.selectOption('textviewer');
+    await expect.poll(() => reads).toBe(2);
     await expect(preview).toHaveText(text);
     await expect(decode).toHaveCount(0);
     expect(reads).toBe(2);
 });
 
-test('manual Text Viewer preserves ordinary words and leaves automatic viewing unchanged', async ({ page }) => {
+test('Text Viewer preserves ordinary words in automatic and manual modes', async ({ page }) => {
     const file = { id: 'note', type: 'text/plain' };
     // "test" is canonical Base64, but the decoded bytes are not readable UTF-8.
     const word = 'test';
@@ -727,7 +728,7 @@ test('manual Text Viewer preserves ordinary words and leaves automatic viewing u
     const decode = page.getByRole('checkbox', { name: 'Decode Base64 Data' });
     const preview = page.getByRole('tabpanel').locator('pre');
     await expect(preview).toHaveText(word);
-    await expect(decode).toHaveCount(0);
+    await expect(decode).not.toBeChecked();
     await choice.selectOption('textviewer');
     await expect(decode).toBeVisible();
     await expect(decode).not.toBeChecked();
@@ -736,7 +737,7 @@ test('manual Text Viewer preserves ordinary words and leaves automatic viewing u
     await expect(preview).toHaveText(Buffer.from(word, 'base64').toString('utf8'));
     await choice.selectOption('');
     await expect(preview).toHaveText(word);
-    await expect(decode).toHaveCount(0);
+    await expect(decode).not.toBeChecked();
 });
 
 test('View Attachment opens a generic file as an image and forgets the override on close', async ({ page }) => {
@@ -1042,4 +1043,47 @@ for (const tab of ['Dashboard', 'Administrator']) test(`an older ${tab} tab pres
     await openAttachments(page);
     await expect(page.getByRole('button', { name: 'Open with…' })).toBeVisible();
     if (tab === 'Administrator') await expect(page.getByRole('spinbutton', { name: 'Page Size', exact: true })).toHaveValue('197');
+});
+
+test('Administrator saves an explicit return to the original page size and preserves untouched fields', async ({ page, context }) => {
+    const other = await context.newPage();
+    await mockEngine(page);
+    await mockEngine(other);
+    await openAdministrator(page);
+    const size = page.getByRole('spinbutton', { name: 'Message browser page size' });
+    await expect(size).toHaveValue('20');
+    await openAdministrator(other);
+    await other.getByRole('spinbutton', { name: 'Message browser page size' }).fill('50');
+    await other.getByRole('spinbutton', { name: 'Event browser page size' }).fill('75');
+    await saveAdministrator(other);
+
+    await size.fill('50');
+    await size.fill('20');
+    await saveAdministrator(page);
+    await openAdministrator(page);
+    await expect(size).toHaveValue('20');
+    await expect(page.getByRole('spinbutton', { name: 'Event browser page size' })).toHaveValue('75');
+});
+
+test('an explicit viewer choice survives a later change in a different tab until Save', async ({ page, context }) => {
+    const other = await context.newPage();
+    await mockEngine(page);
+    await mockEngine(other, viewerFixtures);
+    await openAdministrator(page);
+    const viewer = page.getByText('Message browser attachment type dialog', { exact: true }).locator('..');
+    const show = viewer.getByRole('radio', { name: 'Yes' });
+    await expect(show).toBeChecked();
+    await viewer.getByRole('radio', { name: 'No' }).check();
+    await show.check();
+
+    await openAttachments(other);
+    const automatic = other.getByRole('checkbox', { name: alwaysChoose });
+    await automatic.check();
+    await expect(show).toBeChecked();
+    await saveAdministrator(page);
+    await expect(automatic).not.toBeChecked();
+
+    // After Save the row follows external changes again.
+    await automatic.check();
+    await expect(viewer.getByRole('radio', { name: 'No' })).toBeChecked();
 });

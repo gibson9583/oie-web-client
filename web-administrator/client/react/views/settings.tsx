@@ -669,7 +669,13 @@ function AdministratorTab({ ctx }: any) {
     // explicit edit in the form so unrelated saves never replay an old value.
     const showChooser = useSyncExternalStore(onPrefsChange, () => getPref('messageBrowserShowAttachmentTypeDialog') !== false);
     const [form, setForm] = useState<any>(null);
-    const patch = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+    // An explicit edit still counts when the user returns to the initial
+    // value. Another tab may have changed that same preference meanwhile.
+    const edits = useRef<Record<string, unknown>>({});
+    const patch = (p: any) => {
+        Object.assign(edits.current, p);
+        setForm((f: any) => ({ ...f, ...p }));
+    };
     const loadSequence = useRef(0);
     const userId = getState('user')?.id;
 
@@ -678,13 +684,14 @@ function AdministratorTab({ ctx }: any) {
     const fontUiValue = (val: any) => (FONT_UI_OPTIONS.includes(val) ? val : 'inter');
     const fontMonoValue = (val: any) => (FONT_MONO_OPTIONS.includes(val) ? val : 'jetbrains');
 
-    const savedPrefs = useRef<Record<string, unknown>>({});
     function localPreferences(f: any) {
-        return {
-            dashboardRefreshSeconds: Math.max(1, parseInt(f.dashRefresh, 10) || DASHBOARD_REFRESH_SECONDS),
-            messagePageSize: Number(f.msgPageSize),
-            eventPageSize: Number(f.evtPageSize),
+        const values = {
+            dashboardRefreshSeconds: f.dashRefresh === undefined ? undefined
+                : Math.max(1, parseInt(f.dashRefresh, 10) || DASHBOARD_REFRESH_SECONDS),
+            messagePageSize: f.msgPageSize === undefined ? undefined : Number(f.msgPageSize),
+            eventPageSize: f.evtPageSize === undefined ? undefined : Number(f.evtPageSize),
             formatMessages: f.formatMsgs,
+            messageBrowserShowAttachmentTypeDialog: f.showAttachmentTypeDialog,
             confirmReprocessRemove: f.confirmReprocess,
             filterTransformerShowIteratorDialog: f.showIteratorDialog,
             importLibrariesWithChannels: f.importLibs,
@@ -696,6 +703,7 @@ function AdministratorTab({ ctx }: any) {
             fontUi: f.fontUi,
             fontMono: f.fontMono
         };
+        return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined));
     }
 
     async function load() {
@@ -720,7 +728,7 @@ function AdministratorTab({ ctx }: any) {
             bgMode: 'loading',
             bgColor: '#2a75b2'
         };
-        savedPrefs.current = localPreferences(initial);
+        edits.current = {};
         setForm(initial);
         const [server, preference] = await Promise.all([
             api.server.publicSettings().catch(() => api.server.settings()).catch(() => null),
@@ -729,11 +737,12 @@ function AdministratorTab({ ctx }: any) {
         if (!current() || sequence !== loadSequence.current) return;
         const override = parseColorPref(preference);
         // Local preferences can be edited while the engine supplies the color.
-        patch({
+        setForm((f: any) => ({
+            ...f,
             bgMode: override ? 'custom' : 'default',
             bgColor: colorToHex(override, '#2a75b2'),
             serverDefaultColor: server?.defaultAdministratorBackgroundColor
-        });
+        }));
     }
 
     function save() { return withEditorSave(saveUnlocked); }
@@ -750,12 +759,11 @@ function AdministratorTab({ ctx }: any) {
         }
         // Merge only edits since load or the last local save. Another tab
         // may have changed untouched fields while this form was open.
-        const next = localPreferences(f);
-        const changes = Object.fromEntries(Object.entries(next).filter(([key, value]) => savedPrefs.current[key] !== value));
-        if (f.showAttachmentTypeDialog !== undefined) changes.messageBrowserShowAttachmentTypeDialog = f.showAttachmentTypeDialog;
-        setPrefs(changes);
-        savedPrefs.current = next;
-        if (f.showAttachmentTypeDialog !== undefined) patch({ showAttachmentTypeDialog: undefined });
+        setPrefs(localPreferences(edits.current));
+        edits.current = {};
+        if (f.showAttachmentTypeDialog !== undefined) {
+            setForm((latest: any) => ({ ...latest, showAttachmentTypeDialog: undefined }));
+        }
         setTheme(f.theme);
         setTableDensity(f.tableDensity);   // takes effect now, like the theme
         setFontUi(f.fontUi);
@@ -862,7 +870,7 @@ function AdministratorTab({ ctx }: any) {
                     <PrefRow label="Message browser attachment type dialog">
                         <div title="Show the viewer chooser for every attachment. Choose No to hide it when the MIME type matches a viewer.">
                             <YesNo value={form.showAttachmentTypeDialog ?? showChooser}
-                                onChange={(v: boolean) => patch({ showAttachmentTypeDialog: v === showChooser ? undefined : v })} />
+                                onChange={(v: boolean) => patch({ showAttachmentTypeDialog: v })} />
                         </div>
                     </PrefRow>
                     <PrefRow label="Reprocess/remove messages confirmation">

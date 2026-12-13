@@ -48,13 +48,15 @@ immediately for your account and engine in this browser. Your current viewer
 stays open. Choose **Open with…** to override a match or clear the checkbox.
 If no viewer matches, the chooser stays visible.
 
-If you choose **Text Viewer** and the stored content is Base64, use
-**Decode Base64 Data** to switch between the decoded text and the stored
-value. Readable UTF-8 text opens decoded by default.
+Whether **Text Viewer** opens automatically or you select it, use **Decode
+Base64 Data** to switch between stored Base64 and decoded text. The viewer
+checks this box by default only when decoding produces readable UTF-8.
+This keeps ordinary words like `test` readable even though they also happen
+to be valid Base64 for binary data.
 
-The automatic DICOM viewer reassembles the whole message. For a group of
-attachments, use **Attachment** to choose which individual file to open
-with another viewer.
+The automatic DICOM viewer reassembles the whole message. To inspect an
+individual file in a group, select another viewer under **Open with**.
+The **Attachment** menu then appears so you can choose the file.
 
 ## Message tasks
 
