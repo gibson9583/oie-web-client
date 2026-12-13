@@ -256,3 +256,24 @@ for (const outcome of ['save', 'expiry', 'unmount', 'write-failure', 'picker-can
         expect(errors).toEqual([]);
     });
 }
+
+test('Open with targets one fragment and Automatic restores one whole-message DICOM viewer', async ({ page }) => {
+    const path = `/channels/${CID}/messages/${MID}/attachments`;
+    const fragments = ['first', 'second'].map(id => ({ id, type: 'DICOM' }));
+    await mockEngine(page, {
+        ...FIXTURES,
+        [`GET ${path}`]: { list: { attachment: fragments } },
+        [`GET ${path}/second`]: { ...fragments[1], content: Buffer.from('second fragment').toString('base64') }
+    });
+    await openViewer(page);
+    const choice = page.getByRole('combobox', { name: /Open with/i });
+    const fit = page.getByRole('button', { name: 'Fit', exact: true });
+    await expect(choice).toHaveCount(1);
+    await page.getByRole('combobox', { name: 'Attachment', exact: true }).selectOption('second');
+    await choice.selectOption('textviewer');
+    await expect(page.getByText('second fragment', { exact: true })).toBeVisible();
+    await expect(fit).toHaveCount(0);
+    await choice.selectOption('');
+    await expect(fit).toBeVisible();
+    await expect(page.getByText('second fragment', { exact: true })).toHaveCount(0);
+});

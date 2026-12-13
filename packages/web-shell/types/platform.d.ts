@@ -121,12 +121,18 @@ export interface SettingsPanel {
 }
 export interface AttachmentViewer {
     id: string;
+    /** Opt in to Open with for any single attachment, even when canHandle returns false. Added in API 4.12. */
+    manualLabel?: string;
+    /** Reassemble a whole message once. These viewers are automatic only. */
+    handleMultiple?: boolean;
     canHandle(attachment: OieObject): boolean;
     component: PluginComponent<{
         attachment: OieObject;
         channelId: string;
         messageId: string | number;
         platform: Platform;
+        /** True for an explicit Open with choice. The attachment retains its original MIME type. */
+        manual?: boolean;
     }>;
     [key: string]: any;
 }
@@ -337,7 +343,7 @@ export interface PluginManifest {
     apiMin?: string | null;
     [key: string]: any;
 }
-export declare const OIE_API_VERSION = "4.11.0";
+export declare const OIE_API_VERSION = "4.12.0";
 export declare function apiCompatible(provided: string, requiredMin?: string | null): boolean;
 /** The platform handed to every plugin's `register(platform)`. */
 export interface Platform {

@@ -22,9 +22,8 @@ function typeOf(att: any) {
 
 export function register(platform: Platform) {
 
-    // ctx (props): { attachment, channelId, messageId, platform }
-    function TextViewer({ attachment, channelId, messageId, platform }: any) {
-        const key = JSON.stringify([channelId, messageId, attachment.id]);
+    function TextViewer({ attachment, channelId, messageId, platform, manual }: any) {
+        const key = JSON.stringify([channelId, messageId, attachment.id, manual]);
         const [state, setState] = React.useState({ status: 'loading', key });
         const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
 
@@ -34,6 +33,8 @@ export function register(platform: Platform) {
             (async () => {
                 try {
                     const full = await platform.api.messages.attachment(channelId, messageId, attachment.id);
+                    if (cancelled) return;
+                    if (manual && typeof full?.content !== 'string') throw new Error('attachment content is missing');
                     let content = full?.content ?? full;
                     if (typeof content !== 'string') content = String(content ?? '');
                     let text = content;
@@ -43,8 +44,10 @@ export function register(platform: Platform) {
                         const bytes = new Uint8Array(bin.length);
                         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
                         text = new TextDecoder().decode(bytes);
-                    } catch (e: any) { /* not Base64 — show as-is */ }
-                    if (cancelled) return;
+                    } catch {
+                        if (manual) throw new Error('invalid Base64 attachment content');
+                        // Automatic viewing has historically shown plain content as-is.
+                    }
                     setState({ status: 'ready', key, text });
                 } catch (e: any) {
                     if (cancelled) return;
@@ -52,7 +55,7 @@ export function register(platform: Platform) {
                 }
             })();
             return () => { cancelled = true; };
-        }, [channelId, messageId, attachment.id, key, platform.api.messages, attempt]);
+        }, [channelId, messageId, attachment.id, key, platform.api.messages, attempt, manual]);
 
         if (state.key !== key || state.status === 'loading') {
             return (
@@ -64,7 +67,7 @@ export function register(platform: Platform) {
         if (state.status === 'error') {
             return (
                 <div className="mt-[13px]">
-                    <div className="text-text-faint">{`Could not load text: ${state.message}`}</div>
+                    <div role="alert" className="text-text-dim">{`Could not load text: ${state.message}`}</div>
                     <button type="button" className="btn" onClick={() => retry()}>Retry</button>
                 </div>
             );
@@ -80,6 +83,7 @@ export function register(platform: Platform) {
 
     platform.registerAttachmentViewer({
         id: 'textviewer',
+        manualLabel: 'Text Viewer',
         canHandle: (att: any) => TEXT_RE.test(typeOf(att)),
         component: TextViewer
     });

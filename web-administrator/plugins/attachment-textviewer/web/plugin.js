@@ -7,8 +7,8 @@ function typeOf(att) {
   return String(typeof t === "string" ? t : t && (t._ || t.$) || "").trim();
 }
 function register(platform2) {
-  function TextViewer({ attachment, channelId, messageId, platform: platform3 }) {
-    const key = JSON.stringify([channelId, messageId, attachment.id]);
+  function TextViewer({ attachment, channelId, messageId, platform: platform3, manual }) {
+    const key = JSON.stringify([channelId, messageId, attachment.id, manual]);
     const [state, setState] = React.useState({ status: "loading", key });
     const [attempt, retry] = React.useReducer((value) => value + 1, 0);
     React.useEffect(() => {
@@ -17,6 +17,8 @@ function register(platform2) {
       (async () => {
         try {
           const full = await platform3.api.messages.attachment(channelId, messageId, attachment.id);
+          if (cancelled) return;
+          if (manual && typeof full?.content !== "string") throw new Error("attachment content is missing");
           let content = full?.content ?? full;
           if (typeof content !== "string") content = String(content ?? "");
           let text = content;
@@ -25,9 +27,9 @@ function register(platform2) {
             const bytes = new Uint8Array(bin.length);
             for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
             text = new TextDecoder().decode(bytes);
-          } catch (e) {
+          } catch {
+            if (manual) throw new Error("invalid Base64 attachment content");
           }
-          if (cancelled) return;
           setState({ status: "ready", key, text });
         } catch (e) {
           if (cancelled) return;
@@ -37,12 +39,12 @@ function register(platform2) {
       return () => {
         cancelled = true;
       };
-    }, [channelId, messageId, attachment.id, key, platform3.api.messages, attempt]);
+    }, [channelId, messageId, attachment.id, key, platform3.api.messages, attempt, manual]);
     if (state.key !== key || state.status === "loading") {
       return /* @__PURE__ */ React.createElement("div", { className: "mt-[13px]" }, /* @__PURE__ */ React.createElement("div", { className: "text-text-faint text-[10px] mb-1" }, "Loading text\u2026"));
     }
     if (state.status === "error") {
-      return /* @__PURE__ */ React.createElement("div", { className: "mt-[13px]" }, /* @__PURE__ */ React.createElement("div", { className: "text-text-faint" }, `Could not load text: ${state.message}`), /* @__PURE__ */ React.createElement("button", { type: "button", className: "btn", onClick: () => retry() }, "Retry"));
+      return /* @__PURE__ */ React.createElement("div", { className: "mt-[13px]" }, /* @__PURE__ */ React.createElement("div", { role: "alert", className: "text-text-dim" }, `Could not load text: ${state.message}`), /* @__PURE__ */ React.createElement("button", { type: "button", className: "btn", onClick: () => retry() }, "Retry"));
     }
     return /* @__PURE__ */ React.createElement("div", { className: "mt-[13px]" }, /* @__PURE__ */ React.createElement(
       "pre",
@@ -54,6 +56,7 @@ function register(platform2) {
   }
   platform2.registerAttachmentViewer({
     id: "textviewer",
+    manualLabel: "Text Viewer",
     canHandle: (att) => TEXT_RE.test(typeOf(att)),
     component: TextViewer
   });

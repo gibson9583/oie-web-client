@@ -20,11 +20,21 @@ function typeOf(att: any) {
     return String(typeof t === 'string' ? t : (t && (t._ || t.$)) || '').trim();
 }
 
+// Ignore the reported MIME type for Open with. Identity stores binary input
+// as Base64, while other handlers may store the original bytes. The browser
+// decodes raster images by signature, but SVG needs its own media type.
+function manualImage(b64: string) {
+    const bytes = atob(b64);
+    if (/^[A-Za-z0-9+/=\s]+$/.test(bytes)) b64 = bytes.replace(/\s+/g, '');
+    const header = atob(b64.slice(0, 4096));
+    const mime = /<svg(?:\s|>)/i.test(header) ? 'image/svg+xml' : 'image/png';
+    return `data:${mime};base64,${b64}`;
+}
+
 export function register(platform: Platform) {
 
-    // ctx (props): { attachment, channelId, messageId, platform }
-    function ImageViewer({ attachment, channelId, messageId, platform }: any) {
-        const key = JSON.stringify([channelId, messageId, attachment.id]);
+    function ImageViewer({ attachment, channelId, messageId, platform, manual }: any) {
+        const key = JSON.stringify([channelId, messageId, attachment.id, manual]);
         const [state, setState] = React.useState({ status: 'loading', key });
         const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
         const fallbackType = typeOf(attachment);
@@ -35,10 +45,14 @@ export function register(platform: Platform) {
             (async () => {
                 try {
                     const full = await platform.api.messages.attachment(channelId, messageId, attachment.id);
+                    if (cancelled) return;
                     const b64 = String(full?.content ?? '').replace(/\s+/g, '');
+                    if (manual) {
+                        setState({ status: 'ready', key, src: manualImage(b64) });
+                        return;
+                    }
                     let mime = typeOf(full) || fallbackType || 'image/png';
                     if (!mime.includes('/')) mime = 'image/' + (mime.toLowerCase() === 'jpg' ? 'jpeg' : mime.toLowerCase());
-                    if (cancelled) return;
                     setState({ status: 'ready', key, src: `data:${mime};base64,${b64}` });
                 } catch (e: any) {
                     if (cancelled) return;
@@ -46,7 +60,7 @@ export function register(platform: Platform) {
                 }
             })();
             return () => { cancelled = true; };
-        }, [channelId, messageId, attachment.id, key, platform.api.messages, attempt, fallbackType]);
+        }, [channelId, messageId, attachment.id, key, platform.api.messages, attempt, fallbackType, manual]);
 
         if (state.key !== key || state.status === 'loading') {
             return (
@@ -58,7 +72,7 @@ export function register(platform: Platform) {
         if (state.status === 'error') {
             return (
                 <div className="mt-[13px]">
-                    <div className="text-text-faint">{`Could not load image: ${state.message}`}</div>
+                    <div role="alert" className="text-text-dim">{`Could not load image: ${state.message}`}</div>
                     <button type="button" className="btn" onClick={() => retry()}>Retry</button>
                 </div>
             );
@@ -68,6 +82,7 @@ export function register(platform: Platform) {
                 <img
                     alt="Message attachment"
                     src={state.src}
+                    onError={manual ? () => setState({ status: 'error', key, message: 'the browser could not decode this image' }) : undefined}
                     className="max-w-full max-h-[540px] border border-[var(--bg3)] rounded-[4px]"
                 />
             </div>
@@ -76,6 +91,7 @@ export function register(platform: Platform) {
 
     platform.registerAttachmentViewer({
         id: 'imageviewer',
+        manualLabel: 'Image Viewer',
         canHandle: (att: any) => IMAGE_RE.test(typeOf(att)),
         component: ImageViewer
     });
