@@ -527,7 +527,8 @@ function FieldRow({ properties, field, onChange, repaint }: { properties: any; f
             break;
         case 'select':
             if (f.options === CHARSETS) {
-                control = <CharsetSelect value={value} allowNoCharset={f.allowNoCharset} data-fkey={f.key} style={inputStyle} disabled={disabled}
+                control = <CharsetSelect value={value} data-fkey={f.key} style={inputStyle} disabled={disabled}
+                    allowNoCharset={'allowNoCharset' in f && f.allowNoCharset === true}
                     onChange={e => set(e.target.value)} />;
                 break;
             }

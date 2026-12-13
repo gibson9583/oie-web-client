@@ -239,6 +239,14 @@ const httpListener = {
     }
 };
 
+// Swing's None option is specific to HTTP Sender. Keep this flag
+// private to the built-in panel.
+const httpSenderCharset = {
+    key: 'charset', label: 'Charset Encoding', type: 'select', options: HTTP_CHARSETS,
+    allowNoCharset: true, width: '160px',
+    disabled: (p: any) => !httpHasBody(p) || asBool(p.dataTypeBinary)
+};
+
 const httpSender = {
     defaults(version: any) {
         return {
@@ -368,7 +376,7 @@ const httpSender = {
                 // builds the UrlEncodedFormEntity with it), so keep it settable for
                 // form-urlencoded — only disable with no body or Binary data type
                 // (matching Swing's dataTypeTextRadioActionPerformed re-enable).
-                { key: 'charset', label: 'Charset Encoding', type: 'select', options: HTTP_CHARSETS, allowNoCharset: true, width: '160px', disabled: (p: any) => !httpHasBody(p) || asBool(p.dataTypeBinary) },
+                httpSenderCharset,
                 { key: 'content', label: 'Content', type: 'textarea', rows: 8, tooltip: 'The HTTP message body.', disabled: (p: any) => !httpHasBody(p) || httpFormUrlEncoded(p) }
             ]} />
         );

@@ -398,7 +398,7 @@ function FieldRow({ properties, field, onChange, repaint }) {
             break;
         case 'select':
             if (f.options === CHARSETS) {
-                control = React.createElement(CharsetSelect, { value: value, allowNoCharset: f.allowNoCharset, "data-fkey": f.key, style: inputStyle, disabled: disabled, onChange: e => set(e.target.value) });
+                control = React.createElement(CharsetSelect, { value: value, "data-fkey": f.key, style: inputStyle, disabled: disabled, allowNoCharset: 'allowNoCharset' in f && f.allowNoCharset === true, onChange: e => set(e.target.value) });
                 break;
             }
             control = (React.createElement("select", { value: value ?? '', "data-fkey": f.key, style: inputStyle, disabled: disabled, onChange: (e) => set(f.numeric ? parseInt(e.target.value, 10) : e.target.value) }, (typeof f.options === 'function' ? f.options(properties) : f.options || []).map((opt, i) => {
