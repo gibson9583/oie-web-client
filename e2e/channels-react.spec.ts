@@ -771,6 +771,29 @@ test.describe('Channels React view', () => {
         expect(body).toContain('{"list":{"codeTemplate":[]}}');
     });
 
+    test('channel filters remove hidden selections from Deploy Channel in the task pane and row menu', async ({ page }) => {
+        await gotoChannels(page);
+        const visible = page.getByRole('gridcell', { name: 'Demo Started', exact: true });
+        const hidden = page.getByRole('gridcell', { name: 'Demo Stopped', exact: true });
+        const filter = page.getByPlaceholder('Enter channel tag or name');
+        const deploy = page.getByRole('button', { name: 'Deploy Channel', exact: true });
+        await hidden.click();
+        await expect(deploy).toBeVisible();
+        await filter.fill('Started');
+        await expect(hidden).toHaveCount(0);
+        await expect(deploy).toHaveCount(0);
+
+        await filter.fill('');
+        await hidden.click();
+        await visible.click({ modifiers: ['ControlOrMeta'] });
+        await filter.fill('Started');
+        await visible.click({ button: 'right' });
+        const request = page.waitForRequest(req => req.method() === 'POST' && new URL(req.url()).pathname === '/api/channels/_deploy');
+        await page.getByRole('menuitem', { name: 'Deploy Channel', exact: true }).click();
+        const ids = (await request).postDataJSON()?.set?.string;
+        expect(Array.isArray(ids) ? ids : [ids]).toEqual(['c-started']);
+    });
+
     test('Deploy Channel moves to the dashboard on success', async ({ page }) => {
         await mockEngine(page, { ...GROUPS_FIXTURE, 'POST /channels/_deploy': '' });
         await gotoChannels(page);

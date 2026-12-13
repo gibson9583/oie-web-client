@@ -161,7 +161,7 @@ function CardsView({ onToggleView }: any) {
     const [stateFilter, setStateFilter] = useListState<string | null>('dashboard-cards:state', () => null);
     const [collapsed, setCollapsed] = useState(() => new Set());
     const [sectionLimits, setSectionLimits] = useState({} as any);   // grouped view: sectionKey → cards shown
-    const [selected, setSelected] = useState(() => new Set());   // selected channelIds (multi-select)
+    const [rememberedSelected, setSelected] = useState(() => new Set<string>());   // selected channelIds (multi-select)
     // Current (since deploy/reset) vs. Lifetime statistics — mirrors the classic
     // dashboard's toggle; remembered like the group-by choice.
     const [lifetime, setLifetimeState] = useState(() => getPref('cardsLifetime') === true);
@@ -181,14 +181,10 @@ function CardsView({ onToggleView }: any) {
     const tagsFor = (id: any) => tagsByChannel.get(id) || [];
 
     const all = useMemo(() => statuses || [], [statuses]);
-    const displayedStatuses = useRef(all);
-    useLayoutEffect(() => {
-        displayedStatuses.current = all;
-        return () => { displayedStatuses.current = []; };
-    }, [all]);
     const filtered = useMemo(() => {
         const q = query.trim().toLowerCase();
-        return all.filter((s: any) => {
+        return all.filter((s): s is typeof s & { channelId: string } => {
+            if (!s.channelId) return false;
             if (stateFilter && s.state !== stateFilter) return false;
             if (!q) return true;
             if (String(s.name || '').toLowerCase().includes(q)) return true;
@@ -196,6 +192,25 @@ function CardsView({ onToggleView }: any) {
         });
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [all, query, stateFilter, tagsByChannel]);
+
+    const displayedStatuses = useRef(filtered);
+    useLayoutEffect(() => {
+        displayedStatuses.current = filtered;
+        return () => { displayedStatuses.current = []; };
+    }, [filtered]);
+    const sel = filtered.filter(s => rememberedSelected.has(s.channelId));
+    const selected = new Set(sel.map(s => s.channelId));
+    useEffect(() => {
+        const visibleIds = new Set(filtered.map(s => s.channelId));
+        setSelected(prev => {
+            const next = new Set([...prev].filter(id => visibleIds.has(id)));
+            return next.size === prev.size ? prev : next;
+        });
+    }, [filtered]);
+
+    function currentTargets(ids: ReadonlySet<string>) {
+        return displayedStatuses.current.filter(status => ids.has(status.channelId));
+    }
 
     // aggregates (across ALL, not filtered — the summary reflects the whole engine)
     const agg = useMemo(() => {
@@ -213,21 +228,28 @@ function CardsView({ onToggleView }: any) {
     /* ---- selection + actions ---- */
     const selectCard = (status: any, e: any) => {
         const id = status.channelId;
-        setSelected((cur: any) => {
-            if (e.metaKey || e.ctrlKey) { const n = new Set(cur); if (n.has(id)) n.delete(id); else n.add(id); return n; }
-            if (cur.size === 1 && cur.has(id)) return new Set();   // click the sole selection again to deselect
-            return new Set([id]);
-        });
+        const next = new Set(selected);
+        if (e.metaKey || e.ctrlKey) {
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+        } else {
+            next.clear();
+            if (selected.size !== 1 || !selected.has(id)) next.add(id);
+        }
+        setSelected(next);
     };
     const clearSelection = () => setSelected(new Set());
-    const openMessages = (status: any) => router.navigate(`/messages/${status.channelId}`);
+    const openMessages = (status: any) => {
+        if (status && currentTargets(new Set([status.channelId])).length) router.navigate(`/messages/${status.channelId}`);
+    };
 
     async function bulkControl(kind: any, targets: any) {
-        const ids = targets.map((s: any) => s.channelId);
-        if (!ids.length) return;
-        if (kind === 'halt' && !await confirmDialog('Halt channels', `Halting forcibly kills processing threads. Halt ${describeTargets('channel', targets)}?`, { danger: true, okLabel: 'Halt' })) return;
+        const ids = new Set<string>(targets.map((s: any) => s.channelId));
+        const current = currentTargets(ids);
+        if (!current.length) return;
+        if (kind === 'halt' && !await confirmDialog('Halt channels', `Halting forcibly kills processing threads. Halt ${describeTargets('channel', current)}?`, { danger: true, okLabel: 'Halt' })) return;
         try {
-            if (await runLifecycle(kind, ids)) refresh();
+            if (await runLifecycle(kind, currentTargets(ids).map(s => s.channelId))) refresh();
         } catch (e: any) { toast(e && e.message ? e.message : 'Action failed', 'error'); refresh(); }
     }
 
@@ -236,14 +258,14 @@ function CardsView({ onToggleView }: any) {
     const openMenu = (status: any, e: any) => {
         e.preventDefault();
         const alreadySelected = selected.has(status.channelId);
-        const targets = alreadySelected ? all.filter(s => selected.has(s.channelId)) : [status];
+        const targets = alreadySelected ? sel : [status];
         const ids = new Set(targets.map(s => s.channelId));
         if (!alreadySelected) setSelected(ids);
-        const clearStats = () => openClearStatisticsDialog(displayedStatuses.current.filter(s => ids.has(s.channelId)), refresh);
+        const clearStats = () => openClearStatisticsDialog(currentTargets(ids), refresh);
         const has = (pred: any) => targets.some((s: any) => pred(s.state));
         const items: any[] = [
             { header: true, label: targets.length > 1 ? `${targets.length} channels selected` : status.name },
-            { label: 'View Messages', icon: 'messages', task: 'doShowMessages', onClick: () => openMessages(targets[0]) },
+            { label: 'View Messages', icon: 'messages', task: 'doShowMessages', onClick: () => openMessages(currentTargets(ids)[0]) },
             { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: clearStats },
             '-'
         ];
@@ -292,7 +314,6 @@ function CardsView({ onToggleView }: any) {
     const toggleState = (s: any) => setStateFilter((cur: any) => (cur === s ? null : s));
 
     // Selection-gated tasks, mirroring the classic Dashboard Tasks pane.
-    const sel = all.filter((s: any) => selected.has(s.channelId));
     usePaletteContext({
         kind: 'channel', surface: 'dashboard',
         channelIds: sel.flatMap(channel => channel.channelId ? [channel.channelId] : []),
@@ -314,7 +335,7 @@ function CardsView({ onToggleView }: any) {
                         {onToggleView && <TaskButton label="Table view" icon="menu" onClick={onToggleView} />}
                         <TaskButton label="Refresh" icon="refresh" task="doRefreshStatuses" onClick={refresh} />
                         {hasSel && <TaskButton label={sel.length > 1 ? `View Messages (${sel.length})` : 'View Messages'} icon="messages" task="doShowMessages" onClick={() => openMessages(sel[0])} />}
-                        {hasSel && !lifetime && <TaskButton label="Clear Statistics" icon="clear" task="doClearStats" onClick={() => openClearStatisticsDialog(sel, refresh)} />}
+                        {hasSel && !lifetime && <TaskButton label="Clear Statistics" icon="clear" task="doClearStats" onClick={() => openClearStatisticsDialog(currentTargets(selected), refresh)} />}
                         {showStart && <TaskButton label="Start" icon="play" task="doStart" onClick={() => bulkControl('start', sel.filter((s: any) => ['STOPPED', 'PAUSED'].includes(s.state)))} />}
                         {showPause && <TaskButton label="Pause" icon="pause" task="doPause" onClick={() => bulkControl('pause', sel.filter((s: any) => s.state === 'STARTED'))} />}
                         {showStop && <TaskButton label="Stop" icon="stop" danger task="doStop" onClick={() => bulkControl('stop', sel.filter((s: any) => ['STARTED', 'PAUSED'].includes(s.state)))} />}

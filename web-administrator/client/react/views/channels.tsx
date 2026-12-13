@@ -24,7 +24,7 @@ import { explainLoad, loadErrorMessage } from '../load-error.js';
  * names / icons / off.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { h, icon, toast, confirmDialog, promptDialog, contextMenu, modal, errorModal, select, field, textInput, saveFile, pickFile, fmtDate } from '@oie/web-ui';
 import api, { ApiError, newChannel, uuid } from '@oie/web-api';
 import * as store from '../../core/store.js';
@@ -657,8 +657,8 @@ export function ChannelsView() {
        plugin event). A session-scoped display snapshot survives navigation;
        every mount revalidates it before allowing model-dependent row actions.
        Once loaded, full models remain usable during this mount's refreshes.
-       Menu/task actions take EXPLICIT rows/ids computed where they are offered,
-       so a context menu can never act on a stale selection. */
+       Menu actions use the IDs captured at opening and check the current
+       matching rows when invoked. */
     const [data, setData] = useState(readChannelListDisplay);
     const dataRef = useRef(data);
     const { channels, groups, tags, statusById, hasChannels } = data;
@@ -680,7 +680,7 @@ export function ChannelsView() {
     const [loadError, setLoadError] = useState<string | null>(null);
     const [staleResources, setStaleResources] = useState(() => new Set<string>());
     const refreshGenRef = useRef(0);
-    const [selected, setSelected] = useListState('channels:selected', () => new Set());   // channel ids
+    const [rememberedSelected, setSelected] = useListState('channels:selected', () => new Set<string>());   // channel ids
     const lastClickedRef = useRef<any>(null);                     // shift-range anchor (interaction-only)
     const [lastGroupId, setLastGroupId] = useListState<any>('channels:group', () => null);    // last-clicked group row (for Delete Group)
     const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());   // group ids (default expanded)
@@ -743,6 +743,27 @@ export function ChannelsView() {
         if (!needle) return true;
         if (String(channel.name || '').toLowerCase().includes(needle)) return true;
         return channelTags(channel).some(t => String(t.name || '').toLowerCase().includes(needle));
+    }
+
+    const shownChannels = channels.filter(matchesFilter);
+    const shownIds = new Set(shownChannels.map(channel => channel.id));
+    const selected = new Set([...rememberedSelected].filter(id => shownIds.has(id)));
+    const displayedChannels = useRef<typeof channels>([]);
+    useLayoutEffect(() => {
+        displayedChannels.current = shownChannels;
+        return () => { displayedChannels.current = []; };
+    }, [shownChannels]);
+    useEffect(() => {
+        if (!actionsReady) return;
+        const visibleIds = new Set(shownChannels.map(channel => channel.id));
+        setSelected(prev => {
+            const next = new Set([...prev].filter(id => visibleIds.has(id)));
+            return next.size === prev.size ? prev : next;
+        });
+    }, [actionsReady, shownChannels, setSelected]);
+
+    function currentTargets(ids: ReadonlySet<string>) {
+        return displayedChannels.current.filter(channel => ids.has(channel.id));
     }
 
     /* ---- table (Swing channel group tree-table, the declarative <TreeTable>) -- */
@@ -924,7 +945,7 @@ export function ChannelsView() {
         if (node.kind === 'group') {
             if (!groupsReadyRef.current) return;
             toggleGroupCollapse(node.group.id);
-        } else router.navigate(`/channels/${node.channel.id}/edit`);
+        } else if (currentTargets(new Set([node.channel.id])).length) router.navigate(`/channels/${node.channel.id}/edit`);
     }
 
     // Right-click on blank space (empty list, or below the rows): clear any
@@ -979,11 +1000,11 @@ export function ChannelsView() {
         }
         const channel = node.channel;
         // The menu acts on the selection that includes this row, else on just this
-        // row (which also becomes the selection) — computed HERE so the menu items
-        // can never read a stale selection after the setState.
-        const rows = selected.has(channel.id)
-            ? channels.filter(c => selected.has(c.id))
-            : [channel];
+        // row (which also becomes the selection). Resolve the captured IDs
+        // against the current filter when the user chooses an item.
+        const ids = selected.has(channel.id) ? selected : new Set([channel.id]);
+        const targets = () => currentTargets(ids);
+        const rows = targets();
         if (!selected.has(channel.id)) {
             lastClickedRef.current = channel.id;
             setSelected(new Set([channel.id]));
@@ -998,7 +1019,14 @@ export function ChannelsView() {
             .filter((a: any) => (a.isEnabled ? a.isEnabled(actionCtx) : singleSel))
             .map((a: any): any => ({
                 label: a.label, icon: a.icon, task: a.task, group: a.group || 'channel',
-                onClick: () => { if (actionsReadyRef.current) a.onInvoke(channel, actionCtx); }
+                onClick: () => {
+                    if (!actionsReadyRef.current) return;
+                    const current = targets();
+                    const target = current.find(c => c.id === channel.id);
+                    if (!target) return;
+                    const ctx = { platform, channel: target, selectedIds: new Set(current.map(c => c.id)) };
+                    if (a.isEnabled ? a.isEnabled(ctx) : current.length === 1) a.onInvoke(target, ctx);
+                }
             }));
         // Full Swing channelPopupMenu (ChannelPanel) — the whole Channel Tasks
         // list, with Swing's visibility rules: Deploy needs at least one enabled
@@ -1015,19 +1043,21 @@ export function ChannelsView() {
             { label: 'Import Channel', icon: 'import', task: 'doImportChannel', group: 'channel', onClick: () => importTask() },
             { label: 'Export All Channels', icon: 'export', task: 'doExportAllChannels', group: 'channel', onClick: () => exportAllTask() },
             '-',
-            { label: 'Edit Channel', icon: 'edit', task: 'doEditChannel', group: 'channel', onClick: () => router.navigate(`/channels/${channel.id}/edit`) },
-            { label: 'View Messages', icon: 'messages', task: 'doViewMessages', group: 'channel', onClick: () => messagesTask(rows) },
+            { label: 'Edit Channel', icon: 'edit', task: 'doEditChannel', group: 'channel', onClick: () => {
+                if (actionsReadyRef.current && targets().some(c => c.id === channel.id)) router.navigate(`/channels/${channel.id}/edit`);
+            } },
+            { label: 'View Messages', icon: 'messages', task: 'doViewMessages', group: 'channel', onClick: () => messagesTask(targets()) },
             '-',
-            { label: 'Deploy Channel', icon: 'deploy', task: 'doDeployChannel', group: 'channel', hidden: !anyEnabled, onClick: () => deployTask(rows) },
-            { label: 'Enable Channel', icon: 'check', task: 'doEnableChannel', group: 'channel', hidden: !anyDisabled, onClick: () => setEnabledTask(true, rows) },
-            { label: 'Disable Channel', icon: 'x', task: 'doDisableChannel', group: 'channel', hidden: !anyEnabled, onClick: () => setEnabledTask(false, rows) },
+            { label: 'Deploy Channel', icon: 'deploy', task: 'doDeployChannel', group: 'channel', hidden: !anyEnabled, onClick: () => deployTask(targets()) },
+            { label: 'Enable Channel', icon: 'check', task: 'doEnableChannel', group: 'channel', hidden: !anyDisabled, onClick: () => setEnabledTask(true, targets()) },
+            { label: 'Disable Channel', icon: 'x', task: 'doDisableChannel', group: 'channel', hidden: !anyEnabled, onClick: () => setEnabledTask(false, targets()) },
             '-',
-            { label: 'Clone Channel', icon: 'copy', task: 'doCloneChannel', group: 'channel', onClick: () => cloneTask(rows) },
-            { label: 'Export Channel', icon: 'export', task: 'doExportChannel', group: 'channel', onClick: () => exportTask(rows) },
-            { label: 'Move to Group…', icon: 'folder', task: 'doAssignChannelToGroup', group: 'channelGroup', hidden: !groupView || !groupsReady, onClick: () => moveToGroupTask(rows) },
+            { label: 'Clone Channel', icon: 'copy', task: 'doCloneChannel', group: 'channel', onClick: () => cloneTask(targets()) },
+            { label: 'Export Channel', icon: 'export', task: 'doExportChannel', group: 'channel', onClick: () => exportTask(targets()) },
+            { label: 'Move to Group…', icon: 'folder', task: 'doAssignChannelToGroup', group: 'channelGroup', hidden: !groupView || !groupsReady, onClick: () => moveToGroupTask(targets()) },
             ...(pluginItems.length ? ['-', ...pluginItems] : []),
             '-',
-            { label: 'Delete Channel', icon: 'trash', danger: true, task: 'doDeleteChannel', group: 'channel', onClick: () => deleteTask(rows) }
+            { label: 'Delete Channel', icon: 'trash', danger: true, task: 'doDeleteChannel', group: 'channel', onClick: () => deleteTask(targets()) }
         ]);
     }
 
@@ -1040,11 +1070,13 @@ export function ChannelsView() {
         const id = String(fromKey || '').replace(/^ch:/, '');
         if (!id) return;
         const ids = selected.has(id) ? new Set(selected) : new Set([id]);
-        const targets = [...ids].map(id => channels.find(c => c.id === id) || { id });
+        const targets = currentTargets(ids);
+        if (!targets.length) return;
         if (await confirmDialog('Move to Group',
             `Move ${describeTargets('channel', targets)} to group "${toNode.group.name}"?`,
             { okLabel: 'Move' })) {
-            await moveChannelsToGroup(ids, toNode.group.id);
+            const targets = currentTargets(ids);
+            if (targets.length) await moveChannelsToGroup(new Set(targets.map(c => c.id)), toNode.group.id);
         }
     }
 
@@ -1151,12 +1183,12 @@ export function ChannelsView() {
     /* ---- selection helpers ---------------------------------------------------- */
 
     function selectedChannels() {
-        return channels.filter(c => selected.has(c.id));
+        return currentTargets(selected);
     }
 
     // A group selection also provides context for the command palette.
-    function effectiveChannels() {
-        if (selected.size) return selectedChannels();
+    function effectiveChannels(): typeof channels {
+        if (selected.size) return shownChannels.filter(c => selected.has(c.id));
         if (lastGroupId && groupsReadyRef.current) {
             const g = groupedChannels().find(x => x.id === lastGroupId);
             return g ? g.channels : [];
@@ -1165,11 +1197,10 @@ export function ChannelsView() {
     }
 
     function channelActionTargets() {
-        const members = effectiveChannels();
-        return selected.size ? members : members.filter(matchesFilter);
+        return currentTargets(new Set(effectiveChannels().map(c => c.id)));
     }
 
-    const paletteChannels = actionsReady ? effectiveChannels() : [];
+    const paletteChannels = actionsReady ? effectiveChannels().filter(matchesFilter) : [];
     usePaletteContext({
         kind: 'channel', surface: 'channels',
         channelIds: paletteChannels.map((channel: any) => channel.id),
@@ -1981,7 +2012,7 @@ export function ChannelsView() {
        Channel Tasks: deployable = a channel selected OR a group row selected, and
        Deploy shows only when that selection holds an enabled channel — disabled
        channels are never deployed, so Swing hides the task when all of them are. */
-    const eff = channelActionTargets();
+    const eff = effectiveChannels().filter(matchesFilter);
     const channelSel = actionsReady && selected.size > 0;
     const singleChannel = channelSel && selected.size === 1;
     const deployable = channelSel || (groupsReady && !!lastGroupId);
@@ -2029,7 +2060,6 @@ export function ChannelsView() {
     const shownGroups = grouped
         .map((g: any) => ({ group: g, channels: g.channels.filter((c: any) => !hasFilter || matchesFilter(c)) }))
         .filter((g: any) => g.channels.length > 0 || !hasFilter);
-    const shownChannels = channels.filter((c: any) => !hasFilter || matchesFilter(c));
     const hasStaleDisplay = (staleResources.has('channels') && shownChannels.length > 0)
         || (staleResources.has('groups') && groupView && shownGroups.some(({ group }) => group.id !== DEFAULT_GROUP_ID))
         || (staleResources.has('tags') && (tagMode !== 'off' || hasFilter) && shownChannels.some(channel => channelTags(channel).length > 0))
@@ -2057,7 +2087,7 @@ export function ChannelsView() {
                         {showDisable && <TaskButton label="Disable Channel" icon="x" task="doDisableChannel" onClick={() => setEnabledTask(false, channelActionTargets())} />}
                         {showMessages && <TaskButton label="View Messages" icon="messages" task="doViewMessages" onClick={() => messagesTask(selectedChannels())} />}
                         {singleChannel && actionsReady && (() => {
-                            const c = selectedChannels()[0];
+                            const c = eff[0];
                             const ctx = { platform, channel: c, selectedIds: new Set(selected) };
                             return platform.channelActions()
                                 .filter((a: any) => (a.isEnabled ? a.isEnabled(ctx) : true))
