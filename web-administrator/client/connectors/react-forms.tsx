@@ -26,7 +26,7 @@ import { h, modal, toast, taskButton, icon } from '../core/ui.js';
 import { destinationMappingsFor } from '../core/mappings.js';
 import { createCodeEditor } from '../core/codeeditor.js';
 import * as api from '../core/api.js';
-import { subscribe } from '../core/store.js';
+import { CharsetSelect, HTTP_SENDER_CHARSETS } from './charset-select.js';
 import {
     CHARSETS, getPath, setPath, mapEntries, writeMapEntries, asBool,
     postConnectorProperties, successToast, apiErrorMessage
@@ -390,53 +390,6 @@ function KeyValueEditor({ properties, field, onChange, disabled }: { properties:
     );
 }
 
-// All session exits clear the user. Editing a profile replaces the user
-// object without ending the session, so keep the list through that refresh.
-let charsetRequest: Promise<typeof CHARSETS> | undefined;
-subscribe('user', user => {
-    if (!user) charsetRequest = undefined;
-});
-
-function loadCharsets() {
-    if (charsetRequest) return charsetRequest;
-    const request = api.server.charsets().then(names => {
-        const unique = new Set(names.filter(name => typeof name === 'string' && name.trim()));
-        unique.delete('DEFAULT_ENCODING');
-        if (unique.size) return [CHARSETS[0], ...Array.from(unique, value => ({ value, label: value }))];
-        return CHARSETS;
-    }).catch(() => CHARSETS);
-    charsetRequest = request;
-    // Retry on the next mount if the server was unavailable or returned no list.
-    void request.then(options => {
-        if (options === CHARSETS && charsetRequest === request) charsetRequest = undefined;
-    });
-    return request;
-}
-
-function CharsetSelect({ value, allowNoCharset, ...props }: React.SelectHTMLAttributes<HTMLSelectElement> & { allowNoCharset?: boolean }) {
-    const [options, setOptions] = useState(CHARSETS);
-    useEffect(() => {
-        let active = true;
-        void loadCharsets().then(list => { if (active) setOptions(list); });
-        return () => { active = false; };
-    }, []);
-
-    // Keep saved aliases and unsupported names local to this field, including
-    // while loading. A late response must never overwrite a user's selection.
-    const saved = String(value || 'DEFAULT_ENCODING');
-    const current = allowNoCharset && saved.toUpperCase() === 'NONE' ? 'NONE' : saved;
-    // Swing inserts None immediately after Default for HTTP Sender only.
-    const choices = allowNoCharset
-        ? [options[0], { value: 'NONE', label: 'None' }, ...options.slice(1)]
-        : options;
-    return (
-        <select {...props} value={current}>
-            {choices.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-            {!choices.some(opt => opt.value === current) && <option value={current}>{current}</option>}
-        </select>
-    );
-}
-
 /* ---- one form row (control + label), React port of renderRow ---------------- */
 
 function FieldRow({ properties, field, onChange, repaint }: { properties: any; field: FormField; onChange: () => void; repaint: (() => void) | null }) {
@@ -526,9 +479,9 @@ function FieldRow({ properties, field, onChange, repaint }: { properties: any; f
             );
             break;
         case 'select':
-            if (f.options === CHARSETS) {
+            if (f.options === CHARSETS || f.options === HTTP_SENDER_CHARSETS) {
                 control = <CharsetSelect value={value} data-fkey={f.key} style={inputStyle} disabled={disabled}
-                    allowNoCharset={'allowNoCharset' in f && f.allowNoCharset === true}
+                    isSender={f.options === HTTP_SENDER_CHARSETS}
                     onChange={e => set(e.target.value)} />;
                 break;
             }
