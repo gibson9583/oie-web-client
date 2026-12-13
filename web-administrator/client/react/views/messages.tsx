@@ -39,19 +39,26 @@ import * as Collapsible from '@radix-ui/react-collapsible';
 import { h, toast, cornerToast, modal, confirmDialog, promptDialog, checkbox, select, fmtDate, fmtNumber, saveFile, pickFile, contextMenu } from '@oie/web-ui';
 import api from '@oie/web-api';
 import { messageStatusTag } from '@oie/web-api';
-import { renderHighlighted, detectType } from '../../core/content-highlight.js';
+import { renderHighlighted, detectType, hl7Header } from '../../core/content-highlight.js';
+import type { Hl7Descriptions } from '../../core/content-highlight.js';
 import { formatSentProperties } from '../../core/sent-format.js';
-import { mappingEntries, messageIdString, sourceMessageReferences, parseResponse, toDisplayString } from '../../core/xstream.js';
+import { mapNode, mappingEntries, messageIdString, sourceMessageReferences, parseResponse, toDisplayString } from '../../core/xstream.js';
 import { routeUrl } from '../../core/deployment.js';
 import { getPref, PREF_DEFAULTS } from '../../core/prefs.js';
 import { serializeTemplate } from '../../core/serialize.js';
+import type { SerializedTemplate } from '../../core/serialize.js';
+import { parseMessageDocument } from '../../core/message-xml.js';
+import { toXStreamXml } from '../../core/xstream-xml.js';
+import { ApiError } from '../../core/api.js';
+import { destinationsOf } from '../../core/oie.js';
+import type { OieObject, WireChannel, WireConnector } from '../../core/wire-types.js';
 import { createZip } from '../../core/zip.js';
 import { createCodeEditor, createColumnManager } from '@oie/web-ui';
 import { platform } from '../../core/platform.js';
 import { ViewTasks, mountReact } from '../mount.jsx';
 import { PluginSlot } from '../plugin-slot.jsx';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
-import { RailPane, TaskButton } from '../ui.jsx';
+import { RailPane, TaskButton, SegPill } from '../ui.jsx';
 import { Icon } from '../bridges.jsx';
 import * as router from '../../core/router.js';
 import { DateTimeField } from '../date-time-field.jsx';
@@ -65,9 +72,12 @@ import { CompareChip } from '../compare-chip.jsx';
 import { CompareOverlay } from '../compare-overlay.jsx';
 import { openRemoveAllMessagesDialog } from '../remove-all-messages.js';
 import { withEditorSave } from '../save-lock.js';
+import { bindMessageDraftInput } from './message-draft-input.js';
+import { MessageDraftText } from './message-draft-text.js';
 import { messageImportDialog } from './message-import-dialog.js';
 import { readMessageFiles } from '../../core/message-import-files.js';
 import { usePaletteContext } from '../palette-context.js';
+import { MessageContentTree } from '../message-content-tree.js';
 
 /* Criteria-panel width below which the criteria fold into the Filters popover. */
 const CRITERIA_INLINE_MIN = 760;
@@ -343,6 +353,29 @@ function deployedConnectors(xml: string, channelId: string) {
     });
 }
 
+// Operators without dashboard access may still read a channel summary. Its
+// definition and deployment revision come from the same engine response.
+async function matchingDeploymentDestinations(channelId: string) {
+    const entry = { string: channelId, channelHeader: { revision: -1, codeTemplatesChanged: false } };
+    const xml = await api.post('/channels/_getSummary', toXStreamXml('map', { entry }, 'channel header'), {
+        params: { ignoreNewChannels: true }, contentType: 'application/xml', accept: 'application/xml', raw: true
+    });
+    const summary = parseMessageDocument(xml).querySelector('list > channelSummary');
+    const status = summary?.querySelector(':scope > channelStatus');
+    const channel = status?.querySelector(':scope > channel');
+    const destinations = channel?.querySelector(':scope > destinationConnectors');
+    if (!destinations || summary?.querySelector(':scope > channelId')?.textContent !== channelId
+        || channel?.querySelector(':scope > id')?.textContent !== channelId
+        || !status?.querySelector(':scope > deployedDate')
+        || status.querySelector(':scope > deployedRevisionDelta')?.textContent !== '0') return null;
+    return Array.from(destinations.querySelectorAll(':scope > connector'))
+        .filter(node => node.querySelector(':scope > enabled')?.textContent === 'true')
+        .map(node => ({
+            metaDataId: Number(node.querySelector(':scope > metaDataId')?.textContent),
+            name: node.querySelector(':scope > name')?.textContent
+        }));
+}
+
 /* Shared Send Message dialog (parity with the Swing EditMessageDialog) — pops
    over whichever view invokes it. onSent() runs after a successful submit
    (e.g. to refresh a results list). */
@@ -353,36 +386,76 @@ export async function openSendMessageDialog(platform: any, channelId: any, onSen
     return discoverSendMessage(platform, channelId, onSent, assertSession);
 }
 
-async function discoverSendMessage(platform: any, channelId: any, onSent: any, assertSession: () => void) {
+interface SendMessageDraft {
+    raw: string;
+    metaDataId: number;
+    sourceMap: OieObject[];
+    dataType?: string;
+}
+
+async function discoverSendMessage(platform: any, channelId: any, onSent: any, assertSession: () => void, draft?: SendMessageDraft,
+    isSelected?: () => boolean) {
     let closed = false;
     const current = () => {
         if (closed) return false;
         try { assertSession(); return true; }
         catch { return false; }
     };
-    if (!current()) return;
+    const canOpen = () => current() && (!isSelected || isSelected());
+    if (!canOpen()) return;
     let connectors: any[] = [];
+    let restrictedRouting = false;
+    let unverifiedDestination = false;
     try {
         // Swing's DashboardPanel.getDestinationConnectorNames uses deployed
         // statuses. Saved connector names can differ until the next deployment,
         // and discovering them also requires the unrelated View Messages task.
         // XML also preserves names such as "1e3" or "null" that XStream JSON
         // coerces to primitives. This is the same existing status endpoint.
-        connectors = deployedConnectors(await api.getXml(`/channels/${encodeURIComponent(channelId)}/status`), channelId);
-        if (!current()) return;
+        try {
+            connectors = deployedConnectors(await api.getXml(`/channels/${encodeURIComponent(channelId)}/status`), channelId);
+        } catch (e) {
+            if (!canOpen()) return;
+            if (!draft || !(e instanceof ApiError) || e.status !== 403) throw e;
+            restrictedRouting = true;
+            if (draft.metaDataId > 0) {
+                let deployed = null;
+                try { deployed = await matchingDeploymentDestinations(channelId); }
+                catch (error) { if (!(error instanceof ApiError) || error.status !== 403) throw error; }
+                unverifiedDestination = deployed === null;
+                connectors = deployed ?? [];
+            }
+        }
+        if (!canOpen()) return;
     } catch (e: any) {
-        if (!current()) return;
+        if (!canOpen()) return;
         modal({
             title: 'Unable to Load Destinations',
             onClose: () => { closed = true; },
             body: h('div', `No message has been sent. Retry destination discovery before processing. ${e.message || e}`),
             buttons: [{ label: 'Close' }, { label: 'Retry', primary: true,
-                onClick: () => { if (current()) void discoverSendMessage(platform, channelId, onSent, assertSession); } }]
+                onClick: () => { if (current()) void discoverSendMessage(platform, channelId, onSent, assertSession, draft); } }]
         });
         return;
     }
 
-    const editor = createCodeEditor({ value: '', minHeight: '340px', placeholder: 'Raw message payload…' });
+    const kind = draft && detectType(draft.raw, draft.dataType);
+    let payload = draft ? new MessageDraftText(draft.raw) : undefined;
+    const editor = createCodeEditor({
+        trackUndoVersion: true,
+        onChange: (value, changes, inputType) => payload?.update(value, changes, editor.area?.selectionStart,
+            editor.monaco?.getModel()?.getAlternativeVersionId(), inputType),
+        value: payload?.initialText ?? '', language: kind === 'text' ? 'plaintext' : kind,
+        literalInput: !!draft, minHeight: '340px', placeholder: 'Raw message payload…'
+    });
+    bindMessageDraftInput(editor, () => payload);
+    // Initial textarea assignment leaves its caret at EOF. Set it before focus
+    // and before the asynchronous Monaco upgrade hands off the selection.
+    if (draft) editor.area?.setSelectionRange(0, 0);
+    function loadPayload(content: string) {
+        payload = new MessageDraftText(content);
+        editor.setValue(payload.initialText);
+    }
 
     /* ---- file open buttons -------------------------------------------------- */
 
@@ -392,7 +465,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
                 if (!current()) return;
                 try {
                     const file = await pickFile();
-                    if (file && current()) editor.setValue(file.content);
+                    if (file && current()) loadPayload(file.content);
                 } catch (e: any) { if (current()) toast(`Failed to open file: ${e.message || e}`, 'error'); }
             }
         }, 'Open Text File…'),
@@ -400,7 +473,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
             onClick: async () => {
                 if (!current()) return;
                 const file = await pickBinaryFile();
-                if (file && current()) editor.setValue((file as any).content);
+                if (file && current()) loadPayload((file as any).content);
             },
             title: 'Open a binary file into the editor above. The file will be encoded and displayed as Base64.'
         }, 'Open Binary File…'),
@@ -411,8 +484,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
 
     const destRows = connectors.filter(c => c.metaDataId > 0).map(c => ({
         metaDataId: c.metaDataId,
-        // Default all checked = send to all destinations, like the Swing client.
-        input: h('input', { type: 'checkbox', checked: true })
+        input: h('input', { type: 'checkbox', checked: !draft?.metaDataId || draft.metaDataId === c.metaDataId })
     }));
     const destTable = h('div.dt-wrap', { class: 'max-h-[126px] overflow-auto' },
         h('table.dt',
@@ -430,7 +502,16 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
     let selectedMapRow: any = null;
     const mapTbody = h('tbody');
 
+    const deleteMapButton = h('button.btn', { disabled: true, onClick: () => {
+        if (!selectedMapRow) return;
+        const i = mapRows.indexOf(selectedMapRow);
+        selectedMapRow.tr.remove();
+        mapRows.splice(i, 1);
+        selectMapRow(mapRows[Math.min(i, mapRows.length - 1)] ?? null);
+    } }, 'Delete') as HTMLButtonElement;
+
     function selectMapRow(row: any) {
+        deleteMapButton.disabled = !row;
         selectedMapRow = row;
         mapTbody.querySelectorAll('tr').forEach(tr => tr.classList.remove('selected'));
         if (row) row.tr.classList.add('selected');
@@ -442,17 +523,31 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
         return `key${n}`;
     }
 
-    function addMapRow(key = '', value = '') {
+    function addMapRow(key: string | null = '', value = '', original?: OieObject) {
         const row = {
-            key: h('input', { type: 'text', value: key, class: 'w-full' }),
-            value: h('input', { type: 'text', value: value, class: 'w-full' })
+            original, originalKey: key, originalValue: value,
+            key: key !== null && /[\r\n]/.test(key)
+                ? h('textarea', { value: key, rows: 2, class: 'w-full' })
+                : h('input', { type: 'text', value: key ?? '', placeholder: key === null ? 'Java null' : undefined, class: 'w-full' }),
+            value: typeof original?.boolean === 'boolean'
+                ? h('input', { type: 'checkbox', checked: original.boolean })
+                : h('input', { type: 'text', value, class: 'w-full' })
         };
-        (row as any).tr = h('tr', { onMousedown: () => selectMapRow(row) },
+        (row as any).tr = h('tr', { onMousedown: () => selectMapRow(row), onFocusin: () => selectMapRow(row) },
             h('td', row.key), h('td', row.value));
         mapRows.push(row);
         mapTbody.appendChild((row as any).tr);
-        selectMapRow(row);
         return row;
+    }
+
+    for (const entry of draft?.sourceMap ?? []) {
+        const pair = mappingEntries({ entry })[0];
+        if (!pair) continue;
+        const [key, value] = pair;
+        // Swing rebuilds destinationSet from the dialog and copies all other variables.
+        if (key === 'destinationSet') continue;
+        const nullKey = Object.keys(entry).find(tag => !tag.startsWith('@')) === 'null';
+        addMapRow(nullKey ? null : key, value, entry);
     }
 
     const mapTable = h('div.dt-wrap', { class: 'max-h-[126px] overflow-auto' },
@@ -461,15 +556,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
             mapTbody));
     const mapButtons = h('div', { class: 'flex gap-2 mt-1.5' },
         h('button.btn', { onClick: () => { addMapRow(newMapKey()).key.focus(); } }, 'New'),
-        h('button.btn', {
-            onClick: () => {
-                if (!selectedMapRow) { toast('Select a variable row first', 'warn'); return; }
-                const i = mapRows.indexOf(selectedMapRow);
-                selectedMapRow.tr.remove();
-                mapRows.splice(i, 1);
-                selectMapRow(mapRows[Math.min(i, mapRows.length - 1)] ?? null);
-            }
-        }, 'Delete'));
+        deleteMapButton);
 
     /* ---- dialog -------------------------------------------------------------- */
 
@@ -483,8 +570,12 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
             editor.el,
             fileButtons,
             destRows.length ? h('div',
-                h('div.mt-[13px]', 'Send to the following destination(s):'),
-                h('div', { class: 'mt-1.5' }, destTable)) : null,
+                h('div.mt-[13px]', draft?.metaDataId && !destRows.some(d => d.metaDataId === draft.metaDataId)
+                    ? 'The original destination is no longer deployed. Choose destinations or process the source only.'
+                    : 'Send to the following destination(s):'),
+                h('div', { class: 'mt-1.5' }, destTable)) : unverifiedDestination
+                    ? h('div.mt-[13px]', 'Individual destinations are unavailable. Processing will send to all deployed destinations.')
+                    : restrictedRouting ? h('div.mt-[13px]', draft?.metaDataId ? 'Process source only.' : 'Send to all deployed destinations.') : null,
             h('div.mt-[13px]', 'Include the following source map variables:'),
             h('div', { class: 'mt-1.5' }, mapTable),
             mapButtons),
@@ -493,15 +584,43 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
                 label: 'Process Message', primary: true,
                 onClick: async () => {
                     if (sending || !current()) return false;
-                    const rawData = editor.getValue();
-                    if (!rawData) { toast('Enter a message payload', 'warn'); return false; }
+                    const edited = editor.getValue();
+                    const rawData = payload ? payload.raw(edited) : edited;
                     const selected = destRows.filter(d => (d.input as any).checked).map(d => d.metaDataId);
                     // Match Swing: all selected means all destinations deployed
                     // when processing starts, including any added while open.
-                    const metaDataIds = selected.length === destRows.length ? null : selected;
-                    const sourceMapEntries = mapRows
-                        .filter(r => r.key.value.trim() !== '')
-                        .map(r => `${r.key.value.trim()}=${r.value.value}`);
+                    const allDestinations = selected.length === destRows.length && !(restrictedRouting && draft?.metaDataId);
+                    const metaDataIds = allDestinations || unverifiedDestination ? null : selected;
+                    const namedRows = mapRows.flatMap(row => {
+                        if (!row.original) {
+                            const key = row.key.value.trim();
+                            return key ? [{ row, key }] : [];
+                        }
+                        // Textareas display CR and CRLF as LF. Keep the stored spelling until renamed.
+                        const key = row.key.value === (row.originalKey ?? '').replace(/\r\n?/g, '\n') ? row.originalKey : row.key.value;
+                        return [{ row, key }];
+                    });
+                    if (new Set(namedRows.map(r => r.key)).size !== namedRows.length) {
+                        toast('Source map variable names must be unique', 'warn');
+                        return false;
+                    }
+                    const sourceMapEntries = namedRows.map(({ row: r, key }) => {
+                        const keyTag = key === null ? 'null' : 'string';
+                        let valueTag = 'string';
+                        let value = r.value.value;
+                        if (r.value.type === 'checkbox') {
+                            valueTag = 'boolean';
+                            value = r.value.checked;
+                        } else if (r.original && value === r.originalValue.replace(/[\r\n]/g, '')) {
+                            if (key === r.originalKey) return r.original;
+                            // XStream groups a key and value of the same Java type under one tag.
+                            const [first, second] = Object.keys(r.original).filter(tag => !tag.startsWith('@'));
+                            valueTag = second ?? first;
+                            value = second ? r.original[second] : r.original[first][1];
+                        }
+                        return keyTag === valueTag ? { [keyTag]: [key ?? '', value] }
+                            : { [keyTag]: key ?? '', [valueTag]: value };
+                    });
                     sending = true;
                     const submit = dialog.el.querySelector<HTMLButtonElement>('.modal-foot .btn-primary');
                     if (submit) { submit.disabled = true; submit.textContent = 'Processing…'; }
@@ -511,8 +630,20 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
                             'The previous send could not be confirmed and may already be processing. Verify its outcome in the engine before retrying. Sending again may create a duplicate.',
                             { danger: true, okLabel: 'Resend Message' })) return false;
                         if (!current()) return false;
+                        if (unverifiedDestination && !await confirmDialog('Send to All Destinations',
+                            'The original destination could not be verified. Send this message to all deployed destinations?',
+                            { okLabel: 'Send to All' })) return false;
+                        if (restrictedRouting && metaDataIds?.length) {
+                            const deployed = await matchingDeploymentDestinations(channelId);
+                            if (!current()) return false;
+                            if (!metaDataIds.every(id => deployed?.some(c => c.metaDataId === id))) {
+                                toast('The selected destinations could not be verified. Reopen the message to refresh the destination list.', 'warn');
+                                return false;
+                            }
+                        }
+                        if (!current()) return false;
                         attempted = true;
-                        await api.messages.processNew(channelId, rawData, metaDataIds, sourceMapEntries);
+                        await api.messages.processNew(channelId, rawData, metaDataIds, { entry: sourceMapEntries });
                         if (!current()) return false;
                         toast('Message sent for processing');
                         onSent && onSent();
@@ -627,13 +758,22 @@ function Cell({ value, cls, indent }: any) {
  */
 function ResultsTable({
     cols, mgr, rows, loading, emptyText, expandedIds, allExpanded, selKey, anchorKey,
-    sortKey, sortDir, onSort, onToggleAll, onToggleRow, onSelect, onRowMenu,
+    sortKey, sortDir, onSort, onToggleAll, onToggleRow, onSelect, onOpen, onRowMenu,
     onColumnMenu, onColumnsChange
 }: any) {
     const tableRef = useRef<any>(null);
     const colRefs = useRef<any>({});       // key -> <col> element (live resize)
 
+    const clickedKey = useRef<string | null>(null);
+    function selectRow(event: React.MouseEvent, message: any, id: number) {
+        if (event.detail >= 2) return;
+        clickedKey.current = event.detail === 1 ? `${message.messageId}:${id}` : null;
+        onSelect(message, id);
+    }
     useEffect(() => {
+        const clicked = clickedKey.current;
+        clickedKey.current = null;
+        if (clicked === selKey) return;
         tableRef.current?.querySelector('tr.selected')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }, [selKey]);
 
@@ -769,10 +909,11 @@ function ResultsTable({
         bodyRows.push(
             <tr key={`m:${m.messageId}`}
                 className={rowCls(selKey === `${m.messageId}:0` ? 'selected' : '', anchorKey === `${m.messageId}:0`)}
-                onClick={() => onSelect(m, 0)}
+                onClick={e => selectRow(e, m, 0)}
+                onDoubleClick={() => onOpen(m, 0)}
                 onContextMenu={(e: any) => onRowMenu(m, 0, e)}>
                 <td>
-                    <span className="msg-twisty"
+                    <span className="msg-twisty" onDoubleClick={dests.length ? e => e.stopPropagation() : undefined}
                         onClick={dests.length ? (e: any) => { e.stopPropagation(); onToggleRow(String(m.messageId)); } : undefined}>
                         {dests.length ? (expanded ? '▾' : '▸') : ''}
                     </span>
@@ -786,7 +927,8 @@ function ResultsTable({
             bodyRows.push(
                 <tr key={`m:${key}`}
                     className={'child ' + (rowCls(selKey === key ? 'selected' : '', anchorKey === key) || '')}
-                    onClick={() => onSelect(m, Number(cm.metaDataId))}
+                    onClick={e => selectRow(e, m, Number(cm.metaDataId))}
+                    onDoubleClick={() => onOpen(m, Number(cm.metaDataId))}
                     onContextMenu={(e: any) => onRowMenu(m, Number(cm.metaDataId), e)}>
                     <td>{anchorMark(key)}</td>
                     {cols.map((c: any) => <Cell key={c.key} value={c.child(cm)} cls={c.cls} indent={c.key === 'connector'} />)}
@@ -839,44 +981,201 @@ function sameStageRef(a: any, b: any) {
    the body — never the XML envelope itself. (parseResponse lives in
    core/xstream.js with the rest of the engine-value decoding.) */
 
-/* Highlighted content viewer: syntax colors, optional pretty-print, copy,
-   and (for HL7) field-name tooltips enriched from the serializer sidecar.
-   renderHighlighted paints imperatively into the <pre> behind a ref — the
-   same escape hatch as Monaco hosts; everything around it is state. */
-function ContentView({ content, dataType, responseEnvelope, popoutTitle }: any) {
+interface StoredHl7Tree {
+    serialized: SerializedTemplate | null;
+    notice?: string;
+    uncertainFraming?: boolean;
+}
+type SerializationRequest = Promise<StoredHl7Tree | null>;
+type LoadSerialization = (previous?: SerializationRequest) => SerializationRequest;
+
+function hl7StageProperties(connector: WireConnector | undefined, isSource: boolean, stage: string) {
+    const transformer = connector?.transformer;
+    const responseTransformer = connector?.responseTransformer;
+    if (stage === 'response' && !isSource) return responseTransformer?.inboundProperties?.serializationProperties;
+
+    // The Swing template tree passes the configured input properties straight
+    // to the engine serializer. For emitted stages, use their output delimiter
+    // and retain any literal line breaks inside fields.
+    let outputProperties;
+    if (stage === 'encoded' || stage === 'sent') {
+        outputProperties = transformer?.outboundProperties?.deserializationProperties;
+    } else if (stage === 'response') {
+        outputProperties = transformer?.inboundProperties?.deserializationProperties;
+    } else if (stage === 'processedResponse' && !isSource) {
+        outputProperties = responseTransformer?.outboundProperties?.deserializationProperties;
+    } else {
+        return transformer?.inboundProperties?.serializationProperties;
+    }
+    if (!outputProperties || !Object.keys(outputProperties).length) return undefined;
+    const { segmentDelimiter, useStrictParser } = outputProperties as {
+        segmentDelimiter?: string; useStrictParser?: boolean | string;
+    };
+    // Strict output comes from HAPI's encoder, which writes CR regardless of
+    // the outbound Segment Delimiter setting. Read it with the same parser.
+    if (useStrictParser === true || useStrictParser === 'true') {
+        return { segmentDelimiter: '\\r', useStrictParser: true, convertLineBreaks: false };
+    }
+    return { segmentDelimiter, convertLineBreaks: false };
+}
+
+function supportsDefaultHl7Framing(body: string) {
+    const segments = body.trim().split(/\r\n|\r|\n/).filter(Boolean);
+    const header = hl7Header(segments[0] ?? '');
+    const separator = header?.fieldSeparator ?? '|';
+    const encoding = header?.encodingCharacters ?? '^~\\&';
+    return segments.every(segment => {
+        const fields = segment.split(separator);
+        if (!/^[A-Z][A-Z0-9]{2}$/.test(fields[0])) return false;
+        const isHeader = /^(MSH|BHS|FHS)$/.test(fields[0]);
+        if (isHeader && !hl7Header(segment)) return false;
+
+        // Punctuation followed by a segment ID and a field separator can be a
+        // custom segment boundary. The default parser would treat it as data.
+        return !fields.slice(isHeader ? 2 : 1, -1).some(field => {
+            const boundary = field.match(/([^\p{L}\p{N}\s])[A-Z][A-Z0-9]{2}$/u)?.[1];
+            return boundary !== undefined && !encoding.includes(boundary);
+        });
+    });
+}
+
+async function serializeStoredHl7(body: string, channelId: string, connectorId: number, stage: string): SerializationRequest {
+    try {
+        const assertSession = captureEngineSession();
+        let channel: WireChannel | null;
+        try {
+            channel = await api.channels.get(channelId);
+        } catch (error) {
+            // Message-view permission can be granted independently of channel-view permission.
+            if (!(error instanceof ApiError) || (error.status !== 403 && error.status !== 404)) throw error;
+            channel = null;
+        }
+        assertSession();
+        const isSource = connectorId === 0;
+        const connector = isSource ? channel?.sourceConnector
+            : destinationsOf(channel).find(item => Number(item.metaDataId) === connectorId);
+        const props = hl7StageProperties(connector, isSource, stage);
+        const hasSettings = !!props && Object.keys(props).some(key => !key.startsWith('@'));
+        if (!hasSettings && !supportsDefaultHl7Framing(body)) {
+            return { serialized: null, uncertainFraming: true };
+        }
+        // Stored content has no parser settings snapshot. Use the engine's
+        // parse of the original body and tell the operator which settings it used.
+        const serialized = await serializeTemplate('HL7V2', props, body);
+        assertSession();
+        const notice = hasSettings
+            ? 'Parsed with current channel settings. Historical messages may have used different settings.'
+            : 'Parsed with engine defaults because the channel settings are unavailable.';
+        return { serialized, notice };
+    } catch {
+        return null;
+    }
+}
+
+interface ContentViewProps {
+    content: string;
+    dataType?: string | null;
+    responseEnvelope?: boolean;
+    popoutTitle?: string;
+    fullScreen?: boolean;
+    treeEligible?: boolean;
+    channelId?: string;
+    connectorId?: number;
+    stage?: string;
+    sharedSerialization?: LoadSerialization;
+}
+
+const CONTENT_VIEW_OPTIONS = [
+    { value: 'text', label: 'Text' },
+    { value: 'tree', label: 'Tree View' }
+];
+
+function storedTreeKind(dataType: string | null | undefined) {
+    switch (dataType?.toUpperCase()) {
+        case 'XML':
+        case 'HL7V3':
+            return 'xml';
+        case 'JSON':
+            return 'json';
+        case 'HL7V2':
+            return 'hl7v2';
+        default:
+            return null;
+    }
+}
+
+/* Highlighted content viewer with optional pretty-printing and HL7v2 tooltips.
+   renderHighlighted paints imperatively into the <pre> behind a ref. */
+function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScreen, treeEligible = true,
+    channelId = '', connectorId = 0, stage = '', sharedSerialization }: ContentViewProps) {
     // Response stages: unwrap the Response envelope — banner shows the status,
     // body shows only the inner message payload (often empty).
     const env = useMemo(() => responseEnvelope ? parseResponse(content) : null, [content, responseEnvelope]);
     const body = env ? (env.message || '') : content;
     const kind = detectType(body, dataType);
+    const treeKind = storedTreeKind(dataType);
+    const hasBody = body.trim() !== '' && (!responseEnvelope || env !== null);
+    // Source responses are untyped and destination responses can be stored as RAW.
+    const responseTooltip = stage === 'response' && (!dataType || dataType.toUpperCase() === 'RAW') && kind === 'hl7v2';
+    const needsSerialization = hasBody && treeEligible && (treeKind === 'hl7v2' || responseTooltip);
+    const [view, setView] = useState('text');
+    const [visitedTree, setVisitedTree] = useState(false);
+    const loadSerialization = useMemo<LoadSerialization>(() => {
+        if (sharedSerialization) return sharedSerialization;
+        let request: SerializationRequest | undefined;
+        return previous => {
+            // Replace only the request whose result the operator is retrying.
+            if (!request || request === previous) {
+                request = responseTooltip
+                    ? serializeTemplate('HL7V2', {}, body).then(serialized => ({ serialized }))
+                    : serializeStoredHl7(body, channelId, connectorId, stage);
+            }
+            return request;
+        };
+    }, [body, channelId, connectorId, stage, responseTooltip, sharedSerialization]);
+    const [serialization, setSerialization] = useState<{
+        load: LoadSerialization;
+        request: SerializationRequest;
+        result: StoredHl7Tree | null;
+    }>();
+    const [retry, setRetry] = useState<SerializationRequest>();
+    const result = serialization?.load === loadSerialization && serialization.request !== retry
+        ? serialization.result : undefined;
+    const serialized = result === undefined ? undefined : result?.serialized ?? null;
+    const allowTree = fullScreen && treeEligible && treeKind !== null && hasBody && !result?.uncertainFraming;
+    const showTree = allowTree && view === 'tree';
 
     // Pretty-print known structured types (XML/JSON) by default — gated on the
     // "Format text in message browser" user preference (Administrator settings).
     const [formatted, setFormatted] = useState(
         () => (kind === 'xml' || kind === 'json') && getPref('formatMessages') !== false);
-    const [descriptions, setDescriptions] = useState<any>(null);
-    const preRef = useRef<any>(null);
+    const descriptions = serialized?.meta?.descriptions as Hl7Descriptions | undefined;
+    const preRef = useRef<HTMLPreElement>(null);
 
     useEffect(() => {
         if (preRef.current) renderHighlighted(preRef.current, body, { dataType, format: formatted, descriptions });
     }, [body, dataType, formatted, descriptions]);
 
-    // HL7: pull exact field names from the engine and re-render tooltips
-    // (enhances the built-in static dictionary; no-op if the engine can't serialize).
+    // The same HL7 serialization supplies tooltips and the tree in the popout.
     useEffect(() => {
-        if (kind !== 'hl7v2') return;
+        if (!needsSerialization) return;
         let stale = false;
-        serializeTemplate('HL7V2', {}, body).then(res => {
-            const d = res && res.meta && res.meta.descriptions;
-            if (!stale && d && Object.keys(d).length) setDescriptions(d);
-        }).catch(() => { /* leave the static dictionary tooltips */ });
+        const request = loadSerialization(retry);
+        request.then(result => {
+            if (!stale) setSerialization({ load: loadSerialization, request, result });
+        });
         return () => { stale = true; };
-    }, [kind, body]);
+    }, [needsSerialization, loadSerialization, retry]);
 
     return (
         <div className="flex flex-col min-h-0 h-full">
-            <div className="content-toolbar">
-                {(kind === 'xml' || kind === 'json') && (
+            <div className={'content-toolbar' + (allowTree ? ' content-toolbar-with-tree' : '')}>
+                {allowTree && <SegPill options={CONTENT_VIEW_OPTIONS} value={view} label="Message view"
+                    onChange={(value: string) => {
+                        setView(value);
+                        if (value === 'tree') setVisitedTree(true);
+                    }} />}
+                {!showTree && (kind === 'xml' || kind === 'json') && (
                     <label className="check">
                         <input type="checkbox" checked={formatted} onChange={(e: any) => setFormatted(e.target.checked)} />
                         Format
@@ -885,12 +1184,18 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle }: any) 
                 <span className="flex-1" />
                 {popoutTitle && (
                     <button className="btn btn-sm" title="Open full screen"
-                        onClick={() => openContentPopout(popoutTitle, { content, dataType, responseEnvelope })}>
+                        onClick={() => openContentPopout(popoutTitle, {
+                            content, dataType, responseEnvelope, treeEligible, channelId, connectorId, stage,
+                            sharedSerialization: loadSerialization
+                        })}>
                         <Icon name="popout" />Full Screen
                     </button>
                 )}
                 <button className="btn btn-sm" onClick={() => copyText(body)}><Icon name="copy" />Copy</button>
             </div>
+            {fullScreen && result?.uncertainFraming && (
+                <div className="content-banner" role="status">Tree View is unavailable because the HL7v2 segment boundaries are unclear.</div>
+            )}
             {env && (
                 <div className="content-banner">
                     <StatusTag status={env.status} />
@@ -899,20 +1204,20 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle }: any) 
             )}
             {/* flex:1 so the box always fills the pane — a stable text area even
                 when the body is empty (e.g. a Response with no payload). */}
-            <pre className="content-pre flex-1 min-h-[108px] max-h-none m-2.5" ref={preRef} />
+            <pre className="content-pre flex-1 min-h-[108px] max-h-none m-2.5" ref={preRef} hidden={showTree} />
+            {allowTree && visitedTree &&
+                <MessageContentTree kind={treeKind} body={body} serialized={serialized} hidden={!showTree}
+                    notice={result?.notice}
+                    onRetry={() => setRetry(serialization?.request)} />}
         </div>
     );
 }
 
-/* Full Screen: ONE content stage in a content-sized modal (grows to the
-   viewport caps, like the dashboard's log-entry dialog) — the same
-   highlighted viewer with its Format toggle and Copy, nothing else. No
-   popoutTitle inside, so the modal's own toolbar offers no second popout.
-   The modal owns the React root and tears it down on close (the View
-   Attachment idiom). */
-function openContentPopout(title: any, props: any) {
+/* Full Screen opens one content stage. The modal owns the React root and tears
+   it down on close, as with View Attachment. */
+function openContentPopout(title: string, props: ContentViewProps) {
     const host = h('div', { class: 'flex-1 min-h-0 flex flex-col' });
-    const teardown = mountReact(host, <ContentView {...props} />);
+    const teardown = mountReact(host, <ContentView {...props} fullScreen />);
     modal({
         title, size: 'fit', body: host,
         buttons: [{ label: 'Close', primary: true }],
@@ -1317,13 +1622,15 @@ function ConnectorTabs({ message, cm, channelId, channelName, platform, anchor, 
         const responseEnvelope = key === 'response' || (key === 'processedResponse' && Number(cm.metaDataId) > 0);
         // On a destination, "Sent" is a serialized ConnectorProperties object —
         // render it the way the Swing browser does (toFormattedString), as text.
-        if (key === 'sent' && Number(cm.metaDataId) > 0) {
+        const destinationSent = key === 'sent' && Number(cm.metaDataId) > 0;
+        if (destinationSent) {
             const formatted = formatSentProperties(content);
             if (formatted != null) { content = formatted; dataType = 'TEXT'; }
         }
         defs.push({
             label, contentType: comparable.get(key) ?? null,
             node: <ContentView content={content} dataType={dataType} responseEnvelope={responseEnvelope}
+                treeEligible={!destinationSent} channelId={channelId} connectorId={Number(cm.metaDataId)} stage={key}
                 popoutTitle={`Message ${message.messageId} — ${connectorLabel} — ${label}`} />
         });
     }
@@ -2130,6 +2437,7 @@ export function MessagesView({ params, query }: any) {
     const lastParamsRef = useRef<any>({});
     // The displayed rows and every result operation share one successful search.
     const resultRef = useRef<any>(null);
+    const viewMounted = useRef(true);
     const searchPendingRef = useRef(false);
     const searchRef = useRef<any>(null);
     // Latest selection mirror: async detail loads guard against a stale row, and
@@ -2602,7 +2910,7 @@ export function MessagesView({ params, query }: any) {
         // there's no connector in context, so show nothing rather than fetching
         // the full message and rendering its source — matching the Swing browser.
         if (Number(metaDataId) === 0 && !sourceOf(m)) setDetail({ status: 'empty' });
-        else showDetail(m, metaDataId);
+        else selectedRef.current.detail = showDetail(m, metaDataId);
     }
 
     async function showDetail(row: any, metaDataId: any) {
@@ -2654,6 +2962,7 @@ export function MessagesView({ params, query }: any) {
                 }).catch((e: any) => toast(`Unable to audit accessed PHI: ${e.message || e}`, 'error'));
             }
         }
+        return message;
     }
 
     /* Detail pane height: the global .split-handle mutates style.height directly
@@ -2664,22 +2973,6 @@ export function MessagesView({ params, query }: any) {
     // (the compare stage submenu asks what the open message actually stored).
     const detailRef = useRef<any>(detail);
     detailRef.current = detail;
-
-    const detailPaneRef = useRef<any>(null);
-    const detailHeightRef = useRef('38%');   // last expanded height
-    const prevExpandedRef = useRef(false);
-    const detailExpanded = detail.status !== 'empty';
-    useLayoutEffect(() => {
-        const el = detailPaneRef.current;
-        if (!el) return;
-        if (detailExpanded && !prevExpandedRef.current) {
-            el.style.height = detailHeightRef.current;
-        } else if (!detailExpanded) {
-            if (prevExpandedRef.current) detailHeightRef.current = el.style.height || detailHeightRef.current;
-            el.style.height = '36px';
-        }
-        prevExpandedRef.current = detailExpanded;
-    }, [detailExpanded]);
 
     /* ---- table interactions ---- */
 
@@ -2913,6 +3206,31 @@ export function MessagesView({ params, query }: any) {
         const sel = selectedRef.current;
         if (!sel) { toast('Select a message first', 'warn'); return null; }
         return sel.m;
+    }
+
+    async function openMessageRow(row: any, metaDataId: number) {
+        const selection = selectedRef.current;
+        if (selection?.m !== row || selection.metaDataId !== metaDataId || !selection.detail
+            || !platform.checkTask('message', 'doSendMessage')) return;
+        let assertSession: () => void;
+        try { assertSession = captureEngineSession(); } catch { return; }
+        const message = await selection.detail;
+        const assertCurrent = () => {
+            assertSession();
+            if (!viewMounted.current || !platform.checkTask('message', 'doSendMessage')) {
+                throw new Error('Message browser closed or Send Message permission changed');
+            }
+        };
+        try { assertCurrent(); } catch { return; }
+        if (!message || selectedRef.current !== selection) return;
+        const cm = connectorMessageOf(message, metaDataId);
+        if (cm?.raw?.content == null) {
+            cornerToast('Raw content is unavailable for this connector message', 'warn');
+            return;
+        }
+        await discoverSendMessage(platform, channelId, () => searchRef.current(false), assertCurrent, {
+            raw: String(cm.raw.content), dataType: cm.raw.dataType, metaDataId, sourceMap: api.asList((mapNode(cm.sourceMapContent) as OieObject | null)?.entry)
+        }, () => selectedRef.current === selection);
     }
 
     function sendMessageTask() {
@@ -3177,6 +3495,7 @@ export function MessagesView({ params, query }: any) {
 
     useEffect(() => {
         let cancelled = false;
+        viewMounted.current = true;
         (async () => {
             if (channelId) {
                 try {
@@ -3217,6 +3536,7 @@ export function MessagesView({ params, query }: any) {
         // Invalidate searches and metadata discovery, including work started since mount.
         return () => {
             cancelled = true;
+            viewMounted.current = false;
             // eslint-disable-next-line react-hooks/exhaustive-deps -- invalidate the latest generation, not the mount-time value
             ++searchGenRef.current;
             // eslint-disable-next-line react-hooks/exhaustive-deps -- invalidate the latest generation, not the mount-time value
@@ -3449,7 +3769,7 @@ export function MessagesView({ params, query }: any) {
                 </div>
 
                 <div role="region" aria-label="Message results" aria-busy={searching}
-                    className="flex-1 min-h-0 flex flex-col overflow-hidden oie-tablecard px-[13px] pt-3 pb-3">
+                    className="flex-1 min-h-28 flex flex-col overflow-hidden oie-tablecard px-[13px] pt-3 pb-3">
                     {!channelId ? (
                         <div className="dt-empty">
                             <div className="empty-icon"><Icon name="messages" size={30} /></div>
@@ -3473,6 +3793,7 @@ export function MessagesView({ params, query }: any) {
                             return next;
                         })}
                         onSelect={selectMessage}
+                        onOpen={openMessageRow}
                         onRowMenu={messageRowMenu}
                         onColumnMenu={openColumnMenu}
                         onColumnsChange={() => setColumnsRev(r => r + 1)} />
@@ -3501,7 +3822,7 @@ export function MessagesView({ params, query }: any) {
                 </div>
 
                 <div className="split-handle mx-[13px]" data-orient="v" data-resize="next" />
-                <div ref={detailPaneRef} className="flex-none h-[32px] overflow-hidden flex flex-col panel mx-[13px] mb-3">
+                <div className="shrink! h-[38%] min-h-12 overflow-hidden flex flex-col panel mx-[13px] mb-3">
                     <DetailBody detail={detail} channelId={channelId} channelName={channelName} channelNames={channelNames} platform={platform}
                         anchor={anchor} onActiveStage={onActiveStage} onStageMenu={stageContextMenu} />
                 </div>

@@ -39,6 +39,38 @@ const dirty = (page: any) => page.evaluate(() => {
     return event.defaultPrevented;
 });
 
+test('Administrator can save local preferences while the background color is loading', async ({ page }) => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let colorWrites = 0;
+    await mockEngine(page, {
+        'GET /users/1/preferences/backgroundColor': async () => {
+            await gate;
+            return '<awt-color><red>255</red><green>136</green><blue>0</blue><alpha>255</alpha></awt-color>';
+        },
+        'PUT /users/1/preferences/backgroundColor': () => { colorWrites++; return ''; },
+    });
+    try {
+        await page.goto('/settings?tab=administrator');
+        const colorMode = page.locator('select', { has: page.locator('option[value="custom"]') });
+        const font = page.locator('select', { has: page.locator('option[value="plexmono"]') });
+        await expect(colorMode).toBeDisabled();
+        await font.selectOption('plexmono');
+        await page.getByRole('button', { name: 'Save', exact: true }).click();
+        await expect(page.locator('html')).toHaveAttribute('data-font-mono', 'plexmono');
+        await expect.poll(() => dirty(page)).toBe(false);
+        expect(colorWrites).toBe(0);
+
+        await font.selectOption('b612mono');
+        release();
+        await expect(colorMode).toHaveValue('custom');
+        await expect(page.locator('input[type=color]')).toHaveValue('#ff8800');
+        await expect(font).toHaveValue('b612mono');
+        expect(await dirty(page)).toBe(true);
+        expect(colorWrites).toBe(0);
+    } finally { release(); }
+});
+
 test('Administrator failed background color retains the draft and blocks Save Changes until retry succeeds', async ({ page }) => {
     const writes: string[] = [];
     await mockEngine(page, fixtures);
@@ -88,6 +120,9 @@ for (const panel of panels) {
                 await page.goto(`/settings?tab=${encodeURIComponent(panel.tab)}`);
                 await expect(page.getByRole('tab', { name: panel.tab, exact: true })).toHaveAttribute('data-state', 'active');
                 await expect(page.locator('.tab-body .loading-block')).toHaveCount(0);
+                if (panel.tab === 'Administrator') {
+                    await expect(page.locator('select', { hasText: 'Server Default' })).toBeEnabled();
+                }
                 await page.getByRole('button', { name: 'Save', exact: true }).click();
                 await expect.poll(() => writes).toBe(1);
                 if (expired) await expire(page);

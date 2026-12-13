@@ -23,13 +23,21 @@ const ids      = asList(someXStreamMap, 'string');
   XStream-encoded value the way the Swing client shows it (`{k=v, …}` for a
   map, `[a, b]` for a list, the payload for a scalar).
 
-## Iterator helpers (API 4.11)
+## Iterator helpers (API 4.12)
 
 Use `isIteratorType(type)` to recognize an Iterator step or rule by its Java
 class name. `iteratorName(element, target?)` formats its Swing display name.
 `isJavaBlank(text)` uses Java whitespace rules for strings and treats null and
 undefined as blank. Plugins using these exports declare `oie.apiMin` of
-`"4.11"`. [Iterator editor contracts](../../web-administrator/PLUGINS.md#api-411-iterator-helpers-and-editors)
+`"4.12"`. [Iterator editor contracts](../../web-administrator/PLUGINS.md#api-412-iterator-helpers-and-editors)
+
+## Channel settings
+
+`api.channels.list()` and `api.channels.get()` decode native XStream XML.
+The decoder returns JavaScript booleans and numbers for recognized fields.
+Other scalar settings retain their XML text, so a custom field can contain
+`"false"`, `"42"` or an empty string. Interpret each value using the engine
+field's declared type. For a boolean setting, use `value === true || value === 'true'`.
 
 ## Channel tags (API 4.8)
 

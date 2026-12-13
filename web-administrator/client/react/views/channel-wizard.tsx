@@ -1,5 +1,5 @@
 import { channelEditState, isNewChannelDraft, loadChannelForEdit } from '../../core/channel-save.js';
-import { persistChannelModel, confirmLibraryOverwrite, channelSessionActive } from '../channel-persistence.js';
+import { persistChannelModel, confirmLibraryOverwrite, channelSessionActive, warnIfChannelSavedAsInvalid } from '../channel-persistence.js';
 import { withEditorSave } from '../save-lock.js';
 import { loadErrorMessage } from '../load-error.js';
 import { channelDependencyState, persistLibraryAssociations, persistChannelDependencies } from '../../core/channel-dependencies.js';
@@ -846,6 +846,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
             savedRef.current = true;
             dirtyRef.current = false;
             store.setState('editingChannelDirty', false);
+            if (warnIfChannelSavedAsInvalid(channel)) return true;
             if (deploy) {
                 stage = 'deployment';
                 await api.engine.deploy(channel.id);
@@ -882,6 +883,10 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
             const saved = await saveChannel(deploy);
             if (!isCurrent() || !saved) return;
             store.setState('navGuard', null);
+            if (editState.savedAsInvalid) {
+                router.navigate('/channels');
+                return;
+            }
             const verb = wasNew ? 'created' : 'saved';
             toast(deploy ? `Channel “${channel.name}” saved; deployment requested.` : `Channel “${channel.name}” ${verb}.`, 'info');
             router.navigate(deploy ? '/dashboard' : '/channels');

@@ -23,7 +23,7 @@
 import { React } from './react-platform.js';
 import { h, clear, textInput, select, icon, toast, taskButton, confirmDialog } from '@oie/web-ui';
 import * as api from '../core/api.js';
-import { ConnectorForm, portsInUseButton, listenerAddressField, postConnectorProperties, successToast, apiErrorMessage, YES_NO, defaultSourceProperties, defaultDestinationProperties, defaultListenerProperties, asBool, requireFields } from './react-forms.js';
+import { ConnectorForm, connectorTestButton, portsInUseButton, listenerAddressField, postConnectorProperties, successToast, apiErrorMessage, YES_NO, defaultSourceProperties, defaultDestinationProperties, defaultListenerProperties, asBool, requireFields } from './react-forms.js';
 // The Listener's "Web Service:" Default/Custom selector has no backing property in
 // either Swing or web; Swing derives "Default" from className == DefaultAcceptMessage
 // and force-resets className/method text on selection. Mirrored here as a derived
@@ -174,46 +174,6 @@ function wsFormBody(properties, channel, extra) {
         form.set(key, String(value));
     return form.toString();
 }
-/* Swing's two "Test Connection" buttons (testConnectionButtonActionPerformed):
-   each blanks the OTHER URL property on a COPY of the props so only the targeted
-   field is exercised by the servlet (the engine tests Location URI if set, else
-   WSDL URL). canTestConnection guards on the targeted field being non-blank.
-   wsdlUrl=true tests the WSDL URL (blanks locationURI); wsdlUrl=false tests the
-   Location URI (blanks wsdlUrl). connectorTestButton posts its `properties`
-   object verbatim by reference, so a clone is built fresh at CLICK time (not at
-   render time, to capture in-progress edits) — hence a small DOM button that
-   posts the clone directly rather than connectorTestButton({ properties:{...} }). */
-function wsTestConnectionButton(properties, channel, wsdlUrl) {
-    const btn = taskButton('Test Connection', 'link', async () => {
-        const target = wsdlUrl ? properties.wsdlUrl : properties.locationURI;
-        if (!String(target ?? '').trim()) {
-            toast(wsdlUrl ? 'WSDL URL is blank.' : 'Location URI is blank.', 'warn');
-            return;
-        }
-        const props = Object.assign({}, properties);
-        if (wsdlUrl)
-            props.locationURI = '';
-        else
-            props.wsdlUrl = '';
-        btn.disabled = true;
-        try {
-            const result = await postConnectorProperties('/connectors/ws/_testConnection', props, channel);
-            const type = result && typeof result === 'object' ? String(result.type ?? '') : '';
-            const message = (result && typeof result === 'object' && result.message) || type || 'No response received';
-            if (type === 'SUCCESS')
-                successToast(message);
-            else
-                toast(message, 'error');
-        }
-        catch (e) {
-            toast(apiErrorMessage(e), 'error');
-        }
-        finally {
-            btn.disabled = false;
-        }
-    });
-    return btn;
-}
 let uidCounter = 0;
 /* Editable text input with datalist suggestions (combo box stand-in). */
 function comboInput(value, options, { placeholder, onInput, onCommit, fkey } = {}) {
@@ -277,7 +237,7 @@ const wsSender = {
             wsdlDefinitionMap: { map: { '@class': 'linked-hash-map' } }
         };
     },
-    component({ properties, channel, onChange }) {
+    component({ properties, channel, connector, onChange }) {
         // `services` is derived LIVE from properties.wsdlDefinitionMap inside each
         // field's render() (called on every ConnectorForm repaint) and inside the
         // handlers — so after getOperations rewrites the definition map and
@@ -391,9 +351,9 @@ const wsSender = {
                             onInput: (e) => { p.wsdlUrl = e.target.value; onChange(); }
                         });
                         const getOpsBtn = taskButton('Get Operations', 'refresh', () => getOperations(getOpsBtn, ctx.repaint));
-                        // Swing testConnectionButtonActionPerformed(true): blanks locationURI
-                        // on a copy so only the WSDL URL is tested.
-                        const testBtn = wsTestConnectionButton(p, channel, true);
+                        const testBtn = connectorTestButton({
+                            path: '/connectors/ws/_testConnection', properties: p, channel, connector, target: 'wsdl'
+                        });
                         return h('div', { class: 'flex gap-1.5' }, input, getOpsBtn, testBtn);
                     }
                 },
@@ -424,9 +384,6 @@ const wsSender = {
                     }
                 },
                 {
-                    // Swing initLayout: add(locationURIComboBox, "split 2"); add(locationURITestConnectionButton).
-                    // The second Test Connection button blanks wsdlUrl on a copy so only the
-                    // Location URI is tested (testConnectionButtonActionPerformed(false)).
                     type: 'custom', label: 'Location URI', span: true,
                     render: (p) => {
                         const info = currentPortInfo();
@@ -435,7 +392,9 @@ const wsSender = {
                             onInput: (e) => { p.locationURI = e.target.value; onChange(); }
                         });
                         combo.style.flex = '1';
-                        const testBtn = wsTestConnectionButton(p, channel, false);
+                        const testBtn = connectorTestButton({
+                            path: '/connectors/ws/_testConnection', properties: p, channel, connector, target: 'location'
+                        });
                         return h('div', { class: 'flex gap-1.5' }, combo, testBtn);
                     }
                 },

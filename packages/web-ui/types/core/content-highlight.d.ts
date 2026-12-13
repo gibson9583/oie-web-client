@@ -3,6 +3,11 @@ export type ContentKind = 'xml' | 'json' | 'hl7v2' | 'text';
 /** HL7 nodeName → field-name map from the engine's serializer sidecar. */
 export type Hl7Descriptions = Record<string, string>;
 export declare function normalizeLineEndings(s: unknown): string;
+export declare function hl7Header(text: string): {
+    fieldSeparator: string;
+    encodingCharacters: string;
+    fieldsStart: number;
+} | null;
 export declare function detectType(text: unknown, dataType?: string | null): ContentKind;
 export declare function prettyPrintXml(xml: string): string;
 export declare function prettyPrintJson(json: string): string;

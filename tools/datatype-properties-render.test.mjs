@@ -5,8 +5,8 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
-// Render the real component and Delimited schema without browser-only UI
-// services. React stays external so the renderer and component share its hooks.
+// Use the production UI helpers and Delimited schema. React stays external
+// so the renderer and component share its hooks.
 const bundle = await build({
     stdin: { contents: `
         import { createElement } from 'react';
@@ -23,12 +23,11 @@ const bundle = await build({
     plugins: [{ name: 'render-services', setup(builder) {
         builder.onResolve({ filter: /^react(?:-dom)?(?:\/.*)?$/ }, args => ({ path: pathToFileURL(require.resolve(args.path)).href, external: true }));
         builder.onResolve({ filter: /^@oie\/web-shell$/ }, () => ({ path: 'registry', namespace: 'test-services' }));
-        builder.onResolve({ filter: /^@oie\/web-ui$/ }, () => ({ path: 'ui', namespace: 'test-services' }));
+        builder.onResolve({ filter: /^@oie\/web-ui$/ }, () => ({ path: fileURLToPath(new URL('../packages/web-ui/index.ts', import.meta.url)) }));
         builder.onResolve({ filter: /\/core\/serialize\.js$/ }, () => ({ path: 'serialize', namespace: 'test-services' }));
         builder.onLoad({ filter: /.*/, namespace: 'test-services' }, args => ({ contents: args.path === 'registry'
             ? 'const types = new Map(); export const platform = { registerDataType: (name, def) => types.set(name, def), dataType: name => types.get(name) };'
-            : args.path === 'serialize' ? 'export const validateScript = () => { throw new Error("Unexpected script validation"); };'
-                : 'export const toast = () => {}, modal = () => {}, pickFile = () => {}, createCodeEditor = () => {};', loader: 'js' }));
+            : 'export const validateScript = () => { throw new Error("Unexpected script validation"); };', loader: 'js' }));
     } }]
 });
 const { defaults, render } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`);
@@ -36,6 +35,19 @@ function freeze(value) {
     if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); }
     return value;
 }
+
+test('checkboxes accept boolean and XML text values while text fields retain their spelling', () => {
+    for (const [value, checked] of [[false, false], ['false', false], [true, true], ['true', true]]) {
+        const props = defaults();
+        props.serializationProperties.numberedRows = value;
+        props.serializationProperties.columnDelimiter = 'false';
+        const markup = render({ typeName: 'DELIMITED', props: freeze(props), version: '4.6.0' });
+        const checkbox = markup.match(/(<input type="checkbox"[^>]*>)Numbered Rows<\/label>/);
+        assert.ok(checkbox, 'Numbered Rows checkbox is present');
+        assert.equal(checkbox[1].includes('checked=""'), checked, JSON.stringify(value));
+        assert.match(markup, /<label>Column Delimiter<\/label><input type="text" value="false"/);
+    }
+});
 
 for (const connectorType of ['SOURCE', 'DESTINATION', 'RESPONSE']) {
     for (const direction of ['inbound', 'outbound']) {

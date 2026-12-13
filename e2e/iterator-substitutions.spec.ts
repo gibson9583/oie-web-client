@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
-import { makeChannel } from './connector-fixtures.js';
+import { fixtureDestinations, makeChannel } from './connector-fixtures.js';
 
 const MAPPER = 'com.mirth.connect.plugins.mapper.MapperStep';
 const BUILDER = 'com.mirth.connect.plugins.messagebuilder.MessageBuilderStep';
@@ -37,25 +37,31 @@ const children = (elements: any, name: string, type = ITERATOR) => elements[type
 async function openEditor(page: Page, elements: Element[], kind = 'transformer', template = '', dataType?: string) {
     const id = 'iterator-test';
     let channel = makeChannel(id);
-    const target = () => kind === 'response' ? channel.destinationConnectors.connector[0].responseTransformer : channel.sourceConnector[kind];
+    const target = () => kind === 'response' ? fixtureDestinations(channel)[0].responseTransformer : channel.sourceConnector[kind];
     target().elements = wire(elements);
     if (dataType) target().inboundDataType = dataType;
     if (template) {
         target().inboundDataType = 'XML';
         target().inboundTemplate = template;
     }
+    let xml = '';
     let writes = 0;
     await mockEngine(page, {
         'POST /datatypes/_serialize': { format: 'xml', data: template, meta: {} },
-        [`GET /channels/${id}`]: () => ({ channel }),
-        [`PUT /channels/${id}`]: (request: any) => { channel = request.postDataJSON().channel; writes++; return true; }
+        [`GET /channels/${id}`]: () => xml || { channel },
+        [`PUT /channels/${id}`]: (request: any) => {
+            if (request.postData().startsWith('<')) xml = request.postData();
+            else channel = request.postDataJSON().channel;
+            writes++;
+            return true;
+        }
     });
     await page.goto(`/channels/${id}/${kind}/${kind === 'response' ? 1 : 0}`);
     return async () => {
         const previous = writes;
         await click(page, 'Save Channel');
         await expect.poll(() => writes).toBe(previous + 1);
-        return target().elements;
+        return xml || target().elements;
     };
 }
 
@@ -365,7 +371,7 @@ test('assign, reload and detach a Mapper with defaults and replacements', async 
     await assign(page, observation.name, 'Observations');
     const assigned = children(await save(), 'Observations')[MAPPER][0];
     expect(assigned).toMatchObject({ variable: 'observations', mapping: mapping('i'), defaultValue: mapping('i'), scope: 'CHANNEL' });
-    expect(assigned.replacements[PAIR][0]).toEqual({ left: { '@class': 'string', $: mapping('i') }, right: { '@class': 'string', $: mapping('i') } });
+    expect(assigned.replacements[PAIR]).toEqual({ left: { '@class': 'string', $: mapping('i') }, right: { '@class': 'string', $: mapping('i') } });
     await page.reload();
     await row(page, observation.name).locator('td.num').click();
     await expect(page.getByRole('textbox', { name: 'Regular Expression 1', exact: true })).toHaveValue(mapping('i'));
@@ -962,7 +968,8 @@ for (const kind of ['filter', 'transformer']) {
         const save = await openEditor(page, [{ type, name: 'Compare', condition: 'EQUALS', field: mapping(),
             values: { string: [multiline, "'two'"] } }], kind);
         await page.getByRole('textbox', { name: 'Value 2' }).fill("'three'");
-        expect((await save())[type][0].values.string).toEqual([multiline, "'three'"]);
+        // CRLF expressions use the lossless XML save path. Reload the actual payload.
+        expect(await save()).toContain("<values><string>(function(){&#13;&#10;return 'one';&#13;&#10;})()</string><string>'three'</string></values>");
         await page.reload();
         await expect(page.getByRole('textbox', { name: 'Value 1' })).toHaveValue(multiline.replaceAll('\r\n', '\n'));
     });

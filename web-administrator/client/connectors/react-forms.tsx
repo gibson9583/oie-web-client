@@ -26,8 +26,9 @@ import { h, modal, toast, taskButton, icon } from '../core/ui.js';
 import { destinationMappingsFor } from '../core/mappings.js';
 import { createCodeEditor } from '../core/codeeditor.js';
 import * as api from '../core/api.js';
+import { CharsetSelect, HTTP_SENDER_CHARSETS } from './charset-select.js';
 import {
-    getPath, setPath, mapEntries, writeMapEntries, asBool,
+    CHARSETS, getPath, setPath, mapEntries, writeMapEntries, asBool,
     postConnectorProperties, successToast, apiErrorMessage
 } from './forms.js';
 import type { FormField } from './forms.js';
@@ -478,6 +479,12 @@ function FieldRow({ properties, field, onChange, repaint }: { properties: any; f
             );
             break;
         case 'select':
+            if (f.options === CHARSETS || f.options === HTTP_SENDER_CHARSETS) {
+                control = <CharsetSelect value={value} data-fkey={f.key} style={inputStyle} disabled={disabled}
+                    isSender={f.options === HTTP_SENDER_CHARSETS}
+                    onChange={e => set(e.target.value)} />;
+                break;
+            }
             control = (
                 <select value={value ?? ''} data-fkey={f.key} style={inputStyle} disabled={disabled}
                     onChange={(e) => set(f.numeric ? parseInt(e.target.value, 10) : e.target.value)}>
@@ -953,16 +960,36 @@ export function TransmissionModePanel({ properties, onChange }: { properties: an
         properties.transmissionModeProperties = defaultFrameMode();
     }
     const tm = properties.transmissionModeProperties;
-    const modes = useMemo(() => platform.transmissionModes(), []) as any[];
+    const modes = useMemo(() => platform.transmissionModes(), []);
     if (!tm.pluginPointName && modes[0]) tm.pluginPointName = modes[0].name;
-    const modeOf = () => modes.find((m) => m.name === tm.pluginPointName);
-
-    const mode = modeOf();
+    const mode = modes.find((m) => m.name === tm.pluginPointName);
     const sample = mode && mode.sampleFrame ? mode.sampleFrame(tm) : '<Message Data>';
 
-    const openSettings = () => {
-        const m = modeOf();
-        if (m && m.openSettings) m.openSettings(tm, () => { onChange(); tick(); });
+    const selectMode = (name: string) => {
+        const selected = modes.find((m) => m.name === name);
+        if (!selected || name === tm.pluginPointName) return;
+        // The engine deserializes these fields against the selected Java class.
+        // Initialize separately so a failed plugin cannot partially change the channel.
+        const next: OieObject = { pluginPointName: name };
+        if (tm['@version'] !== undefined) next['@version'] = tm['@version'];
+        try {
+            selected.apply(next);
+            if (!next['@class']) {
+                // Older plugins following the SDK example supplied only framing bytes.
+                const frame = defaultFrameMode();
+                if (typeof next.startOfMessageBytes !== 'string' || typeof next.endOfMessageBytes !== 'string' ||
+                    Object.keys(next).some(key => key !== '@version' && !Object.hasOwn(frame, key))) {
+                    throw new Error('The transmission mode must set @class.');
+                }
+                next['@class'] = frame['@class'];
+            }
+        } catch (e) {
+            toast(`Cannot select ${selected.label}: ${apiErrorMessage(e)}`, 'error');
+            return;
+        }
+        properties.transmissionModeProperties = next;
+        onChange();
+        tick();
     };
 
     return (
@@ -975,18 +1002,15 @@ export function TransmissionModePanel({ properties, onChange }: { properties: an
                         <div className="cform-control">
                             <div className="flex gap-1.5 items-center">
                                 <select value={tm.pluginPointName} className="w-[162px]"
-                                    onChange={(e) => {
-                                        tm.pluginPointName = e.target.value;
-                                        const m = modeOf();
-                                        if (m && m.apply) m.apply(tm);
-                                        onChange();
-                                        tick();
-                                    }}>
+                                    onChange={(e) => selectMode(e.target.value)}>
+                                    {!mode && tm.pluginPointName && (
+                                        <option value={tm.pluginPointName} disabled>{tm.pluginPointName} (unavailable)</option>
+                                    )}
                                     {modes.map((m) => <option key={m.name} value={m.name}>{m.label}</option>)}
                                 </select>
                                 {mode && mode.openSettings && (
                                     <button type="button" className="icon-btn" title="Transmission Mode Settings"
-                                        onClick={openSettings}><Icon name="settings" /></button>
+                                        onClick={() => mode.openSettings?.(tm, () => { onChange(); tick(); })}><Icon name="settings" /></button>
                                 )}
                             </div>
                         </div>

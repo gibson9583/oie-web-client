@@ -21,6 +21,7 @@
     "README.md"
   ],
   "scripts": {
+    "prebuild": "node ../../web-administrator/tools/build-channel-list-worker.mjs",
     "build": "vite build",
     "gen:schema": "node gen-schema.mjs"
   },

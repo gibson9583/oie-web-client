@@ -31,7 +31,7 @@ export interface ImportVerdict {
 }
 
 // MigrationUtil.compareVersions(v1, v2, 3): pad/truncate both to 3 components.
-function compareVersions(v1: string, v2: string): number {
+export function compareVersions(v1: string, v2: string): number {
     const norm = (v: string) => {
         const parts = String(v).split('.');
         while (parts.length < 3) parts.push('0');

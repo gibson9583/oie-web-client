@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
+import api from './api.js';
 import { mutateChannelGroups } from './channel-groups.js';
 
 let writes = [];
 let readFails = false;
 let accepted = true;
 let latest = [{ id: 'concurrent', name: 'Keep me', revision: 2 }];
+api.channelGroups.list = async () => {
+    if (readFails) throw new Error('unavailable');
+    return structuredClone(latest);
+};
 globalThis.fetch = async (url, init) => {
-    if (init.method === 'GET') {
-        return readFails ? new Response('unavailable', { status: 503 }) :
-            Response.json({ list: { channelGroup: latest } });
-    }
     writes.push({ url: String(url), groups: JSON.parse(await init.body.get('channelGroups').text()),
         removed: JSON.parse(await init.body.get('removedChannelGroupIds').text()) });
     return Response.json(accepted);

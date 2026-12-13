@@ -15,7 +15,9 @@ export interface CodeEditorOptions {
     detectIndentation?: boolean;
     /** Disable automatic typing assistance while retaining the chosen indentation. */
     literalInput?: boolean;
-    onChange?(value: string): void;
+    /** Deliver onChange after Monaco has restored the model's undo/redo version. */
+    trackUndoVersion?: boolean;
+    onChange?(value: string, changes?: readonly MonacoNs.editor.IModelContentChange[], inputType?: string): void;
     /** Corner toggle opening the full-screen code view. */
     maximizable?: boolean;
     popoutable?: boolean;

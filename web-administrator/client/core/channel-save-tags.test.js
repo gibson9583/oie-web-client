@@ -4,60 +4,57 @@ import { channelEditState, loadChannelForEdit, saveChannelModel } from './channe
 import { discardEngineResponses } from './engine-fetch.js';
 
 const exact = [{ id: 'negative-zero', name: '-0' }, { id: 'null', name: 'null' }];
-let server, known, assigned, lookupFailure, fallbackFailure, writeFailure, expired;
+let server, known, lookupFailure, detailFailure, writeFailure, expired;
 const writes = [], reads = [];
-api.channels.get = async () => structuredClone(server);
+api.channels.get = async () => {
+    reads.push('channel');
+    if (expired === 'channel') discardEngineResponses();
+    if (detailFailure) throw new Error('Channel unavailable');
+    return structuredClone(server);
+};
 api.server.channelTags = async () => {
     reads.push('all');
     if (expired === 'all') discardEngineResponses();
     if (lookupFailure) throw new Error('Tags unavailable');
     return structuredClone(known);
 };
-api.channels.tags = async () => {
-    reads.push('assigned');
-    if (expired === 'assigned') discardEngineResponses();
-    if (fallbackFailure) throw new Error('Channel tags unavailable');
-    return structuredClone(assigned);
-};
 api.channels.update = async (_id, channel) => {
     writes.push(structuredClone(channel));
     if (writeFailure) throw new Error('Write failed');
     server = structuredClone(channel);
-    // Reproduce the engine's lossy JSON readback after an exact-text write.
-    for (const tag of server.exportData.channelTags.channelTag) {
-        try { tag.name = JSON.parse(tag.name); } catch { /* ordinary text */ }
-    }
     return true;
 };
 api.channels.create = async channel => {
     if (writeFailure) { writes.push(structuredClone(channel)); return false; }
     return api.channels.update(channel.id, channel);
 };
-const options = { skipUnchanged: true, confirmConflict: async () => { throw new Error('Unexpected conflict'); } };
+const options = { userId: 1, skipUnchanged: true, confirmConflict: async () => { throw new Error('Unexpected conflict'); } };
 
 for (const fallback of [false, true]) {
-    server = { id: 'one', name: 'Original', revision: 1, exportData: { channelTags: { channelTag: [
-        { id: 'negative-zero', name: 0 }, { id: 'null', name: null }
-    ] } } };
-    known = structuredClone(exact); assigned = structuredClone(exact);
-    lookupFailure = fallback; fallbackFailure = writeFailure = expired = false;
+    server = { id: 'one', name: 'Original', revision: 1, exportData: {
+        metadata: { userId: 1 }, channelTags: { channelTag: structuredClone(exact) }
+    } };
+    known = structuredClone(exact);
+    lookupFailure = fallback; detailFailure = writeFailure = expired = false;
     writes.length = reads.length = 0;
     const channel = await loadChannelForEdit('one');
-    assert.deepEqual(channel.exportData.channelTags.channelTag, exact, 'all editor surfaces share exact names');
+    assert.deepEqual(channel.exportData.channelTags.channelTag, exact);
+    assert.deepEqual(reads, ['channel'], 'a tagged editor needs only its channel snapshot');
     await saveChannelModel(channel, options);
-    assert.equal(writes.length, 0, 'normalizing the draft must not dirty it or cause a conflict');
+    assert.equal(writes.length, 0, 'an unchanged channel remains clean');
 
     channel.name = 'Retained edit';
-    lookupFailure = fallbackFailure = true;
-    await assert.rejects(saveChannelModel(channel, options), /Channel tags unavailable/);
+    detailFailure = true;
+    await assert.rejects(saveChannelModel(channel, options), /Channel unavailable/);
     assert.equal(writes.length, 0, 'failed prerequisites must never write');
     assert.equal(channel.name, 'Retained edit');
-    fallbackFailure = false; assigned = [];
+    detailFailure = false; lookupFailure = true;
+    server.exportData.channelTags.channelTag = [];
     await assert.rejects(saveChannelModel(channel, options), /Cannot verify channel tag names/);
-    assert.equal(writes.length, 0, 'fallback must resolve every assigned identity');
-    assigned = structuredClone(exact); lookupFailure = fallback;
-
-    known[0].name = assigned[0].name = 'Renamed since opening';
+    assert.equal(writes.length, 0, 'missing assigned identities must be verified');
+    server.exportData.channelTags.channelTag = structuredClone(exact);
+    known[0].name = server.exportData.channelTags.channelTag[0].name = 'Renamed since opening';
+    lookupFailure = fallback;
     writeFailure = true;
     await assert.rejects(saveChannelModel(channel, options), /Write failed/);
     writeFailure = false;
@@ -65,13 +62,14 @@ for (const fallback of [false, true]) {
     assert.deepEqual(writes.at(-1).exportData.channelTags.channelTag, known, 'retry uses current names with the original identities');
     const count = writes.length;
     await saveChannelModel(channel, options);
-    assert.equal(writes.length, count, 'accepted saves remain idempotent despite lossy JSON readback');
+    assert.equal(writes.length, count, 'accepted saves remain idempotent on readback');
 
     channel.description = 'Unsaved';
-    for (const stage of ['all', 'assigned']) {
+    channel.exportData.channelTags.channelTag[0] = { id: 'unassigned', name: 'new' };
+    for (const stage of ['all', 'channel']) {
         expired = stage; lookupFailure = true; reads.length = 0;
         await assert.rejects(saveChannelModel(channel, options), /previous session/);
-        assert.deepEqual(reads, stage === 'all' ? ['all'] : ['all', 'assigned']);
+        assert.deepEqual(reads, stage === 'all' ? ['channel', 'all'] : ['channel']);
         assert.equal(writes.length, count, 'session expiry must prevent subsequent requests and writes');
     }
     expired = lookupFailure = false; known = [];
@@ -88,11 +86,11 @@ for (const fallback of [false, true]) {
 }
 
 for (const initial of ['new', 'untagged', 'tagged']) {
-    server = { id: 'one', name: 'Original', revision: 1, exportData: { channelTags: {
-        channelTag: initial === 'tagged' ? [{ id: 'negative-zero', name: 0 }] : []
+    server = { id: 'one', name: 'Original', revision: 1, exportData: { metadata: { userId: 1 }, channelTags: {
+        channelTag: initial === 'tagged' ? [structuredClone(exact[0])] : []
     } } };
-    known = []; assigned = initial === 'tagged' ? [structuredClone(exact[0])] : [];
-    lookupFailure = true; fallbackFailure = initial !== 'tagged'; writeFailure = expired = false;
+    known = []; const assigned = server.exportData.channelTags.channelTag;
+    lookupFailure = true; detailFailure = writeFailure = expired = false;
     writes.length = reads.length = 0;
     const channel = initial === 'new' ? structuredClone(server) : await loadChannelForEdit('one');
     if (initial === 'new') { channelEditState(channel, true); server = null; }
@@ -100,12 +98,12 @@ for (const initial of ['new', 'untagged', 'tagged']) {
     channel.exportData.channelTags.channelTag.push(added);
 
     added.name = 100000;
-    await assert.rejects(saveChannelModel(channel, options), /Cannot verify channel tag names|Channel tags unavailable/);
+    await assert.rejects(saveChannelModel(channel, options), /Cannot verify channel tag names/);
     assert.equal(writes.length, 0, 'an unverified new primitive must still block the save');
     added.name = '1e5';
     expired = 'all'; reads.length = 0;
     await assert.rejects(saveChannelModel(channel, options), /previous session/);
-    assert.deepEqual(reads, ['all']);
+    assert.deepEqual(reads, initial === 'new' ? ['all'] : ['channel', 'all']);
     assert.equal(writes.length, 0, 'new local tags must not bypass session fencing');
     expired = false; writeFailure = true; reads.length = 0;
     await assert.rejects(saveChannelModel(channel, options), /Write failed|did not confirm/);
@@ -116,8 +114,7 @@ for (const initial of ['new', 'untagged', 'tagged']) {
     assert.deepEqual(writes.at(-1).exportData.channelTags.channelTag, [...assigned, added],
         'new exact names remain saveable while assigned tags use current engine names');
     assert.equal(writes.length, 2, 'a failed write can be retried once');
-    assert.deepEqual(reads, initial === 'tagged' ? ['all', 'assigned', 'all', 'assigned'] : ['all', 'all'],
-        'only already assigned tags need a channel XML fallback');
+    assert.equal(reads.filter(read => read === 'all').length, 2, 'each attempt verifies the unassigned ID once');
     await saveChannelModel(channel, options);
     assert.equal(writes.length, 2, 'accepted local-tag saves remain idempotent');
 }

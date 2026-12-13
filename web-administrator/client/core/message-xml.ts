@@ -3,9 +3,10 @@
    Parse its XML directly, preserving Java String values rather than guessing
    their type from their contents. Keep the same singleton/repeated-child and
    @attribute/$text shape consumed by the existing message/map viewers. */
+import { orderedXStreamChildren } from './xstream-xml.js';
 import type { Message } from './wire-types.js';
 
-type Value = string | number | boolean | ObjectValue;
+type Value = string | number | boolean | null | ObjectValue;
 interface ObjectValue { [key: string]: Value | Value[] }
 
 /** Shield XStream's XML-forbidden character references for DOMParser. Literal
@@ -61,6 +62,8 @@ function scalar(node: Element, text: string): string | number | boolean {
     // connector names, unknown metadata) are never inferred from their text.
     if (numeric && /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(text)) {
         const value = Number(text);
+        // Neither JSON nor String(-0) retains the sign of a Java floating-point zero.
+        if (Object.is(value, -0) && (tag === 'float' || tag === 'double')) return text;
         if (Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value))) return value;
     }
     return text;
@@ -86,32 +89,51 @@ export function parseMessageDocument(text: string): XMLDocument {
             else if (child.nodeType === 3 || child.nodeType === 4) child.nodeValue = restore(child.nodeValue || '');
         }
     };
-    walk(root);
+    // Most channel lists contain no protected characters. Their validated DOM
+    // can go straight to the model reader without a second tree traversal.
+    if (xml.includes('\uE000')) walk(root);
     return doc;
+}
+
+export function readXStreamElement(node: Element, readScalar: (node: Element, text: string) => Value = scalar): Value {
+    // A null prototype keeps arbitrary engine map/metadata names, including
+    // __proto__ and constructor, as data without invoking object setters.
+    const result: ObjectValue = Object.create(null);
+    for (const attribute of node.attributes) result['@' + attribute.name] = attribute.value;
+    let previousTag: string | undefined;
+    let interleaved = false;
+    for (const child of node.children) {
+        const key = child.tagName;
+        if (key !== previousTag && Object.hasOwn(result, key)) interleaved = true;
+        previousTag = key;
+        const value = readXStreamElement(child, readScalar);
+        if (!Object.hasOwn(result, key)) result[key] = value;
+        else if (Array.isArray(result[key])) (result[key] as Value[]).push(value);
+        else result[key] = [result[key] as Value, value];
+    }
+    // The detail viewer keeps its grouped shape. Only a source-map value that
+    // can be copied into a new message needs a second, ordered representation.
+    if (interleaved && node.closest('connectorMessage > sourceMapContent')) {
+        const indices = new Map<string, number>();
+        orderedXStreamChildren.set(result, Array.from(node.children, child => {
+            const tag = child.tagName;
+            const index = indices.get(tag) ?? 0;
+            indices.set(tag, index + 1);
+            const group = result[tag];
+            return [tag, Array.isArray(group) ? group[index] : group];
+        }));
+    }
+    const text = Array.from(node.childNodes)
+        .filter(child => child.nodeType === 3 || child.nodeType === 4)
+        .map(child => child.textContent || '').join('');
+    if (!node.children.length && !node.attributes.length) return readScalar(node, text);
+    if (text && (!node.children.length || text.trim())) result.$ = text;
+    return result;
 }
 
 function parseMessageElement(root: Element): Message {
     if (root.tagName !== 'message') throw new Error('Engine returned invalid message XML');
-    const read = (node: Element): Value => {
-        // A null prototype keeps arbitrary engine map/metadata names, including
-        // __proto__ and constructor, as data without invoking object setters.
-        const result: ObjectValue = Object.create(null);
-        for (const attribute of node.attributes) result['@' + attribute.name] = attribute.value;
-        for (const child of node.children) {
-            const key = child.tagName;
-            const value = read(child);
-            if (!Object.hasOwn(result, key)) result[key] = value;
-            else if (Array.isArray(result[key])) (result[key] as Value[]).push(value);
-            else result[key] = [result[key] as Value, value];
-        }
-        const text = Array.from(node.childNodes)
-            .filter(child => child.nodeType === 3 || child.nodeType === 4)
-            .map(child => child.textContent || '').join('');
-        if (!node.children.length && !node.attributes.length) return scalar(node, text);
-        if (text && (!node.children.length || text.trim())) result.$ = text;
-        return result;
-    };
-    const result = read(root);
+    const result = readXStreamElement(root);
     if (!result || typeof result !== 'object') throw new Error('Engine returned invalid message XML');
     return result as Message;
 }

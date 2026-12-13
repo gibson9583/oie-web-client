@@ -104,7 +104,7 @@ export default [
     // (classic JSX runtime against the lazy host React), plus the @oie/*
     // package barrels — the public entries third-party plugins import.
     {
-        files: ['web-administrator/client/react/**/*.ts', 'web-administrator/client/datatypes/*.ts', 'web-administrator/client/core/*.ts', 'web-administrator/client/connectors/*.ts', 'web-administrator/plugins/*/web/*.ts', 'packages/*/index.ts'],
+        files: ['web-administrator/client/react/**/*.ts', 'web-administrator/client/datatypes/*.ts', 'web-administrator/client/core/*.ts', 'web-administrator/client/workers/*.ts', 'web-administrator/client/connectors/*.ts', 'web-administrator/plugins/*/web/*.ts', 'packages/*/index.ts'],
         ignores: ['**/*.d.ts'],
         languageOptions: tsLanguageOptions,
         plugins: { 'react-hooks': reactHooks },

@@ -229,6 +229,7 @@ if (!"POST".equals(request.getMethod())) {
         'webadmin/config.json',
         'webadmin/cache-reset.jsp',
         'webadmin/plugins.json',
+        'vendor/channel-list.worker.js',
         'vendor/fonts/LICENSE-Inter.txt',
         'vendor/fonts/LICENSE-JetBrains-Mono.txt',
         'vendor/fonts/LICENSE-IBM-Plex-Sans.txt',

@@ -78,6 +78,15 @@ such as `Please Select a Driver`. React `ConnectorForm` code fields also accept
 [Connector form callbacks and validation](../../web-administrator/PLUGINS.md#connector-form-callbacks-and-validation)
 for callback ordering, conditional requirements and an example.
 
+## Connector test buttons (API 4.11)
+
+Pass the editor's `connector` and `channel` to `connectorTestButton` to opt
+into registered plugin tests for that connector's transport. For a Web Service
+Sender button, pass `target: 'wsdl'` or `target: 'location'` to test the
+selected URL. Other test buttons can continue to call their endpoint directly
+by omitting `connector`. See the
+[connector test contract](../../web-administrator/PLUGINS.md#connector-test-overrides).
+
 ## License
 
 MPL-2.0

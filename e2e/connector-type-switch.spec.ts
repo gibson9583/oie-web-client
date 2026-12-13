@@ -23,9 +23,10 @@ const vmName = (mode: Mode) => mode === 'SOURCE' ? 'Channel Reader' : 'Channel W
 async function state(page: Page, mode: Mode) {
     return page.evaluate(async mode => {
         const store = await import(String('/core/store.js'));
+        const { destinationsOf } = await import(String('/core/oie.js'));
         const channel = store.getState('editingChannel');
         return {
-            connector: mode === 'SOURCE' ? channel.sourceConnector : channel.destinationConnectors.connector[0],
+            connector: mode === 'SOURCE' ? channel.sourceConnector : destinationsOf(channel)[0],
             dirty: store.getState('editingChannelDirty')
         };
     }, mode);
@@ -237,7 +238,7 @@ for (const mode of ['SOURCE', 'DESTINATION'] as const) {
             await field.fill(original);
             await pick(vmName(mode)).click();
             await expect(dialog(page)).toHaveCount(0);
-            expect((await state(page, mode)).connector.transportName).toBe(vmName(mode));
+            await expect.poll(async () => (await state(page, mode)).connector.transportName).toBe(vmName(mode));
         });
     }
 }

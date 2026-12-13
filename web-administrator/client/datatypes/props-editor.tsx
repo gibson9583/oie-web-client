@@ -12,7 +12,7 @@
  */
 
 import { useReducer, useState } from 'react';
-import { toast, modal, pickFile, createCodeEditor } from '@oie/web-ui';
+import { asBool, toast, modal, pickFile, createCodeEditor } from '@oie/web-ui';
 import { validateScript } from '../core/serialize.js';
 import { dataTypeDef } from './index.js';
 import { dataTypeListText, normalizeDataTypeList } from '../core/datatype-arrays.js';
@@ -131,7 +131,7 @@ function FieldControl({ groupObj, f, notify, channelId }: any) {
         case 'checkbox':
             return (
                 <label className="check" title={f.hint || undefined}>
-                    <input type="checkbox" checked={!!value}
+                    <input type="checkbox" checked={asBool(value)}
                         onChange={(e: any) => { groupObj[f.key] = e.target.checked; notify(); }} />
                     {f.label}
                 </label>

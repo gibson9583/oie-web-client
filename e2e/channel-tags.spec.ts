@@ -86,12 +86,7 @@ test('Settings lists engine tag names exactly as stored', async ({ page }) => {
 for (const surface of ['edit', 'guided']) {
     test(`${surface}: tags the engine's JSON coerces keep their names and never cross-attach`, async ({ page }) => {
         const id = 'xml-tags';
-        let channel = makeChannel(id);
-        // The channel's own JSON carries the engine's coerced names: "-0" -> 0, "null" -> null.
-        channel.exportData = { ...channel.exportData, channelTags: { channelTag: [
-            { id: 'tag-negzero', name: 0, channelIds: { string: [id] } },
-            { id: 'tag-null', name: null, channelIds: { string: [id] } }
-        ] } };
+        let channel = taggedChannel();
         const writes: any[] = [];
         await mockEngine(page, {
             'GET /channels/xml-tags': () => ({ channel }),
@@ -131,8 +126,8 @@ const CHANNEL_TAGS_XML = `<channel><id>xml-tags</id><exportData><channelTags>
 function taggedChannel() {
     const channel = makeChannel('xml-tags');
     channel.exportData = { ...channel.exportData, channelTags: { channelTag: [
-        { id: 'tag-negzero', name: 0, channelIds: { string: ['xml-tags'] } },
-        { id: 'tag-null', name: null, channelIds: { string: ['xml-tags'] } }
+        { id: 'tag-negzero', name: '-0', channelIds: { string: ['xml-tags'] } },
+        { id: 'tag-null', name: 'null', channelIds: { string: ['xml-tags'] } }
     ] } };
     return channel;
 }
@@ -141,14 +136,16 @@ for (const surface of ['edit', 'guided']) {
     test(`${surface}: Channel View preserves and adds tags without Tags View permission`, async ({ page }) => {
         let channel = taggedChannel();
         const writes: any[] = [];
+        let detailReads = 0;
         await mockEngine(page, {
-            'GET /channels/xml-tags': (req: any) => req.headers().accept === 'application/xml' ? CHANNEL_TAGS_XML : { channel },
+            'GET /channels/xml-tags': () => { detailReads++; return { channel }; },
             'GET /server/channelTags': { __status: 403 },
             'PUT /channels/xml-tags': (req: any) => { channel = req.postDataJSON().channel; writes.push(channel); return true; }
         });
         await page.goto(`/channels/xml-tags/${surface}`);
         if (surface === 'guided') await page.locator('.wiz-step', { hasText: 'Channel Options' }).click();
         await expect(page.getByTitle('Remove tag')).toHaveCount(2);
+        expect(detailReads).toBe(1);
         const input = page.getByPlaceholder('Add tag…');
         await input.fill('1e5');
         await input.press('Enter');
@@ -156,19 +153,23 @@ for (const surface of ['edit', 'guided']) {
         await expect(page.getByTitle('Remove tag')).toHaveCount(3);
         if (surface === 'guided') await page.locator('.wiz-step', { hasText: 'Basics' }).click();
         await page.locator('.view-body input').first().fill('Tags preserved');
+        // A different administrator renamed an assigned tag after this editor opened.
+        channel.exportData.channelTags.channelTag[1].name = 'renamed-tag';
         await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+        await page.getByRole('dialog', { name: 'Channel Modified' }).getByRole('button', { name: 'Overwrite' }).click();
         await expect.poll(() => writes.length).toBe(1);
-        expect(writes[0].exportData.channelTags.channelTag.map((tag: any) => tag.name)).toEqual(['-0', 'null', '1e5']);
+        expect(writes[0].exportData.channelTags.channelTag.map((tag: any) => tag.name)).toEqual(['-0', 'renamed-tag', '1e5']);
     });
 
-    for (const failure of [403, 503, '', '<error/>', '<set><channelTag>']) {
+    for (const failure of [403, 503, '', '<error/>', '<set><channelTag>',
+        CHANNEL_TAGS_XML.replace('tag-null', 'tag-negzero'), CHANNEL_TAGS_XML.replace('<name>null</name>', '')]) {
         test(`${surface}: unverifiable tags block save and retain edits for retry (${JSON.stringify(failure)})`, async ({ page }) => {
             let channel = taggedChannel();
             let failing = false;
             const writes: any[] = [];
             await mockEngine(page, {
-                'GET /channels/xml-tags': (req: any) => req.headers().accept === 'application/xml'
-                    ? (failing ? (typeof failure === 'number' ? { __status: failure } : failure) : CHANNEL_TAGS_XML) : { channel },
+                'GET /channels/xml-tags': () => failing
+                    ? (typeof failure === 'number' ? { __status: failure } : failure) : { channel },
                 'GET /server/channelTags': () => failing ? { __status: 503 } : ENGINE_TAGS_XML,
                 'PUT /channels/xml-tags': (req: any) => { channel = req.postDataJSON().channel; writes.push(channel); return true; }
             });
@@ -209,12 +210,12 @@ test('channel tag fallback rejects XML belonging to another channel', async ({ p
 });
 
 for (const lookup of ['tags', 'channel']) {
-    test(`clone sends exact tag names (${lookup} lookup)`, async ({ page }) => {
+    test(`clone sends exact tag names with ${lookup === 'tags' ? 'global' : 'channel-only'} tag access`, async ({ page }) => {
         const channel = { ...taggedChannel(), name: 'Tagged channel' };
         const creates: any[] = [];
         await mockEngine(page, {
             'GET /channels': { list: { channel: [channel] } },
-            'GET /channels/xml-tags': (req: any) => req.headers().accept === 'application/xml' ? CHANNEL_TAGS_XML : { channel },
+            'GET /channels/xml-tags': { channel },
             'GET /server/channelTags': lookup === 'tags' ? ENGINE_TAGS_XML : { __status: 403 },
             'POST /channels': (req: any) => { creates.push(req.postDataJSON().channel); return true; }
         });

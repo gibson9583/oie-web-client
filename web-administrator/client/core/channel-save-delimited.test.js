@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import api from './api.js';
 import { channelEditState, loadChannelForEdit, saveChannelModel } from './channel-save.js';
 
 const properties = () => ({ '@class': 'Delimited', future: 'keep', serializationProperties: { columnWidths: null, columnNames: { string: [] }, unknown: 42 }, deserializationProperties: { columnWidths: [] } });
@@ -7,8 +8,8 @@ let server = { id: 'delimited', name: 'Delimited', revision: 1, sourceConnector:
     destinationConnectors: { connector: { transformer: transformer(), responseTransformer: transformer() } } };
 const writes = [];
 let failure = false;
+api.channels.get = async () => structuredClone(server);
 globalThis.fetch = async (_url, init) => {
-    if (init.method === 'GET') return Response.json({ channel: server });
     const submitted = JSON.parse(init.body).channel;
     writes.push(submitted);
     if (failure) throw new Error('write failed');

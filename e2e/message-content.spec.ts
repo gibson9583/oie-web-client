@@ -15,6 +15,1177 @@ const fixtures = {
     'GET /channels/c-started/messages/*/attachments': { list: [] },
 };
 
+// OIE 4.6.0's shipped ER7 serializer with default properties.
+const SERIALIZED_HL7 = '<?xml version="1.0" encoding="UTF-8"?><HL7Message>'
+    + '<MSH><MSH.1>|</MSH.1><MSH.2>^~\\&amp;</MSH.2><MSH.3><MSH.3.1>TEST</MSH.3.1></MSH.3>'
+    + '<MSH.4><MSH.4.1>SENDER</MSH.4.1></MSH.4><MSH.5><MSH.5.1>RECV</MSH.5.1></MSH.5>'
+    + '<MSH.6><MSH.6.1>FAC</MSH.6.1></MSH.6><MSH.7><MSH.7.1>20261116</MSH.7.1></MSH.7><MSH.8></MSH.8>'
+    + '<MSH.9><MSH.9.1>ADT</MSH.9.1><MSH.9.2>A01</MSH.9.2></MSH.9><MSH.10><MSH.10.1>TREE001</MSH.10.1></MSH.10>'
+    + '<MSH.11><MSH.11.1>P</MSH.11.1></MSH.11><MSH.12><MSH.12.1>2.5.1</MSH.12.1></MSH.12></MSH>'
+    + '<PID><PID.1><PID.1.1>1</PID.1.1></PID.1><PID.2></PID.2><PID.3></PID.3><PID.4></PID.4>'
+    + '<PID.5><PID.5.1>SAMPLE</PID.5.1><PID.5.2>PERSON</PID.5.2></PID.5></PID></HL7Message>';
+
+function escapePayload(payload: string) {
+    return payload.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('\r', '&#xd;');
+}
+
+function withRawStage(payload: string, dataType: string) {
+    return XML.replace(/<raw>[\s\S]*?<\/raw>/, () =>
+        `<raw><content>${escapePayload(payload)}</content><dataType>${dataType}</dataType></raw>`);
+}
+
+const destination = { metaDataId: 1, connectorName: 'Test Sender', status: 'SENT' };
+const fixturesWithDestination = {
+    ...fixtures,
+    'GET /channels/c-started/messages': { list: { message: [{
+        ...row(12345), connectorMessages: { entry: [row(12345).connectorMessages.entry, { int: 1, connectorMessage: destination }] }
+    }] } }
+};
+
+function withDestinationResponse(message: string, response: string, dataType: string) {
+    return message.replace('</connectorMessages>', () => '<entry><int>1</int><connectorMessage>'
+        + `<metaDataId>1</metaDataId><connectorName>${destination.connectorName}</connectorName><status>SENT</status>`
+        + `<response><content>${escapePayload(response)}</content><dataType>${dataType}</dataType></response>`
+        + '</connectorMessage></entry></connectorMessages>');
+}
+
+for (const { target, flagged } of [
+    { target: 'source', flagged: 'source' }, { target: 'source', flagged: 'destination' },
+    { target: 'destination', flagged: 'source' }, { target: 'destination', flagged: 'destination' }
+]) {
+    test(`double-clicking a ${target} row prepares its raw message when only the ${flagged} has reprocessing flags`, async ({ page }) => {
+        await page.route('**/vendor/monaco/**', route => route.abort());
+        const history = '<entry><string>replaced</string><boolean>false</boolean></entry>'
+            + '<entry><string>reprocessed</string><boolean>true</boolean></entry>';
+        const message = withDestinationResponse(XML, 'ok', 'RAW')
+            .replace('<content class="linked-hash-map">', '<content class="linked-hash-map">' + (flagged === 'source' ? history : ''))
+            .replace('<response><content>ok', '<sourceMapContent><content class="map">' + (flagged === 'destination' ? history : '')
+                + '</content></sourceMapContent><response><content>ok')
+            .replace('<response><content>ok', '<raw><content>destination raw</content></raw><response><content>ok')
+            .replace('<string>nested</string>', '<string>destinationSet</string>');
+        const sent: any[] = [];
+        await mockEngine(page, {
+            ...fixturesWithDestination,
+            'GET /channels/c-started/messages/12345': message,
+            'GET /channels/c-started/status': { dashboardStatus: {
+                channelId: 'c-started', statusType: 'CHANNEL', childStatuses: { dashboardStatus:
+                    [0, 1, 3].map(id => ({ channelId: 'c-started', metaDataId: id, name: `Connector ${id}`,
+                        statusType: id ? 'DESTINATION_CONNECTOR' : 'SOURCE_CONNECTOR' })) }
+            } },
+            'POST /channels/c-started/messagesWithObj': async (req: any) => {
+                if (target === 'source') {
+                    expect(req.headers()['content-type']).toContain('application/xml');
+                    sent.push(await page.evaluate(async xml => {
+                        const { parseMessageDocument, readXStreamElement } = await import(String('/core/message-xml.js'));
+                        return readXStreamElement(parseMessageDocument(xml).documentElement);
+                    }, req.postData()));
+                } else {
+                    sent.push(req.postDataJSON()['com.mirth.connect.donkey.model.message.RawMessage']);
+                }
+                return { long: 1 };
+            }
+        });
+        await page.goto('/messages/c-started');
+        const source = target === 'source';
+        const cell = page.getByRole('cell', { name: source ? '12345' : destination.connectorName, exact: true });
+        await cell.dblclick();
+        const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+        await expect(dialog.locator('textarea.ce-area')).toHaveValue(source ? RAW.replaceAll('\r', '\n') : 'destination raw');
+        const editor = dialog.locator('textarea.ce-area');
+        await expect(editor).toBeFocused();
+        expect(await editor.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd, el.scrollTop])).toEqual([0, 0, 0]);
+        const variables = dialog.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Variable' }) });
+        const hasFlags = target === flagged;
+        const flags = hasFlags ? [{ string: 'replaced', boolean: false }, { string: 'reprocessed', boolean: true }] : [];
+        const count = (source ? 5 : 0) + flags.length;
+        await expect(variables.locator('tbody tr')).toHaveCount(count);
+        const displayed = await variables.locator('tbody tr').evaluateAll(rows => rows.flatMap(row => {
+            const [key, value] = row.querySelectorAll('input');
+            return ['replaced', 'reprocessed'].includes(key.value) ? [{ string: key.value, boolean: value.checked, type: value.type }] : [];
+        }));
+        expect(displayed).toEqual(flags.map(entry => ({ ...entry, type: 'checkbox' })));
+        const remove = dialog.getByRole('button', { name: 'Delete', exact: true });
+        await expect(remove).toBeDisabled();
+        await dialog.getByRole('button', { name: 'New', exact: true }).click();
+        await expect(remove).toBeEnabled();
+        await remove.click();
+        await expect(variables.locator('tbody tr')).toHaveCount(count);
+        await expect(dialog.getByRole('row', { name: 'Connector 1' }).getByRole('checkbox')).toBeChecked();
+        await expect(dialog.getByRole('row', { name: 'Connector 3' }).getByRole('checkbox')).toBeChecked({ checked: source });
+        expect(sent).toHaveLength(0);
+        await dialog.getByRole('button', { name: 'Process Message' }).click();
+        await expect(dialog).toHaveCount(0);
+        expect(sent).toHaveLength(1);
+        expect(sent[0].rawData).toBe(source ? RAW : 'destination raw');
+        if (source) {
+            expect(sent[0]).not.toHaveProperty('destinationMetaDataIds');
+            expect(sent[0].sourceMap.entry).toContainEqual({ string: ['numeric', '000123'] });
+            expect(sent[0].sourceMap.entry).toContainEqual({ string: ['controls', RAW] });
+            expect(sent[0].sourceMap.entry).toContainEqual({ string: 'typedInteger', int: 17 });
+            expect(sent[0].sourceMap.entry).toContainEqual({ string: 'typedBoolean', boolean: false });
+            for (const flag of flags) expect(sent[0].sourceMap.entry).toContainEqual(flag);
+            expect(sent[0].sourceMap.entry.map((entry: any) => Array.isArray(entry.string) ? entry.string[0] : entry.string).sort())
+                .toEqual(['boolean', 'controls', 'numeric', 'typedBoolean', 'typedInteger', ...flags.map(flag => flag.string)].sort());
+        } else {
+            expect(sent[0].destinationMetaDataIds.int).toEqual([1]);
+            expect(sent[0].sourceMap.entry).toEqual(flags);
+        }
+    });
+}
+
+test('short message windows keep the results header and rows accessible', async ({ page }) => {
+    await mockEngine(page, fixtures);
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await page.goto('/messages/c-started');
+    const region = page.getByRole('region', { name: 'Message results' });
+    const cell = region.getByRole('cell', { name: '12345', exact: true });
+    await cell.waitFor({ state: 'visible' });
+    async function expectRows() {
+        const scroller = region.locator('.dt-wrap');
+        await expect.poll(() => scroller.evaluate(el =>
+            el.clientHeight - el.querySelector('thead')!.offsetHeight - el.querySelector('tbody tr')!.getBoundingClientRect().height
+        )).toBeGreaterThanOrEqual(0);
+        await expect(cell).toBeInViewport();
+    }
+    await expectRows();
+    await page.setViewportSize({ width: 1280, height: 560 });
+    await expectRows();
+    await cell.dblclick();
+    await page.getByRole('dialog', { name: 'Message', exact: true }).waitFor({ state: 'visible' });
+});
+
+test('first double-click after search keeps the results divider fixed and opens the clicked message once', async ({ page }) => {
+    let discoveryReads = 0;
+    await page.route('**/vendor/monaco/**', route => route.abort());
+    await mockEngine(page, fixtures);
+    await page.route('**/channels/c-started/status', route => { discoveryReads++; return route.fallback(); });
+    await page.goto('/messages/c-started');
+    const cell = page.getByRole('cell', { name: '12346', exact: true });
+    const divider = page.locator('.split-handle[data-orient="v"][data-resize="next"]').last();
+    await expect(cell).toBeVisible();
+    const paneHeight = () => divider.evaluate(el => (el.nextElementSibling as HTMLElement).offsetHeight);
+    const before = await paneHeight();
+    await cell.dblclick();
+    const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+    await expect(dialog.locator('textarea.ce-area')).toHaveValue(/CURRENT-NCPDP/);
+    expect(await paneHeight()).toBe(before);
+    expect(discoveryReads).toBe(1);
+});
+
+for (const target of ['source', 'destination', 'unchecked destination', 'retired destination', 'removed after opening', 'unverified deployment']) {
+    test(`status forbidden on row resend preserves routing for ${target}`, async ({ page }) => {
+        const message = withDestinationResponse(withRawStage('source payload', 'RAW'), 'ok', 'RAW')
+            .replace('<response><content>ok', '<raw><content>destination payload</content></raw><response><content>ok');
+        let posted: any;
+        let summaryReads = 0;
+        const summary = (includeOriginal: boolean) => {
+            const connector = (id: number, name: string) => `<connector><metaDataId>${id}</metaDataId><name>${name}</name><enabled>true</enabled></connector>`;
+            const current = connector(2, 'Other writer') + (includeOriginal ? connector(1, destination.connectorName) : '');
+            return `<list><channelSummary><channelId>c-started</channelId><channelStatus><deployedDate><time>1</time></deployedDate>
+                <deployedRevisionDelta>${target === 'unverified deployment' ? 1 : 0}</deployedRevisionDelta><channel><id>c-started</id>
+                <destinationConnectors>${current}</destinationConnectors></channel></channelStatus></channelSummary></list>`;
+        };
+        await mockEngine(page, { ...fixturesWithDestination,
+            'GET /channels/c-started/messages/12345': message,
+            'GET /channels/c-started/status': { __status: 403, body: 'Forbidden' },
+            'POST /channels/_getSummary': () => {
+                summaryReads++;
+                return summary(target !== 'retired destination' && (target !== 'removed after opening' || summaryReads === 1));
+            },
+            'POST /channels/c-started/messagesWithObj': (req: any) => {
+                // Only the source fixture includes XStream control references.
+                posted = req.postData();
+                return { long: 1 };
+            } });
+        await page.goto('/messages/c-started');
+        const source = target === 'source';
+        await page.getByRole('cell', { name: source ? '12345' : destination.connectorName, exact: true }).dblclick();
+        const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+        if (source) await expect(dialog).toContainText('Send to all deployed destinations.');
+        else if (target === 'retired destination') {
+            await expect(dialog.getByText(destination.connectorName, { exact: true })).toHaveCount(0);
+            await expect(dialog.getByRole('row', { name: 'Other writer' }).getByRole('checkbox')).not.toBeChecked();
+        } else if (target === 'unverified deployment') {
+            await expect(dialog.getByText(/Individual destinations are unavailable/)).toBeVisible();
+        } else {
+            const box = dialog.getByRole('row', { name: destination.connectorName }).getByRole('checkbox');
+            await expect(box).toBeChecked();
+            if (target === 'unchecked destination') await box.uncheck();
+        }
+        await dialog.getByRole('button', { name: 'Process Message' }).click();
+        if (target === 'removed after opening') {
+            await expect(page.getByText(/Reopen the message to refresh/)).toBeVisible();
+            expect(posted).toBeUndefined();
+            return;
+        }
+        if (target === 'unverified deployment') {
+            expect(posted).toBeUndefined();
+            await page.getByRole('button', { name: 'Send to All', exact: true }).click();
+        }
+        await expect(dialog).toHaveCount(0);
+        if (source || target === 'unverified deployment') expect(posted).not.toContain('destinationMetaDataIds');
+        else expect(JSON.parse(posted)['com.mirth.connect.donkey.model.message.RawMessage'].destinationMetaDataIds.int)
+            .toEqual(target === 'destination' ? [1] : []);
+    });
+}
+
+test('untouched resend preserves application metadata, exact keys, signed zero and repeated BOMs', async ({ page }) => {
+    const raw = '\uFEFF\uFEFFSYNTHETIC';
+    const keys = ['replaced', 'reprocessed', '', ' ', '  padded  ', 'first\nsecond', 'firstsecond'];
+    const strings = keys.map((key, i) => ({ string: [key, String(i)] }));
+    const fields = strings.map(({ string: [key, value] }) => `<entry><string>${key}</string><string>${value}</string></entry>`).join('')
+        + '<entry><string>signed</string><double>-0.0</double></entry><entry><null/><string>null key value</string></entry>';
+    const message = withRawStage(raw, 'RAW').replace(/<sourceMapContent>[\s\S]*?<\/sourceMapContent>/,
+        `<sourceMapContent><content class="map">${fields}</content></sourceMapContent>`);
+    let posted: any;
+    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': message,
+        'POST /channels/c-started/messagesWithObj': (req: any) => {
+            posted = req.postDataJSON()['com.mirth.connect.donkey.model.message.RawMessage'];
+            return { long: 1 };
+        } });
+    await page.goto('/messages/c-started');
+    await page.getByRole('cell', { name: '12345', exact: true }).dblclick();
+    const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+    await expect(dialog.locator('.monaco-editor.focused')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Process Message' }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(posted.rawData).toBe(raw);
+    expect(posted.sourceMap.entry).toEqual([...strings, { string: 'signed', double: '-0.0' }, { null: '', string: 'null key value' }]);
+});
+
+for (const fallback of [false, true]) {
+    test(`a long HL7 draft opens at its first segment in ${fallback ? 'the textarea' : 'Monaco'}`, async ({ page }) => {
+        if (fallback) await page.route('**/vendor/monaco/**', route => route.abort());
+        const raw = ['MSH|^~\\&|SYNTHETIC', ...Array.from({ length: 60 }, (_, i) => `OBX|${i + 1}|TX`)].join('\r');
+        let submitted = '';
+        await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2'),
+            'POST /channels/c-started/messagesWithObj': (req: any) => { submitted = req.postData(); return { long: 1 }; } });
+        await page.goto('/messages/c-started');
+        await page.getByRole('cell', { name: '12345', exact: true }).dblclick();
+        const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+        if (fallback) {
+            const editor = dialog.locator('textarea.ce-area');
+            await expect(editor).toBeFocused();
+            expect(await editor.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.scrollTop])).toEqual([0, 0]);
+        } else {
+            const first = dialog.locator('.hl7-editor .view-line').first();
+            await expect(first).toContainText('MSH|');
+            await expect(first).toBeInViewport();
+        }
+        await page.keyboard.type('EDIT');
+        await dialog.getByRole('button', { name: 'Process Message', exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        const payload = await page.evaluate(async xml => {
+            const { parseMessageDocument } = await import(String('/core/message-xml.js'));
+            return parseMessageDocument(xml).querySelector('rawData')?.textContent;
+        }, submitted);
+        expect(payload).toBe('EDIT' + raw);
+    });
+}
+
+for (const fallback of [false, true]) {
+    test(`resending mixed line endings preserves the BOM and untouched separators in ${fallback ? 'the textarea' : 'Monaco'}`, async ({ page }) => {
+        if (fallback) await page.route('**/vendor/monaco/**', route => route.abort());
+        const raw = '\uFEFFone\rtwo\r\nthree\nfour';
+        let posted = '';
+        await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(raw, 'RAW'),
+            'POST /channels/c-started/messagesWithObj': (req: any) => { posted = req.postData(); return { long: 1 }; } });
+        await page.goto('/messages/c-started');
+        await page.getByRole('cell', { name: '12345', exact: true }).dblclick();
+        const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+        if (fallback) await expect(dialog.locator('textarea.ce-area')).toBeFocused();
+        else await expect(dialog.locator('.monaco-editor.focused')).toBeVisible();
+        await page.keyboard.type('added');
+        await page.keyboard.press('Enter');
+        await page.keyboard.press('ArrowDown');
+        await page.keyboard.type('edited-');
+        await dialog.getByRole('button', { name: 'Process Message' }).click();
+        await expect(dialog).toHaveCount(0);
+        const result = await page.evaluate(async xml => {
+            const { parseMessageDocument } = await import(String('/core/message-xml.js'));
+            return parseMessageDocument(xml).querySelector('rawData')?.textContent;
+        }, posted);
+        expect(result).toBe('\uFEFFadded\none\redited-two\r\nthree\nfour');
+    });
+}
+
+for (const fallback of [false, true]) {
+    for (const operation of ['Enter', 'undo', 'redo', 'second Enter', 'paste over selection']) {
+        test(`LF after CR matches Swing after ${operation} in ${fallback ? 'the textarea' : 'Monaco'}`, async ({ page }) => {
+            if (fallback) await page.route('**/vendor/monaco/**', route => route.abort());
+            let posted = '';
+            await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage('AA\rX\nBB', 'RAW'),
+                'POST /channels/c-started/messagesWithObj': (req: any) => { posted = req.postData(); return { long: 1 }; } });
+            await page.goto('/messages/c-started');
+            await page.getByRole('cell', { name: '12345', exact: true }).dblclick();
+            const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+            const area = dialog.locator('textarea.ce-area');
+            if (fallback) await expect(area).toBeFocused();
+            else await expect(dialog.locator('.monaco-editor.focused')).toBeVisible();
+            await page.keyboard.press('ArrowDown');
+            await page.keyboard.press('Home');
+            if (operation === 'paste over selection') {
+                await page.keyboard.press('Shift+ArrowRight');
+                await page.evaluate(() => {
+                    const data = new DataTransfer();
+                    data.setData('text/plain', '\nY\r\nZ');
+                    const paste = new Event('paste', { bubbles: true, cancelable: true });
+                    Object.defineProperty(paste, 'clipboardData', { value: data });
+                    document.activeElement!.dispatchEvent(paste);
+                });
+            } else await page.keyboard.press('Enter');
+            if (operation === 'undo' || operation === 'redo') {
+                if (fallback) {
+                    await area.evaluate((_, redo) => {
+                        document.execCommand('undo');
+                        if (redo) document.execCommand('redo');
+                    }, operation === 'redo');
+                } else {
+                    await dialog.locator('.monaco-editor').evaluate(async (el, redo) => {
+                        const monaco = (window as any).monaco as typeof import('monaco-editor');
+                        const model = monaco.editor.getEditors().find(ed => ed.getDomNode() === el)!.getModel()!;
+                        await model.undo();
+                        if (redo) await model.redo();
+                    }, operation === 'redo');
+                }
+            } else if (operation === 'second Enter') await page.keyboard.press('Enter');
+            const expected = operation === 'paste over selection' ? 'AA\r\nY\r\nZ\nBB'
+                : operation === 'undo' ? 'AA\rX\nBB'
+                : operation === 'second Enter' ? 'AA\r\n\nX\nBB' : 'AA\r\nX\nBB';
+            const visible = expected.replace(/\r\n?/g, '\n');
+            if (fallback) await expect(area).toHaveValue(visible);
+            else await expect(dialog.locator('.view-line')).toHaveCount(visible.split('\n').length);
+            await dialog.getByRole('button', { name: 'Process Message' }).click();
+            await expect(dialog).toHaveCount(0);
+            const raw = await page.evaluate(async xml => {
+                const { parseMessageDocument } = await import(String('/core/message-xml.js'));
+                return parseMessageDocument(xml).querySelector('rawData')?.textContent;
+            }, posted);
+            expect(raw).toBe(expected);
+        });
+    }
+}
+
+for (const fallback of [false, true]) {
+    for (const selection of ['insert', 'replace across separator', 'replace separator']) {
+        test(`literal multiline paste into a resend draft: ${selection} in ${fallback ? 'textarea' : 'Monaco'}`, async ({ page }) => {
+            if (fallback) await page.route('**/vendor/monaco/**', route => route.abort());
+            const original = 'AA\rX\nBB';
+            const text = selection === 'replace separator' ? '\n' : 'C\nD\r\nE\r';
+            let posted = '';
+            await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(original, 'RAW'),
+                'POST /channels/c-started/messagesWithObj': (req: any) => { posted = req.postData(); return { long: 1 }; } });
+            await page.goto('/messages/c-started');
+            await page.getByRole('cell', { name: '12345', exact: true }).dblclick();
+            const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+            const area = dialog.locator('textarea.ce-area');
+            if (fallback) await expect(area).toBeFocused();
+            else await expect(dialog.locator('.monaco-editor.focused')).toBeVisible();
+            const start = selection === 'insert' ? 0 : selection === 'replace separator' ? 2 : 1;
+            const end = selection === 'insert' ? 0 : selection === 'replace separator' ? 3 : 4;
+            for (let i = 0; i < start; i++) await page.keyboard.press('ArrowRight');
+            for (let i = start; i < end; i++) await page.keyboard.press('Shift+ArrowRight');
+            await page.evaluate(value => {
+                const clipboard = new DataTransfer();
+                clipboard.setData('text/plain', value);
+                const event = new Event('paste', { bubbles: true, cancelable: true });
+                Object.defineProperty(event, 'clipboardData', { value: clipboard });
+                document.activeElement!.dispatchEvent(event);
+            }, text);
+            const expected = original.slice(0, start) + text + original.slice(end);
+            const visible = expected.replace(/\r\n?/g, '\n');
+            if (fallback) await expect(area).toHaveValue(visible);
+            else await expect(dialog.locator('.view-line')).toHaveCount(visible.split('\n').length);
+            await dialog.getByRole('button', { name: 'Process Message' }).click();
+            await expect(dialog).toHaveCount(0);
+            const raw = await page.evaluate(async xml => {
+                const { parseMessageDocument } = await import(String('/core/message-xml.js'));
+                return parseMessageDocument(xml).querySelector('rawData')?.textContent;
+            }, posted);
+            expect(raw).toBe(expected);
+        });
+    }
+}
+
+for (const fallback of [false, true]) {
+    for (const action of ['copy', 'cut']) {
+        test(`resend ${action} and paste round-trips raw separators in ${fallback ? 'the textarea' : 'Monaco'}`, async ({ page }) => {
+            if (fallback) await page.route('**/vendor/monaco/**', route => route.abort());
+            const original = 'AA\rX\r\nY\nBB';
+            let posted = '';
+            await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(original, 'RAW'),
+                'POST /channels/c-started/messagesWithObj': (req: any) => { posted = req.postData(); return { long: 1 }; } });
+            await page.goto('/messages/c-started');
+            await page.getByRole('cell', { name: '12345', exact: true }).dblclick();
+            const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+            const area = dialog.locator('textarea.ce-area');
+            if (fallback) await expect(area).toBeFocused();
+            else await expect(dialog.locator('.monaco-editor.focused')).toBeVisible();
+            for (let i = 0; i < 6; i++) await page.keyboard.press('Shift+ArrowRight');
+            const data = await page.evaluate(type => {
+                const clipboard = new DataTransfer();
+                const event = new Event(type, { bubbles: true, cancelable: true });
+                Object.defineProperty(event, 'clipboardData', { value: clipboard });
+                document.activeElement!.dispatchEvent(event);
+                return Object.fromEntries(clipboard.types.map(key => [key, clipboard.getData(key)]));
+            }, action);
+            expect(data['text/plain']).toBe('AA\rX\r\nY');
+            if (action === 'cut') {
+                if (fallback) await expect(area).toHaveValue('\nBB');
+                else await expect(dialog.locator('.view-line')).toHaveCount(2);
+            }
+            await page.evaluate(items => {
+                const clipboard = new DataTransfer();
+                for (const [key, value] of Object.entries(items)) clipboard.setData(key, value);
+                // Exercise platforms that normalize plain text on its way back.
+                clipboard.setData('text/plain', items['text/plain'].replace(/\r\n?/g, '\n'));
+                const event = new Event('paste', { bubbles: true, cancelable: true });
+                Object.defineProperty(event, 'clipboardData', { value: clipboard });
+                document.activeElement!.dispatchEvent(event);
+            }, data);
+            await dialog.getByRole('button', { name: 'Process Message' }).click();
+            await expect(dialog).toHaveCount(0);
+            const raw = await page.evaluate(async xml => {
+                const { parseMessageDocument } = await import(String('/core/message-xml.js'));
+                return parseMessageDocument(xml).querySelector('rawData')?.textContent;
+            }, posted);
+            expect(raw).toBe(original);
+        });
+    }
+}
+
+for (const operation of ['Enter', 'undo', 'redo', 'type after two joins', 'type at adjacent carets']) {
+    test(`multi-caret CRLF editing preserves the visible and submitted message after ${operation}`, async ({ page }) => {
+        const bothJoin = operation === 'type after two joins';
+        const original = bothJoin ? 'AA\rX\rBB' : 'AA\rX\nBB';
+        let posted = '';
+        await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(original, 'RAW'),
+            'POST /channels/c-started/messagesWithObj': (req: any) => { posted = req.postData(); return { long: 1 }; } });
+        await page.goto('/messages/c-started');
+        await page.getByRole('cell', { name: '12345', exact: true }).dblclick();
+        const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+        const editor = dialog.locator('.monaco-editor.focused');
+        await expect(editor).toBeVisible();
+        await page.keyboard.press('ArrowDown');
+        await page.keyboard.press('Home');
+        await editor.evaluate(async (el, adjacent) => {
+            const monaco = (window as any).monaco as typeof import('monaco-editor');
+            const instance = monaco.editor.getEditors().find(ed => ed.getDomNode() === el)!;
+            await instance.getAction('editor.action.insertCursorBelow')!.run();
+            if (adjacent) instance.setSelections([new monaco.Selection(1, 3, 1, 3), new monaco.Selection(2, 1, 2, 1)]);
+        }, operation === 'type at adjacent carets');
+        await page.keyboard.press('Enter');
+        if (bothJoin || operation === 'type at adjacent carets') await page.keyboard.type('!');
+        const visible = await editor.evaluate(async (el, action) => {
+            const monaco = (window as any).monaco as typeof import('monaco-editor');
+            const model = monaco.editor.getEditors().find(ed => ed.getDomNode() === el)!.getModel()!;
+            if (action === 'undo' || action === 'redo') await model.undo();
+            if (action === 'redo') await model.redo();
+            return model.getValue(monaco.editor.EndOfLinePreference.LF);
+        }, operation);
+        const expected = operation === 'type at adjacent carets' ? 'AA\n!\r\n!X\nBB'
+            : bothJoin ? 'AA\r\n!X\r\n!BB' : operation === 'undo' ? original : 'AA\r\nX\n\nBB';
+        expect(visible).toBe(expected.replace(/\r\n?/g, '\n'));
+        await dialog.getByRole('button', { name: 'Process Message' }).click();
+        await expect(dialog).toHaveCount(0);
+        const raw = await page.evaluate(async xml => {
+            const { parseMessageDocument } = await import(String('/core/message-xml.js'));
+            return parseMessageDocument(xml).querySelector('rawData')?.textContent;
+        }, posted);
+        expect(raw).toBe(expected);
+    });
+}
+
+test('Native textarea undo restores a removed CR after a prior edit and a redo', async ({ page }) => {
+    await page.route('**/vendor/monaco/**', route => route.abort());
+    const raw = 'one\rtwo\r\nthree\nfour';
+    let posted = '';
+    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(raw, 'RAW'),
+        'POST /channels/c-started/messagesWithObj': (req: any) => { posted = req.postData(); return { long: 1 }; } });
+    await page.goto('/messages/c-started');
+    await page.getByRole('cell', { name: '12345', exact: true }).dblclick();
+    const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+    const area = dialog.locator('textarea.ce-area');
+    await expect(area).toBeFocused();
+    await page.keyboard.type('EDIT ');
+    // Commit the prefix as its own native undo group across all three browsers.
+    await area.evaluate(() => {
+        document.execCommand('undo');
+        document.execCommand('redo');
+    });
+    await expect(area).toHaveValue('EDIT one\ntwo\nthree\nfour');
+    await area.evaluate((el: HTMLTextAreaElement) => {
+        const offset = el.value.indexOf('\n');
+        el.setSelectionRange(offset, offset + 1);
+    });
+    await page.keyboard.press('Delete');
+    await expect(area).toHaveValue('EDIT onetwo\nthree\nfour');
+    for (const command of ['undo', 'redo', 'undo']) {
+        await area.evaluate((_, action) => document.execCommand(action), command);
+        await expect(area).toHaveValue(command === 'redo' ? 'EDIT onetwo\nthree\nfour' : 'EDIT one\ntwo\nthree\nfour');
+    }
+    await dialog.getByRole('button', { name: 'Process Message' }).click();
+    await expect(dialog).toHaveCount(0);
+    const result = await page.evaluate(async xml => {
+        const { parseMessageDocument } = await import(String('/core/message-xml.js'));
+        return parseMessageDocument(xml).querySelector('rawData')?.textContent;
+    }, posted);
+    expect(result).toBe('EDIT ' + raw);
+});
+
+test('Monaco undo restores a removed CR after a prior edit and a redo', async ({ page }) => {
+    const raw = 'one\rtwo\r\nthree\nfour';
+    let posted = '';
+    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(raw, 'RAW'),
+        'POST /channels/c-started/messagesWithObj': (req: any) => { posted = req.postData(); return { long: 1 }; } });
+    await page.goto('/messages/c-started');
+    await page.getByRole('cell', { name: '12345', exact: true }).dblclick();
+    const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+    await expect(dialog.locator('.monaco-editor.focused')).toBeVisible();
+    await page.keyboard.type('EDIT ');
+    await dialog.locator('.monaco-editor').evaluate(async el => {
+        const monaco = (window as any).monaco as typeof import('monaco-editor');
+        const model = monaco.editor.getEditors().find(ed => ed.getDomNode() === el)!.getModel()!;
+        model.pushStackElement();
+        const range = new monaco.Range(1, model.getLineMaxColumn(1), 2, 1);
+        model.pushEditOperations(null, [{ range, text: '' }], () => null);
+        model.pushStackElement();
+        await model.undo();
+        await model.redo();
+        await model.undo();
+    });
+    await dialog.getByRole('button', { name: 'Process Message' }).click();
+    await expect(dialog).toHaveCount(0);
+    const result = await page.evaluate(async xml => {
+        const { parseMessageDocument } = await import(String('/core/message-xml.js'));
+        return parseMessageDocument(xml).querySelector('rawData')?.textContent;
+    }, posted);
+    expect(result).toBe('EDIT ' + raw);
+});
+
+for (const retry of [false, true]) {
+    test(`a resend draft survives a search refresh ${retry ? 'during discovery retry' : 'after opening'} and preserves ordered source-map values`, async ({ page }) => {
+        const ordered = '<list><int>10</int><string>middle</string><int>20</int></list>';
+        const message = withRawStage('ORIGINAL', 'RAW').replace(/<sourceMapContent>[\s\S]*?<\/sourceMapContent>/,
+            `<sourceMapContent><content class="map"><entry><string>values</string>${ordered}</entry></content></sourceMapContent>`);
+        let release!: () => void, refreshStarted = false;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const posts: string[] = [];
+        await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': message,
+            'POST /channels/c-started/messagesWithObj': (req: any) => { posts.push(req.postData()); return { long: 1 }; } });
+        await page.goto('/messages/c-started');
+        const row = page.getByRole('cell', { name: '12345', exact: true });
+        await expect(row).toBeVisible();
+        await page.route(url => url.pathname.endsWith('/c-started/messages'), async route => {
+            refreshStarted = true;
+            await gate;
+            await route.fallback();
+        });
+        await page.getByRole('button', { name: 'Search', exact: true }).click();
+        await expect.poll(() => refreshStarted).toBe(true);
+        let statusReads = 0;
+        if (retry) await page.route('**/c-started/status', async route => {
+            if (++statusReads === 1) await route.fulfill({ status: 503, body: 'Undeployed' });
+            else await route.fallback();
+        });
+        await row.dblclick();
+        const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+        const failed = page.getByRole('dialog', { name: 'Unable to Load Destinations' });
+        await expect(retry ? failed : dialog).toBeVisible();
+        release();
+        await expect(page.getByLabel('Message results', { exact: true })).toHaveAttribute('aria-busy', 'false');
+        if (retry) {
+            await failed.getByRole('button', { name: 'Retry' }).click();
+            await expect(dialog).toBeVisible();
+            expect(statusReads).toBe(2);
+        }
+        await dialog.getByRole('button', { name: 'Process Message' }).click();
+        await expect(dialog).toHaveCount(0);
+        expect(posts).toHaveLength(1);
+        expect(posts[0]).toContain('<rawData>ORIGINAL</rawData>');
+        expect(posts[0]).toContain(ordered);
+    });
+}
+
+test('the full-screen message tree filters XML fields and keeps the text view available', async ({ page }) => {
+    const payload = '<order id="123"><items><item>alpha</item><item>beta</item></items><constructor>kept</constructor></order>';
+    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(payload, 'XML') });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await expect(page.getByRole('radio', { name: 'Tree View' })).toHaveCount(0);
+    const open = page.getByRole('button', { name: 'Full Screen' });
+    await open.press('Enter');
+
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    const textView = dialog.getByRole('radio', { name: 'Text', exact: true });
+    const treeView = dialog.getByRole('radio', { name: 'Tree View' });
+    await expect(textView).toBeChecked();
+    await textView.focus();
+    await page.keyboard.down('ArrowRight');
+    await page.waitForTimeout(50);
+    await page.keyboard.up('ArrowRight');
+    await expect(treeView).toBeChecked();
+    await expect(dialog.locator('pre')).toBeHidden();
+    const tree = dialog.getByRole('region', { name: 'Message tree' });
+    await expect(tree.getByRole('gridcell', { name: '@id' })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'constructor' })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'beta', exact: true })).toHaveCount(0);
+    const filter = tree.getByRole('searchbox', { name: 'Filter fields' });
+    await filter.fill('beta');
+    await expect(tree.getByRole('gridcell', { name: 'beta', exact: true })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'alpha', exact: true })).toHaveCount(0);
+    await filter.fill('missing');
+    await expect(tree.getByText('No matching fields')).toBeVisible();
+    await filter.fill('');
+    await expect(tree.getByRole('gridcell', { name: 'beta', exact: true })).toHaveCount(0);
+    await tree.getByRole('button', { name: 'Expand all' }).click();
+    await expect(tree.getByRole('gridcell', { name: 'beta', exact: true })).toBeVisible();
+
+    await textView.click();
+    await expect(dialog.locator('pre')).toContainText('beta');
+    await expect(tree).toBeHidden();
+    await page.setViewportSize({ width: 375, height: 720 });
+    await treeView.click();
+    await expect(tree.getByRole('gridcell', { name: 'beta', exact: true })).toBeVisible();
+    const bounds = (await dialog.boundingBox())!;
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(375);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(open).toBeFocused();
+});
+
+test('the message browser tree hides empty rows and expands or collapses a selected branch', async ({ page }) => {
+    const payload = '<order><items><item><name>alpha</name></item><empty/></items><notes><note>beta</note></notes></order>';
+    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': withRawStage(payload, 'XML') });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    const tree = dialog.getByRole('region', { name: 'Message tree' });
+    const items = tree.getByRole('row').filter({ has: page.getByRole('gridcell', { name: 'items', exact: true }) });
+    await items.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Expand All', exact: true }).click();
+    await expect(tree.getByRole('gridcell', { name: 'alpha', exact: true })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'beta', exact: true })).toHaveCount(0);
+
+    const hideEmpty = tree.getByRole('button', { name: 'Hide empty fields' });
+    await hideEmpty.click();
+    await expect(hideEmpty).toHaveAttribute('aria-pressed', 'true');
+    await expect(tree.getByRole('gridcell', { name: 'empty', exact: true })).toHaveCount(0);
+    await dialog.getByRole('radio', { name: 'Text', exact: true }).click();
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await expect(tree.getByRole('gridcell', { name: 'alpha', exact: true })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'empty', exact: true })).toHaveCount(0);
+    await hideEmpty.click();
+    await expect(hideEmpty).toHaveAttribute('aria-pressed', 'false');
+    await expect(tree.getByRole('gridcell', { name: 'empty', exact: true })).toBeVisible();
+    await items.focus();
+    await tree.getByRole('button', { name: 'Actions for items' }).press('Enter');
+    await page.getByRole('menuitem', { name: 'Collapse All', exact: true }).click();
+    await expect(tree.getByRole('gridcell', { name: 'alpha', exact: true })).toHaveCount(0);
+});
+
+test('the full-screen message tree inspects a JSON response body and falls back for malformed XML', async ({ page }) => {
+    const response = '<response><status>SENT</status><statusMessage>Complete</statusMessage>'
+        + '<message>{"items":[{"state":"accepted","count":9223372036854775807}]}</message></response>';
+    const message = withDestinationResponse(withRawStage('<broken>', 'XML'), response, 'JSON');
+    await mockEngine(page, { ...fixturesWithDestination, 'GET /channels/c-started/messages/12345': message });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    let dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await expect(dialog.getByText('This payload could not be parsed as XML.')).toBeVisible();
+    await dialog.getByRole('radio', { name: 'Text', exact: true }).click();
+    await expect(dialog.locator('pre')).toContainText('<broken>');
+    await dialog.getByRole('button', { name: 'Close' }).last().click();
+
+    await page.getByRole('cell', { name: destination.connectorName, exact: true }).click();
+    await page.getByRole('tab', { name: 'Response', exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    dialog = page.getByRole('dialog', { name: 'Message 12345 — Test Sender — Response' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await expect(dialog.getByText('Complete')).toBeVisible();
+    const tree = dialog.getByRole('region', { name: 'Message tree' });
+    await tree.getByRole('searchbox', { name: 'Filter fields' }).fill('accepted');
+    await expect(tree.getByRole('gridcell', { name: 'accepted', exact: true })).toBeVisible();
+    await tree.getByRole('searchbox', { name: 'Filter fields' }).fill('count');
+    await expect(tree.getByRole('gridcell', { name: '9223372036854775807', exact: true })).toBeVisible();
+    await expect(tree.getByText('statusMessage')).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Close' }).last().click();
+
+    await page.getByRole('cell', { name: '12345', exact: true }).click();
+    await page.getByRole('tab', { name: 'Processed Raw', exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Processed Raw' });
+    await expect(dialog.locator('pre')).toHaveText('null');
+    await expect(dialog.getByRole('radio', { name: 'Tree View' })).toHaveCount(0);
+});
+
+test('the full-screen HL7v2 tree reuses serialization and retries through Web Support', async ({ page }) => {
+    const hl7 = 'MSH|^~\\&|TEST|SENDER|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1\rPID|1||||SAMPLE^PERSON';
+    const payloads: string[] = [];
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': withRawStage(hl7, 'HL7V2'),
+        'GET /channels/c-started': { __status: 403 },
+        'GET /webplugins': { __status: 404 },
+        'GET /extensions/websupport/webplugins': [],
+        'POST /extensions/websupport/datatypes/_serialize?dataType=HL7V2': async (req: { postData: () => string }) => {
+            payloads.push(req.postData());
+            if (payloads.length === 1) {
+                await pending;
+                return { __status: 503 };
+            }
+            return { format: 'xml', data: SERIALIZED_HL7, meta: { root: 'ADT-A01 (2.5.1)', descriptions: { 'PID.5': 'Patient Name' } } };
+        }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    try {
+        await dialog.getByRole('radio', { name: 'Tree View' }).click();
+        await expect(dialog.getByRole('status')).toHaveText('Building message tree…');
+        await expect.poll(() => payloads).toEqual([hl7]);
+    } finally {
+        release();
+    }
+    await expect(dialog.getByRole('status')).toContainText('The engine could not build this HL7v2 tree.');
+    await dialog.getByRole('radio', { name: 'Text', exact: true }).click();
+    await expect(dialog.locator('pre')).toContainText('SAMPLE^PERSON');
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await dialog.getByRole('button', { name: 'Retry', exact: true }).click();
+    const tree = dialog.getByRole('region', { name: 'Message tree' });
+    await expect(tree.getByText('Parsed with engine defaults because the channel settings are unavailable.')).toBeVisible();
+    await tree.getByRole('searchbox', { name: 'Filter fields' }).fill('Patient Name');
+    await expect(tree.getByRole('gridcell', { name: 'SAMPLE^PERSON', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('Patient Name');
+    await expect(tree.getByRole('gridcell', { name: 'SAMPLE^PERSON', exact: true })).toBeVisible();
+    expect(payloads).toEqual([hl7, hl7]);
+});
+
+test('HL7v2 stays in Text when channel settings are unavailable and framing is ambiguous', async ({ page }) => {
+    const hl7 = 'MSH|^~\\&|TEST|SENDER|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1#PID|1||||SAMPLE^PERSON';
+    const serializationRequests: string[] = [];
+    page.on('request', request => {
+        if (new URL(request.url()).pathname.endsWith('/datatypes/_serialize')) serializationRequests.push(request.url());
+    });
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': withRawStage(hl7, 'HL7V2'),
+        'GET /channels/c-started': { __status: 204 }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    await expect(dialog.getByRole('status')).toHaveText('Tree View is unavailable because the HL7v2 segment boundaries are unclear.');
+    await expect(dialog.getByRole('radio', { name: 'Tree View' })).toHaveCount(0);
+    await expect(dialog.locator('pre')).toHaveText(hl7);
+    expect(serializationRequests).toEqual([]);
+});
+
+test('the HL7v2 tree uses the delimiter configured for each stored stage', async ({ page }) => {
+    const msh = 'MSH|^~\\&|TEST|SENDER|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1';
+    const pid = 'PID|1||||SAMPLE^PERSON';
+    const raw = msh + '#' + pid;
+    const encoded = msh + '%' + pid + '%NTE|1||Line 1\nLine 2';
+    const encodedXml = SERIALIZED_HL7.replace('</HL7Message>',
+        '<NTE><NTE.1><NTE.1.1>1</NTE.1.1></NTE.1><NTE.2/><NTE.3><NTE.3.1>Line 1&#10;Line 2</NTE.3.1></NTE.3></NTE></HL7Message>');
+    const message = withRawStage(raw, 'HL7V2').replace(/<encoded>[\s\S]*?<\/encoded>/, () =>
+        `<encoded><content>${escapePayload(encoded)}</content><dataType>HL7V2</dataType></encoded>`);
+    const payloads: string[] = [];
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': message,
+        'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
+            transformer: {
+                inboundProperties: { serializationProperties: { segmentDelimiter: '#', convertLineBreaks: true } },
+                outboundProperties: { deserializationProperties: { segmentDelimiter: '%' } }
+            }
+        } } },
+        ...Object.fromEntries([
+            ['segmentDelimiter=#\nconvertLineBreaks=true', SERIALIZED_HL7],
+            ['segmentDelimiter=%\nconvertLineBreaks=false', encodedXml]
+        ].map(([properties, data]) => [
+            `POST /datatypes/_serialize?dataType=HL7V2&props=${encodeURIComponent(properties)}`,
+            (req: { postData: () => string }) => {
+                payloads.push(req.postData());
+                return { format: 'xml', data };
+            }
+        ]))
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    for (const stage of ['Raw', 'Encoded']) {
+        await page.getByRole('tab', { name: stage, exact: true }).click();
+        await page.getByRole('button', { name: 'Full Screen' }).click();
+        const dialog = page.getByRole('dialog', { name: `Message 12345 — Source — ${stage}` });
+        await dialog.getByRole('radio', { name: 'Tree View' }).click();
+        await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('PID.5');
+        await expect(dialog.getByRole('gridcell', { name: 'SAMPLE^PERSON', exact: true })).toBeVisible();
+        if (stage === 'Encoded') {
+            await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('NTE.3');
+            await expect(dialog.getByRole('gridcell', { name: 'Line 1 Line 2' }).locator('.mt-text'))
+                .toHaveAttribute('title', 'Line 1\nLine 2');
+        }
+        await page.keyboard.press('Escape');
+    }
+    expect(payloads).toEqual([raw, encoded]);
+});
+
+test('strict Encoded HL7v2 uses HAPI framing even with a custom outbound delimiter saved', async ({ page }) => {
+    // OIE 4.6.0 strict output uses CR regardless of the configured delimiter.
+    const encoded = 'MSH|^~\\&|PDQ|HOSP|MPI|HOSP|202610251200||QBP^Q22^QBP_Q21|QRY001|P|2.5.1'
+        + '\rQPD|IHE PDQ Query|QRY001|@PID.5.1^DOE\rRCP|I\r';
+    const message = XML.replace(/<encoded>[\s\S]*?<\/encoded>/, () =>
+        `<encoded><content>${escapePayload(encoded)}</content><dataType>HL7V2</dataType></encoded>`);
+    const requests: string[] = [];
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': message,
+        'GET /channels/c-started': '<channel><id>c-started</id><sourceConnector><transformer>'
+            + '<outboundProperties><deserializationProperties><useStrictParser>true</useStrictParser>'
+            + '<segmentDelimiter>#</segmentDelimiter></deserializationProperties></outboundProperties></transformer></sourceConnector></channel>',
+        'POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D%5Cr%0AuseStrictParser%3Dtrue%0AconvertLineBreaks%3Dfalse': (request: { postData: () => string }) => {
+            requests.push(request.postData());
+            return { format: 'xml', data: '<QBP_Q21 xmlns="urn:hl7-org:v2xml"><QPD><QPD.1><CE.1>IHE PDQ Query</CE.1>'
+                + '</QPD.1></QPD><RCP><RCP.1>I</RCP.1></RCP></QBP_Q21>' };
+        }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('tab', { name: 'Encoded', exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Encoded' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('IHE PDQ Query');
+    await expect(dialog.getByRole('gridcell', { name: 'QPD.1', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('gridcell', { name: 'IHE PDQ Query', exact: true })).toBeVisible();
+    expect(requests).toEqual([encoded]);
+});
+
+for (const { name, body, convertLineBreaks, data, patientName } of [
+    {
+        name: 'lets the engine parse CRLF with line break conversion off',
+        body: '\r\nPID|1||||SAMPLE^PERSON\r\n',
+        convertLineBreaks: false,
+        data: SERIALIZED_HL7,
+        patientName: 'SAMPLE^PERSON'
+    },
+    {
+        name: 'labels the current parse of historical mixed framing',
+        body: '\rPID|1||||SAMPLE^PERSON#NTE|1||follow-up',
+        convertLineBreaks: true,
+        // With the currently saved CR delimiter, OIE 4.6.0 reads the old # boundary as data.
+        data: SERIALIZED_HL7.replace('PERSON</PID.5.2></PID.5>', 'PERSON#NTE</PID.5.2></PID.5>'
+            + '<PID.6><PID.6.1>1</PID.6.1></PID.6><PID.7/><PID.8><PID.8.1>follow-up</PID.8.1></PID.8>'),
+        patientName: 'SAMPLE^PERSON#NTE'
+    }
+]) {
+    test(`the HL7v2 tree ${name}`, async ({ page }) => {
+        const raw = 'MSH|^~\\&|TEST|SENDER|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1' + body;
+        const payloads: string[] = [];
+        await mockEngine(page, {
+            ...fixtures,
+            'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2'),
+            'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
+                transformer: { inboundProperties: { serializationProperties: { segmentDelimiter: '\\r', convertLineBreaks } } }
+            } } },
+            [`POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D%5Cr%0AconvertLineBreaks%3D${convertLineBreaks}`]:
+                (req: { postData: () => string }) => {
+                    payloads.push(req.postData());
+                    return { format: 'xml', data };
+                }
+        });
+        await page.goto('/messages/c-started');
+        await page.getByText('12345', { exact: true }).click();
+        await page.getByRole('button', { name: 'Full Screen' }).click();
+        const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+        await dialog.getByRole('radio', { name: 'Tree View' }).click();
+        await expect(dialog.getByText('Parsed with current channel settings. Historical messages may have used different settings.')).toBeVisible();
+        await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('PID.5');
+        await expect(dialog.getByRole('gridcell', { name: patientName, exact: true })).toBeVisible();
+        await dialog.getByRole('radio', { name: 'Text', exact: true }).click();
+        await expect(dialog.locator('pre')).toHaveText(raw);
+        expect(payloads).toEqual([raw]);
+    });
+}
+
+test('the HL7v2 tree keeps a hyphenated MSH facility in a CR-delimited message', async ({ page }) => {
+    const raw = 'MSH|^~\\&|TEST|ACME-LAB|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1\rPID|1||||SAMPLE^PERSON';
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2'),
+        'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
+            transformer: { inboundProperties: { serializationProperties: { segmentDelimiter: '\\r', convertLineBreaks: true } } }
+        } } },
+        'POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D%5Cr%0AconvertLineBreaks%3Dtrue': {
+            format: 'xml', data: SERIALIZED_HL7.replace('<MSH.4.1>SENDER</MSH.4.1>', '<MSH.4.1>ACME-LAB</MSH.4.1>')
+        }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    const filter = dialog.getByRole('searchbox', { name: 'Filter fields' });
+    await filter.fill('MSH.4');
+    await expect(dialog.getByRole('gridcell', { name: 'ACME-LAB', exact: true })).toBeVisible();
+    await filter.fill('PID.5');
+    await expect(dialog.getByRole('gridcell', { name: 'SAMPLE^PERSON', exact: true })).toBeVisible();
+});
+
+test('the Raw HL7v2 tree honors Convert Line Breaks for mixed segment boundaries', async ({ page }) => {
+    const raw = 'MSH|^~\\&|TEST|SENDER|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1#PID|1||||SAMPLE^PERSON\rNTE|1||note';
+    const payloads: string[] = [];
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2'),
+        'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
+            transformer: { inboundProperties: { serializationProperties: {
+                '@class': 'com.mirth.connect.plugins.datatypes.hl7v2.HL7v2SerializationProperties',
+                segmentDelimiter: '#', convertLineBreaks: true
+            } } }
+        } } },
+        'POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D%23%0AconvertLineBreaks%3Dtrue': (req: { postData: () => string }) => {
+            payloads.push(req.postData());
+            return { format: 'xml', data: SERIALIZED_HL7.replace('</HL7Message>',
+                '<NTE><NTE.1><NTE.1.1>1</NTE.1.1></NTE.1><NTE.2/><NTE.3><NTE.3.1>note</NTE.3.1></NTE.3></NTE></HL7Message>') };
+        }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    const filter = dialog.getByRole('searchbox', { name: 'Filter fields' });
+    await filter.fill('PID.5');
+    await expect(dialog.getByRole('gridcell', { name: 'SAMPLE^PERSON', exact: true })).toBeVisible();
+    await filter.fill('NTE.3');
+    await expect(dialog.getByRole('gridcell', { name: 'note', exact: true })).toBeVisible();
+    expect(payloads).toEqual([raw]);
+});
+
+test('a configured custom HL7v2 delimiter preserves punctuation in field values', async ({ page }) => {
+    const raw = 'MSH|^~\\&|TEST|ACME-LAB|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1#PID|1||||SAMPLE^PERSON'
+        + '#PV1|1|I|UNIT-ICU|A#NTE|1||ZONE:OPS|A';
+    const data = SERIALIZED_HL7.replace('<MSH.4.1>SENDER</MSH.4.1>', '<MSH.4.1>ACME-LAB</MSH.4.1>')
+        .replace('</HL7Message>', '<PV1><PV1.1><PV1.1.1>1</PV1.1.1></PV1.1><PV1.2><PV1.2.1>I</PV1.2.1></PV1.2>'
+            + '<PV1.3><PV1.3.1>UNIT-ICU</PV1.3.1></PV1.3><PV1.4><PV1.4.1>A</PV1.4.1></PV1.4></PV1>'
+            + '<NTE><NTE.1><NTE.1.1>1</NTE.1.1></NTE.1><NTE.2/><NTE.3><NTE.3.1>ZONE:OPS</NTE.3.1></NTE.3>'
+            + '<NTE.4><NTE.4.1>A</NTE.4.1></NTE.4></NTE></HL7Message>');
+    const payloads: string[] = [];
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2'),
+        'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
+            transformer: { inboundProperties: { serializationProperties: { segmentDelimiter: '#', convertLineBreaks: false } } }
+        } } },
+        'POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D%23%0AconvertLineBreaks%3Dfalse': (req: { postData: () => string }) => {
+            payloads.push(req.postData());
+            return { format: 'xml', data };
+        }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    const filter = dialog.getByRole('searchbox', { name: 'Filter fields' });
+    for (const [field, value] of [['MSH.4', 'ACME-LAB'], ['PID.5', 'SAMPLE^PERSON'], ['PV1.3', 'UNIT-ICU'], ['NTE.3', 'ZONE:OPS']]) {
+        await filter.fill(field);
+        await expect(dialog.getByRole('gridcell', { name: value, exact: true })).toBeVisible();
+    }
+    expect(payloads).toEqual([raw]);
+});
+
+test('a historical headerless HL7v2 message displays the current engine parse', async ({ page }) => {
+    const raw = 'OBX|1|ST|CODE||LAB|mg/dL|||||F#NTE|1||comment';
+    const payloads: string[] = [];
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2'),
+        'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
+            transformer: { inboundProperties: { serializationProperties: { segmentDelimiter: '\\r', convertLineBreaks: false } } }
+        } } },
+        'POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D%5Cr%0AconvertLineBreaks%3Dfalse': (req: { postData: () => string }) => {
+            payloads.push(req.postData());
+            // The OIE 4.6.0 serializer parses the old # separator as part of OBX.11 using CR.
+            return { format: 'xml', data: '<HL7Message><OBX><OBX.11><OBX.11.1>F#NTE</OBX.11.1></OBX.11></OBX></HL7Message>' };
+        }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('OBX.11');
+    await expect(dialog.getByText('Parsed with current channel settings. Historical messages may have used different settings.')).toBeVisible();
+    await expect(dialog.getByRole('gridcell', { name: 'F#NTE', exact: true })).toBeVisible();
+    expect(payloads).toEqual([raw]);
+    await dialog.getByRole('radio', { name: 'Text', exact: true }).click();
+    await expect(dialog.locator('pre')).toHaveText(raw);
+});
+
+test('a headerless HL7v2 segment keeps delimiters inside its values', async ({ page }) => {
+    const raw = 'OBX|1|ST|CODE||LAB-ABC|mg/dL|||||F';
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started/messages/12345': withRawStage(raw, 'HL7V2'),
+        'GET /channels/c-started': { channel: { id: 'c-started', sourceConnector: {
+            transformer: { inboundProperties: { serializationProperties: { segmentDelimiter: '\\r' } } }
+        } } },
+        'POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D%5Cr': {
+            format: 'xml', data: '<HL7Message><OBX><OBX.5><OBX.5.1>LAB-ABC</OBX.5.1></OBX.5>'
+                + '<OBX.6><OBX.6.1>mg/dL</OBX.6.1></OBX.6></OBX></HL7Message>'
+        }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Raw' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    const filter = dialog.getByRole('searchbox', { name: 'Filter fields' });
+    await filter.fill('OBX.5');
+    await expect(dialog.getByRole('gridcell', { name: 'LAB-ABC', exact: true })).toBeVisible();
+    await filter.fill('OBX.6');
+    await expect(dialog.getByRole('gridcell', { name: 'mg/dL', exact: true })).toBeVisible();
+});
+
+test('a typed HL7v2 destination response uses the configured input settings', async ({ page }) => {
+    const ack = 'MSH_^~\\&_RECV_FAC_TEST_SENDER_20261209__ACK^A01^ACK_20261209_P_2.5.1#MSA_AA_TREE001';
+    const response = `<response><status>SENT</status><message>${escapePayload(ack)}</message></response>`;
+    const payloads: string[] = [];
+    await mockEngine(page, {
+        ...fixturesWithDestination,
+        'GET /channels/c-started/messages/12345': withDestinationResponse(XML, response, 'HL7V2'),
+        'GET /channels/c-started': '<channel><id>c-started</id><destinationConnectors><connector><metaDataId>1</metaDataId>'
+            + '<responseTransformer><inboundProperties><serializationProperties>'
+            + '<segmentDelimiter>#</segmentDelimiter><convertLineBreaks>false</convertLineBreaks>'
+            + '</serializationProperties></inboundProperties></responseTransformer></connector></destinationConnectors></channel>',
+        'POST /datatypes/_serialize?dataType=HL7V2&props=segmentDelimiter%3D%23%0AconvertLineBreaks%3Dfalse': (req: { postData: () => string }) => {
+            payloads.push(req.postData());
+            return { format: 'xml', data: '<HL7Message><MSA><MSA.1><MSA.1.1>AA</MSA.1.1></MSA.1></MSA></HL7Message>' };
+        }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByRole('cell', { name: destination.connectorName, exact: true }).click();
+    await page.getByRole('tab', { name: 'Response', exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Test Sender — Response' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('MSA.1');
+    await expect(dialog.getByRole('gridcell', { name: 'AA', exact: true })).toBeVisible();
+    expect(payloads).toEqual([ack]);
+});
+
+test('untyped source ACKs get field tooltips while RAW and untyped responses stay in Text', async ({ page }) => {
+    // OIE 4.6.0 stores source Response without a dataType, including generated ACKs.
+    const ack = 'MSH_^~\\&_RECV_FAC_TEST_SENDER_20261209__ACK^A01^ACK_20261209_P_2.5.1\rMSA_AA_TREE001';
+    const sourceResponse = '<response><status>SENT</status><statusMessage>HL7v2 ACK successfully generated.</statusMessage>'
+        + `<message>${escapePayload(ack)}</message></response>`;
+    const message = XML.replace('</connectorMessage>', () => `<response><content>${escapePayload(sourceResponse)}</content></response></connectorMessage>`);
+    const rawResponse = '<response><status>SENT</status><message>{"items":[1]}</message></response>';
+    const serializedBodies: string[] = [];
+    await mockEngine(page, {
+        ...fixturesWithDestination,
+        'GET /channels/c-started/messages/12345': withDestinationResponse(message, rawResponse, 'RAW'),
+        'GET /webplugins': { __status: 404 },
+        'GET /extensions/websupport/webplugins': [],
+        'POST /extensions/websupport/datatypes/_serialize?dataType=HL7V2': (request: { postData: () => string }) => {
+            serializedBodies.push(request.postData());
+            return {
+                format: 'xml',
+                data: '<HL7Message><MSA><MSA.1><MSA.1.1>AA</MSA.1.1></MSA.1></MSA></HL7Message>',
+                meta: { descriptions: { 'MSA.1': 'Acknowledgment Code' } }
+            };
+        }
+    });
+    await page.goto('/messages/c-started');
+    const fieldTooltip = '[data-tooltip="MSA-1 · Acknowledgment Code"]';
+    for (const [cell, connector, expectedText] of [
+        ['12345', 'Source', 'MSA_AA_TREE001'],
+        [destination.connectorName, destination.connectorName, '"items"']
+    ]) {
+        await page.getByRole('cell', { name: cell, exact: true }).click();
+        await page.getByRole('tab', { name: 'Response', exact: true }).click();
+        if (connector === 'Source') {
+            await expect(page.locator(fieldTooltip)).toHaveText('AA');
+        }
+        await page.getByRole('button', { name: 'Full Screen' }).click();
+        const dialog = page.getByRole('dialog', { name: `Message 12345 — ${connector} — Response` });
+        await expect(dialog.locator('pre')).toContainText(expectedText);
+        await expect(dialog.getByRole('radio', { name: 'Tree View' })).toHaveCount(0);
+        if (connector === 'Source') {
+            await expect(dialog.locator(fieldTooltip)).toHaveText('AA');
+        }
+        await page.keyboard.press('Escape');
+    }
+    expect(serializedBodies).toEqual([ack]);
+});
+
+test('RAW destination ACKs get field tooltips and stay in Text', async ({ page }) => {
+    // The engine stores a destination response with the response transformer's inbound datatype.
+    const ack = 'MSH|^~\\&|RECV|FAC|TEST|SENDER|20261209||ACK^A01^ACK|TREE002|P|2.5.1\rMSA|AA|TREE001';
+    const response = `<response><status>SENT</status><message>${escapePayload(ack)}</message></response>`;
+    const serializedBodies: string[] = [];
+    await mockEngine(page, {
+        ...fixturesWithDestination,
+        'GET /channels/c-started/messages/12345': withDestinationResponse(XML, response, 'RAW'),
+        'GET /webplugins': { __status: 404 },
+        'GET /extensions/websupport/webplugins': [],
+        'POST /extensions/websupport/datatypes/_serialize?dataType=HL7V2': (request: { postData: () => string }) => {
+            serializedBodies.push(request.postData());
+            return {
+                format: 'xml',
+                data: '<HL7Message><MSA><MSA.1><MSA.1.1>AA</MSA.1.1></MSA.1></MSA></HL7Message>',
+                meta: { descriptions: { 'MSA.1': 'Acknowledgment Code' } }
+            };
+        }
+    });
+    await page.goto('/messages/c-started');
+    await page.getByRole('cell', { name: destination.connectorName, exact: true }).click();
+    await page.getByRole('tab', { name: 'Response', exact: true }).click();
+    const tooltip = '[data-tooltip="MSA-1 · Acknowledgment Code"]';
+    await expect(page.locator(tooltip)).toHaveText('AA');
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: `Message 12345 — ${destination.connectorName} — Response` });
+    await expect(dialog.locator(tooltip)).toHaveText('AA');
+    await expect(dialog.getByRole('radio', { name: 'Tree View' })).toHaveCount(0);
+    expect(serializedBodies).toEqual([ack]);
+});
+
+test('XML-typed HL7Message payloads show their literal node hierarchy', async ({ page }) => {
+    const transformed = SERIALIZED_HL7.replace('<PID.5.2>PERSON</PID.5.2>',
+        '<PID.5.3><PID.5.3.2>PERSON</PID.5.3.2></PID.5.3>');
+    const message = XML.replace(/<transformed>[\s\S]*?<\/transformed>/, () =>
+        `<transformed><content>${escapePayload(transformed)}</content><dataType>XML</dataType></transformed>`);
+    await mockEngine(page, { ...fixtures, 'GET /channels/c-started/messages/12345': message });
+    await page.goto('/messages/c-started');
+    await page.getByText('12345', { exact: true }).click();
+    await page.getByRole('tab', { name: 'Transformed', exact: true }).click();
+    await page.getByRole('button', { name: 'Full Screen' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message 12345 — Source — Transformed' });
+    await dialog.getByRole('radio', { name: 'Tree View' }).click();
+    const tree = dialog.getByRole('region', { name: 'Message tree' });
+    await tree.getByRole('searchbox', { name: 'Filter fields' }).fill('PID.');
+    await expect(tree.getByRole('gridcell', { name: 'PID.1.1', exact: true })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'PID.5', exact: true })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'PID.5.3.2', exact: true })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'PERSON', exact: true })).toBeVisible();
+    await expect(tree.getByRole('gridcell', { name: 'SAMPLE^^&PERSON', exact: true })).toHaveCount(0);
+    await expect(tree.getByRole('columnheader', { name: 'Name', exact: true })).toHaveCount(0);
+});
+
 test('message XML preserves the real engine fixture and nested map contract', async ({ page }) => {
     await mockEngine(page, fixtures);
     await page.goto('/channels');
@@ -178,7 +1349,7 @@ for (const late of ['success', 'failure']) {
             started = true; await gate; return late === 'success' ? XML : { __status: 500, body: 'stale failure' };
         } });
         await page.goto('/messages/c-started');
-        await page.getByText('12345', { exact: true }).click();
+        await page.getByText('12345', { exact: true }).dblclick();
         await expect.poll(() => started).toBe(true);
         await page.getByText('12346', { exact: true }).click();
         await expect(page.locator('.content-toolbar')).toBeVisible();
@@ -187,6 +1358,7 @@ for (const late of ['success', 'failure']) {
         await (await lateResponse).finished();
         await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
         await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toHaveCount(0);
+        await expect(page.getByRole('dialog', { name: 'Message', exact: true })).toHaveCount(0);
         const body = page.locator('.content-toolbar').locator('..').locator('pre');
         await expect(body).toContainText('CURRENT-NCPDP');
         await expect(body).not.toContainText('SYNTHETIC-NCPDP');

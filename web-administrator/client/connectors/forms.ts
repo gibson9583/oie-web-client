@@ -11,6 +11,9 @@
 import { h, clear, field, textInput, numberInput, select, checkbox, icon, toast, taskButton, modal } from '../core/ui.js';
 import { createCodeEditor } from '../core/codeeditor.js';
 import * as api from '../core/api.js';
+import { findConnectionTest } from '../core/connection-tests.js';
+import type { ConnectionTestTarget } from '../core/connection-tests.js';
+import type { OieObject } from '../core/wire-types.js';
 
 /** One entry of the schema-driven connector form (see buildForm below). */
 export interface FormField {
@@ -607,13 +610,52 @@ export function postConnectorProperties(path: string, properties: any, channel: 
     });
 }
 
-/* 'Test Connection' style button: POSTs the connector properties to a
-   /connectors/* test endpoint and toasts the ConnectionTestResponse. */
-export function connectorTestButton({ label = 'Test Connection', icon: iconName = 'link', path, channel, properties, disabled = false }: { label?: string; icon?: string; path: string; channel: any; properties: any; disabled?: boolean }): HTMLElement {
+interface ConnectorTestButtonOptions {
+    label?: string;
+    icon?: string;
+    path: string;
+    channel?: OieObject | null;
+    properties: OieObject;
+    disabled?: boolean;
+    /** Supply the editor's connector and channel to opt into plugin overrides. */
+    connector?: OieObject;
+    /** For Web Service Sender, test only the selected URL. */
+    target?: ConnectionTestTarget;
+}
+
+// Connector forms replace their DOM buttons on repaint. Track pending actions
+// by connector and test so replacement buttons inherit the pending state.
+const pendingConnectorTests = new WeakMap<OieObject, Map<string, Set<HTMLButtonElement>>>();
+
+/** Runs a connector test and displays its result. */
+export function connectorTestButton({
+    label = 'Test Connection', icon: iconName = 'link', path, channel, properties,
+    disabled = false, connector, target
+}: ConnectorTestButtonOptions): HTMLElement {
+    const owner = connector ?? properties;
+    const action = `${target ?? ''}:${path}`;
     const btn = taskButton(label, iconName, async () => {
+        const tests = pendingConnectorTests.get(owner) ?? new Map<string, Set<HTMLButtonElement>>();
+        if (tests.has(action)) return;
+        const urlProperty = target === 'wsdl' ? 'wsdlUrl' : 'locationURI';
+        if (target && !String(properties[urlProperty] ?? '').trim()) {
+            toast(target === 'wsdl' ? 'WSDL URL is blank.' : 'Location URI is blank.', 'warn');
+            return;
+        }
+        const buttons = new Set([btn]);
+        tests.set(action, buttons);
+        pendingConnectorTests.set(owner, tests);
         btn.disabled = true;
         try {
-            const result = await postConnectorProperties(path, properties, channel);
+            // The engine uses Location URI when present. Match Swing by blanking
+            // the other URL on the test payload while retaining both editor values.
+            const testProperties = target
+                ? { ...properties, [target === 'wsdl' ? 'locationURI' : 'wsdlUrl']: '' }
+                : properties;
+            const override = connector && channel && findConnectionTest(properties, connector, channel);
+            const result = override
+                ? await override.run({ path, properties: structuredClone(testProperties), channel, connector, target })
+                : await postConnectorProperties(path, testProperties, channel);
             const type = result && typeof result === 'object' ? String(result.type ?? '') : '';
             const message = (result && typeof result === 'object' && result.message) || type || 'No response received';
             if (type === 'SUCCESS') {
@@ -624,13 +666,17 @@ export function connectorTestButton({ label = 'Test Connection', icon: iconName 
         } catch (e) {
             toast(apiErrorMessage(e), 'error');
         } finally {
-            btn.disabled = false;
+            tests.delete(action);
+            if (!tests.size) pendingConnectorTests.delete(owner);
+            for (const button of buttons) button.disabled = false;
         }
-    }) as HTMLButtonElement;   // never null: no RBAC task ref is passed
-    // State-reactive: the connector panel re-runs the `append` on its gating
-    // field's refresh, so this reflects the current mode/binding (Swing greys
-    // these buttons the same way, e.g. Test Connection off in server mode).
-    if (disabled) btn.disabled = true;
+    }, { disabled }) as HTMLButtonElement;   // never null: no RBAC task ref is passed
+    btn.type = 'button';
+    const pending = pendingConnectorTests.get(owner)?.get(action);
+    if (pending && !disabled) {
+        pending.add(btn);
+        btn.disabled = true;
+    }
     return btn;
 }
 

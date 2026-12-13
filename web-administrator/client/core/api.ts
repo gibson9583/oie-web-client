@@ -3,7 +3,8 @@
  *
  * Requests use the deployment's engine API root: the Node server's /api reverse
  * proxy for standalone/Docker installs, or the co-located engine API for a WAR.
- * We ask the engine for JSON (Accept: application/json); its XStream serializer
+ * Most endpoints use JSON. Channel definitions and message bodies use native XML
+ * to preserve their exact text. The engine's JSON serializer
  * wraps every payload in a single root key (e.g. {"list": ...},
  * {"channel": ...}) which is unwrapped here. Some endpoints still answer in
  * XML or plain text, so parsing falls back gracefully.
@@ -15,9 +16,11 @@
  */
 
 import * as oie from './oie.js';
+import { channelScalar, channelTagElements, parseChannelXml, parseChannelListXml } from './channel-xml.js';
+import { orderedXStreamChildren, requiresXStreamCharacterReferences, toXStreamXml } from './xstream-xml.js';
 import { API_BASE } from './deployment.js';
 import { engineFetch, assertEngineResponse, captureEngineSession } from './engine-fetch.js';
-import { parseMessageDocument, parseMessageXml, parseMessageListXml } from './message-xml.js';
+import { parseMessageDocument, parseMessageXml, parseMessageListXml, readXStreamElement } from './message-xml.js';
 import type {
     AlertModel, AlertStatus, Attachment, Channel, ChannelDependency, ChannelGroup,
     ChannelStatistics, ChannelTag, CodeTemplate, CodeTemplateLibrary, DashboardStatus,
@@ -37,6 +40,8 @@ export type QueryParams = Record<
 export interface RequestOptions {
     /** Return the raw response text instead of parsing it. */
     raw?: boolean;
+    /** Requested response media type. Defaults to preferring JSON. */
+    accept?: string;
     /** Treat 401 as a credentials error (don't fire the global session-expired handler). */
     noAuthHandler?: boolean;
     /** Client-side wait ceiling in ms (default 120 000). Pass `null` for engine
@@ -183,12 +188,12 @@ function send(url: string, init: RequestInit, opts?: RequestOptions): Promise<Js
     );
 }
 
-function headers(contentType?: string): Record<string, string> {
+function headers(contentType?: string, accept?: string): Record<string, string> {
     const h: Record<string, string> = {
         // Prefer JSON, but accept anything — several endpoints (/server/version,
         // /server/id, /server/jvm, ...) produce only text/plain and answer 406
         // to a bare application/json Accept header.
-        'Accept': 'application/json, text/plain;q=0.9, */*;q=0.8',
+        'Accept': accept ?? 'application/json, text/plain;q=0.9, */*;q=0.8',
         'X-Requested-With': 'OpenIntegrationEngine-WebAdmin'
     };
     if (contentType) h['Content-Type'] = contentType;
@@ -333,30 +338,31 @@ const enc = encodeURIComponent;
 
 export function get(path: string, params?: QueryParams | null, opts?: RequestOptions): Promise<Json> {
     return send(BASE + path + qs(params), {
-        method: 'GET', headers: headers(), credentials: 'same-origin'
+        method: 'GET', headers: headers(undefined, opts?.accept), credentials: 'same-origin'
     }, opts);
 }
 
-export function post(path: string, body?: any, { params, contentType = 'application/json', wrapKey, raw, noAuthHandler, timeoutMs }: WriteOptions = {}): Promise<Json> {
+export function post(path: string, body?: any, { params, contentType = 'application/json', wrapKey, accept, raw, noAuthHandler, timeoutMs }: WriteOptions = {}): Promise<Json> {
     let payload = body;
     if (body !== undefined && body !== null && typeof body !== 'string' && !(body instanceof FormData)) {
         payload = stringifyEngineJson(wrapKey ? { [wrapKey]: body } : body);
     }
-    return send(BASE + path + qs(params), {
+    const response = send(BASE + path + qs(params), {
         method: 'POST',
-        headers: body instanceof FormData ? headers() : headers(contentType),
+        headers: headers(body instanceof FormData ? undefined : contentType, accept),
         credentials: 'same-origin',
         body: payload ?? null
     }, { raw, noAuthHandler, timeoutMs });
+    return raw && accept === 'application/xml' ? response.then(nativeXmlText) : response;
 }
 
-export function put(path: string, body?: any, { params, contentType = 'application/json', wrapKey, raw, timeoutMs }: WriteOptions = {}): Promise<Json> {
+export function put(path: string, body?: any, { params, contentType = 'application/json', wrapKey, accept, raw, timeoutMs }: WriteOptions = {}): Promise<Json> {
     let payload = body;
     if (body !== undefined && body !== null && typeof body !== 'string') {
         payload = stringifyEngineJson(wrapKey ? { [wrapKey]: body } : body);
     }
     return send(BASE + path + qs(params), {
-        method: 'PUT', headers: headers(contentType), credentials: 'same-origin', body: payload ?? null
+        method: 'PUT', headers: headers(contentType, accept), credentials: 'same-origin', body: payload ?? null
     }, { raw, timeoutMs });
 }
 
@@ -366,15 +372,34 @@ export function put(path: string, body?: any, { params, contentType = 'applicati
    consume raw application/xml bodies. These helpers skip all client-side
    (de)serialization so import/export round-trips are byte-faithful. */
 
-export function getXml(path: string, params?: QueryParams, opts?: RequestOptions): Promise<string> {
-    return send(BASE + path + qs(params), {
-        method: 'GET',
+export async function getXml(path: string, params?: QueryParams, opts?: RequestOptions): Promise<string> {
+    const ids = params?.channelId;
+    const batch = path === '/channels' && Array.isArray(ids) && ids.length > 100;
+    const url = batch ? '/channels/_getChannels' + qs({ ...params, channelId: undefined }) : path + qs(params);
+    const xml: string = await send(BASE + url, {
+        method: batch ? 'POST' : 'GET',
+        body: batch ? toXStreamXml('set', { string: ids }, 'channel IDs') : undefined,
         headers: {
             'Accept': 'application/xml',
+            ...(batch ? { 'Content-Type': 'application/xml' } : {}),
             'X-Requested-With': 'OpenIntegrationEngine-WebAdmin'
         },
         credentials: 'same-origin'
     }, { ...opts, raw: true });
+    return nativeXmlText(xml);
+}
+
+function nativeXmlText(xml: string): string {
+    // ObjectXMLSerializer retries cyclic graphs in reference mode after writing
+    // this delimiter. The same bytes inside CDATA, comments or PIs are data.
+    const restart = '|__>==INVALID==<__|';
+    if (xml.includes(restart)) {
+        for (const token of xml.matchAll(/<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE\b|\|__>==INVALID==<__\|/g)) {
+            if (token[0] === '<!DOCTYPE') break;
+            if (token[0] === restart) return xml.slice(token.index + restart.length);
+        }
+    }
+    return xml;
 }
 
 export function postXml(path: string, xml: string, params?: QueryParams): Promise<Json> {
@@ -388,22 +413,18 @@ export function putXml(path: string, xml: string, params?: QueryParams): Promise
 /** Read tag names as exact text from a tag set or channel export. */
 function parseChannelTagsXml(xml: string, channelId?: string): ChannelTag[] {
     const invalid = () => new Error('Engine returned invalid channel tag XML');
-    if (!String(xml || '').trim()) throw invalid();
-    const doc = new DOMParser().parseFromString(String(xml), 'application/xml');
-    const root = doc.documentElement;
-    if (doc.doctype || !root || root.tagName !== (channelId ? 'channel' : 'set')
-        || doc.getElementsByTagNameNS('http://www.mozilla.org/newlayout/xml/parsererror.xml', 'parsererror').length
-        || doc.getElementsByTagNameNS('http://www.w3.org/1999/xhtml', 'parsererror').length) {
+    let root: Element;
+    try {
+        root = parseMessageDocument(xml).documentElement;
+    } catch {
         throw invalid();
     }
+    if (root.tagName !== (channelId ? 'channel' : 'set')) throw invalid();
     const child = (node: Element, tag: string) => Array.from(node.children).find(c => c.tagName === tag);
     const text = (node: Element, tag: string) => child(node, tag)?.textContent ?? '';
     const container = channelId ? root.querySelector(':scope > exportData > channelTags') : root;
     if (!container || (channelId && text(root, 'id') !== channelId)) throw invalid();
-    const seen = new Set<string>();
-    return Array.from(container.children).map(node => {
-        if (node.tagName !== 'channelTag' || !text(node, 'id') || !text(node, 'name') || seen.has(text(node, 'id'))) throw invalid();
-        seen.add(text(node, 'id'));
+    return channelTagElements(container).map(node => {
         const ids = Array.from(child(node, 'channelIds')?.children ?? []).map(id => id.textContent ?? '');
         const tag: OieObject = { id: text(node, 'id'), name: text(node, 'name'), channelIds: ids.length ? { string: ids } : '' };
         const color = child(node, 'backgroundColor');
@@ -417,7 +438,7 @@ function parseChannelTagsXml(xml: string, channelId?: string): ChannelTag[] {
 
 export function del(path: string, params?: QueryParams, opts?: RequestOptions): Promise<Json> {
     return send(BASE + path + qs(params), {
-        method: 'DELETE', headers: headers(), credentials: 'same-origin'
+        method: 'DELETE', headers: headers(undefined, opts?.accept), credentials: 'same-origin'
     }, opts);
 }
 
@@ -481,16 +502,16 @@ export interface UsersApi {
 
 export interface ChannelsApi {
     list(channelIds?: string | string[], pollingOnly?: boolean): Promise<WireChannel[]>;
-    /** Returns the RAW engine shape (see `WireChannel`) — read destinations via `destinationsOf`. */
-    get(channelId: string): Promise<WireChannel>;
+    /** Returns the raw engine shape, or null when the engine returns no channel. */
+    get(channelId: string, captureXml?: (xml: string) => void): Promise<WireChannel | null>;
     tags(channelId: string): Promise<ChannelTag[]>;
-    create(channel: WireChannel | Channel | OieObject): Promise<Json>;
+    create(channel: WireChannel | Channel | OieObject | string): Promise<Json>;
     /**
      * `override=false` enables the engine's Swing-parity conflict check: the save
      * is rejected (body "false") when the channel changed after `startEdit` (when
      * the user opened it for editing). Callers prompt, then retry override=true.
      */
-    update(channelId: string, channel: WireChannel | Channel | OieObject, override?: boolean, startEdit?: Date | string): Promise<Json>;
+    update(channelId: string, channel: WireChannel | Channel | OieObject | string, override?: boolean, startEdit?: Date | string): Promise<Json>;
     remove(channelId: string): Promise<Json>;
     /** Map of channel id → name. */
     idsAndNames(): Promise<OieObject>;
@@ -527,7 +548,7 @@ export interface StatusApi {
 export interface StatisticsApi {
     list(channelIds?: string | string[], includeUndeployed?: boolean): Promise<ChannelStatistics[]>;
     one(channelId: string): Promise<ChannelStatistics>;
-    /** Map of channelId → metaDataIds to clear (empty/null array clears the whole channel). */
+    /** Map of channelId → metadata IDs. Null selects the channel counter row, 0 the source, and positive IDs the destinations. A null or empty list selects only the channel row. */
     clear(
         channelIdsToConnectors: Record<string, Array<number | null> | null>,
         received?: boolean,
@@ -560,7 +581,7 @@ export interface MessagesApi {
         channelId: string,
         rawData: string,
         destinationMetaDataIds?: number[] | null,
-        sourceMapEntries?: string[]
+        sourceMapEntries?: string[] | { entry: OieObject[] }
     ): Promise<Json>;
     reprocess(
         channelId: string,
@@ -752,83 +773,103 @@ const hasResponseName = (value: Json, test: (key: Json) => boolean, parent = '')
     : !!value && typeof value === 'object' && Object.entries(value).some(([key, child]) =>
         responseName(key, parent) && test(child) || hasResponseName(child, test, key));
 
-// Only ambiguous JSON names need an additional XML read. Reject a changed
-// snapshot instead of combining a newer response name with an older channel.
-async function restoreResponseNames(channel: Json): Promise<Json> {
-    if (!hasResponseName(channel, value => typeof value !== 'string')) return channel;
-    const root = parseMessageDocument(await getXml(`/channels/${enc(channel.id)}`)).documentElement;
-    const direct = (node: Element, tag: string) => Array.from(node.children).find(child => child.tagName === tag);
-    const stamp = root.querySelector(':scope > exportData > metadata > lastModified > time')?.textContent;
-    if (root.tagName !== 'channel' || direct(root, 'id')?.textContent !== String(channel.id)
-        || direct(root, 'revision')?.textContent !== String(channel.revision)
-        || (stamp ?? '') !== String(channel.exportData?.metadata?.lastModified?.time ?? '')) {
-        throw new Error('Channel changed while reading response names. Reload the channel and retry.');
-    }
-    const restored = cloneJson(channel);
-    const patch = (value: Json, node: Element) => {
-        if (!value || typeof value !== 'object') return;
-        for (const [key, child] of Object.entries(value)) {
-            const nodes = Array.from(node.children).filter(item => item.tagName === key);
-            if (responseName(key, node.tagName)) {
-                if (nodes.length !== 1 || nodes[0].children.length || nodes[0].hasAttribute('reference')) {
-                    throw new Error('Engine returned invalid response name XML.');
-                }
-                value[key] = nodes[0].textContent ?? '';
-            } else (Array.isArray(child) ? child : [child]).forEach((item, index) => {
-                if (nodes[index]) patch(item, nodes[index]);
-            });
-        }
-    };
-    patch(restored, root);
-    if (hasResponseName(restored, value => typeof value !== 'string')) throw new Error('Engine returned incomplete response name XML.');
-    return restored;
-}
-
-async function readChannels(path: string, params?: QueryParams, list = false): Promise<Json> {
-    const assertSession = captureEngineSession();
-    const value = await get(path, params);
-    assertSession();
-    const result = list ? await Promise.all(asList<WireChannel>(value, 'channel').map(restoreResponseNames)) : await restoreResponseNames(value);
-    assertSession();
-    return result;
+// Preserve native character references wherever they occur in a channel,
+// including scripts and extension settings carried through an unrelated edit.
+function needsNativeXml(value: Json): boolean {
+    if (typeof value === 'string') return requiresXStreamCharacterReferences(value);
+    return value != null && typeof value === 'object' && (orderedXStreamChildren.has(value) || Object.values(value).some(needsNativeXml));
 }
 
 function channelWire(channel: Json): { body: Json; options: WriteOptions } {
-    const body = oie.encodeChannelTemplates(cloneJson(channel));
+    const body = typeof channel === 'string' ? parseChannelXml(channel) : oie.encodeChannelTemplates(cloneJson(channel));
     if (hasResponseName(body, value => typeof value === 'string' && /[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/u.test(value))) {
         throw new Error('This response name contains a character the engine cannot reload. Choose a different response name.');
     }
-    if (!hasResponseName(body, value => typeof value === 'string' && value.includes('\r'))) return { body, options: { wrapKey: 'channel' } };
-    // JSON -> XML normalizes raw CR. Only these uncommon response names need
-    // an XML write; other writes stay JSON.
-    const escape = (value: Json) => {
-        const text = String(value ?? '');
-        if (/[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]/u.test(text)) throw new Error('This channel contains a character the engine cannot reload.');
-        return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;').replace(/[\t\n\r]/g, c => `&#${c.charCodeAt(0)};`);
-    };
-    const name = (key: string) => {
-        if (!/^[A-Za-z_][\w.:-]*$/.test(key)) throw new Error('Invalid channel XML field name.');
-        return key;
-    };
-    const xml = (tag: string, value: Json): string => {
-        if (Array.isArray(value)) return value.map(item => xml(tag, item)).join('');
-        const entries = value && typeof value === 'object' ? Object.entries(value) : [];
-        const attributes = entries.filter(([key]) => key.startsWith('@')).map(([key, child]) => ` ${name(key.slice(1))}="${escape(child)}"`).join('');
-        const text = value && typeof value === 'object'
-            ? entries.filter(([key]) => !key.startsWith('@')).map(([key, child]) => key === '$' ? escape(child) : xml(key, child)).join('') : escape(value);
-        return `<${name(tag)}${attributes}>${text}</${tag}>`;
-    };
-    return { body: xml('channel', body), options: { contentType: 'application/xml' } };
+    if (typeof channel === 'string') return { body: channel, options: { contentType: 'application/xml' } };
+    if (!needsNativeXml(body)) return { body, options: { wrapKey: 'channel' } };
+    return { body: toXStreamXml('channel', body, 'channel', { allowXStreamCharacterReferences: true }),
+        options: { contentType: 'application/xml' } };
+}
+
+// Structured cloning preserves own keys but gives dictionaries Object.prototype.
+// Restore the same XStream maps returned by the native reader, one batch at a time.
+function restoreChannelMaps(channels: WireChannel[]): void {
+    const pending: object[] = [...channels];
+    while (pending.length) {
+        const value = pending.pop()!;
+        if (!Array.isArray(value)) Object.setPrototypeOf(value, null);
+        for (const child of Object.values(value)) {
+            if (child !== null && typeof child === 'object') pending.push(child);
+        }
+    }
+}
+
+const CHANNEL_LIST_WORKER_IDLE_TIMEOUT_MS = 10_000;
+
+async function readChannelListInWorker(xml: string): Promise<WireChannel[] | null> {
+    let worker: Worker;
+    try {
+        worker = new Worker(new URL('../vendor/channel-list.worker.js', import.meta.url));
+    } catch {
+        return null;
+    }
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await new Promise<WireChannel[] | null>((resolve, reject) => {
+            const channels: WireChannel[] = [];
+            // A stalled script request may never report an error. Each batch
+            // extends the deadline so large inventories can keep decoding.
+            const restartIdleTimer = () => {
+                clearTimeout(idleTimer);
+                idleTimer = setTimeout(() => resolve(null), CHANNEL_LIST_WORKER_IDLE_TIMEOUT_MS);
+            };
+            worker.onmessage = ({ data }: MessageEvent<WireChannel[] | string | null>) => {
+                if (data === null) resolve(channels);
+                else if (typeof data === 'string') reject(new Error(data));
+                else {
+                    restoreChannelMaps(data);
+                    channels.push(...data);
+                    restartIdleTimer();
+                }
+            };
+            worker.onerror = event => {
+                event.preventDefault();
+                resolve(null);
+            };
+            worker.onmessageerror = () => reject(new Error('Could not read the channel list.'));
+            restartIdleTimer();
+            worker.postMessage(xml);
+        });
+    } finally {
+        clearTimeout(idleTimer);
+        worker.terminate();
+    }
 }
 
 export const channels: ChannelsApi = {
-    list: (channelIds, pollingOnly) =>
-        readChannels('/channels', { channelId: channelIds, pollingOnly }, true),
+    async list(channelIds, pollingOnly) {
+        const assertSession = captureEngineSession();
+        const xml = await getXml('/channels', { channelId: channelIds, pollingOnly });
+        assertSession();
+        if (!xml) return [];
+        // Small reads and unavailable workers use the same native parser.
+        if (xml.length <= 32 * 1024 || typeof Worker === 'undefined') return parseChannelListXml(xml);
+        const channels = await readChannelListInWorker(xml);
+        assertSession();
+        return channels ?? parseChannelListXml(xml);
+    },
     // Transformer templates are base64-wrapped on the wire (engine
     // Base64StringConverter); decode on read and re-encode a clone on write so
     // the in-memory channel keeps plain-text templates. See oie.ts.
-    get: (channelId) => readChannels(`/channels/${enc(channelId)}`).then(c => oie.decodeChannelTemplates(c)),
+    async get(channelId, captureXml) {
+        const assertSession = captureEngineSession();
+        const xml = await getXml(`/channels/${enc(channelId)}`);
+        assertSession();
+        if (!xml) return null;
+        const channel = oie.decodeChannelTemplates(parseChannelXml(xml));
+        captureXml?.(xml);
+        return channel;
+    },
     tags: (channelId) => getXml(`/channels/${enc(channelId)}`).then(xml => parseChannelTagsXml(xml, channelId)),
     create: (channel) => {
         const { body, options } = channelWire(channel);
@@ -853,11 +894,28 @@ export const channels: ChannelsApi = {
     setInitialState: (channelId, state) => post(`/channels/${enc(channelId)}/initialState/${state}`)
 };
 
+function engineFormPart(root: string, value: Json): Blob {
+    if (needsNativeXml(value)) {
+        const xml = toXStreamXml(root, value, 'backup', { allowXStreamCharacterReferences: true });
+        return new Blob([xml], { type: 'application/xml' });
+    }
+    return new Blob([stringifyEngineJson({ [root]: value })], { type: 'application/json' });
+}
+
 export const channelGroups: ChannelGroupsApi = {
-    list: () => get('/channelgroups').then(v => asList<ChannelGroup>(v, 'channelGroup')),
+    list: async () => {
+        const root = parseMessageDocument(await getXml('/channelgroups')).documentElement;
+        const groups = root.tagName === 'channelGroup' ? [root] : [...root.children];
+        if ((root.tagName !== 'channelGroup' && root.tagName !== 'list')
+            || groups.some(group => group.tagName !== 'channelGroup' || !group.querySelector(':scope > id')?.textContent)) {
+            throw new Error('Engine returned invalid channel group XML.');
+        }
+        return groups.map(group => readXStreamElement(group, (node, value) =>
+            node.parentElement === group && node.tagName === 'revision' ? Number(value) : channelScalar(node, value)) as ChannelGroup);
+    },
     bulkUpdate: (groups, removedIds = [], override = false) => {
         const form = new FormData();
-        form.append('channelGroups', new Blob([stringifyEngineJson({ set: { channelGroup: groups } })], { type: 'application/json' }));
+        form.append('channelGroups', engineFormPart('set', { channelGroup: groups }));
         form.append('removedChannelGroupIds', new Blob([stringifyEngineJson({ set: { string: removedIds } })], { type: 'application/json' }));
         return post('/channelgroups/_bulkUpdate', form, { params: { override } });
     }
@@ -904,9 +962,8 @@ export const statistics: StatisticsApi = {
         // Serialize Map<String, List<Integer>> as XStream's native XML — JSON
         // can't unambiguously express a list element of null. A plain
         // {id: null} object 500s, and a NULL list NPEs the donkey layer (it
-        // iterates the list). A list of [null] targets metaDataId=null, which
-        // the DAO maps to resetChannelStatistics (clears the whole channel) —
-        // exactly what the Swing client sends.
+        // iterates the list). A <null/> list item selects only the channel
+        // counter row. To include connector rows, send their IDs as well.
         const esc = (s: string | number | null) => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] as string));
         const entries = Object.entries(channelIdsToConnectors).map(([channelId, metaDataIds]) => {
             const ids = Array.isArray(metaDataIds) && metaDataIds.length ? metaDataIds : [null];
@@ -970,20 +1027,27 @@ export const messages: MessagesApi = {
         }),
     processNew: (channelId, rawData, destinationMetaDataIds, sourceMapEntries) => {
         const sourceMap = new Map<string, string>();
-        for (const entry of sourceMapEntries || []) {
+        for (const entry of Array.isArray(sourceMapEntries) ? sourceMapEntries : []) {
             const separator = entry.indexOf('=');
             if (separator > 0) sourceMap.set(entry.slice(0, separator).trim(), entry.slice(separator + 1));
         }
         // Swing's existing RawMessage endpoint distinguishes null (all deployed
         // destinations) from an empty collection (source only). Omit the null
         // field: an empty XML/JSON collection would instead select no destinations.
-        return post(`/channels/${enc(channelId)}/messagesWithObj`, {
+        const body = {
             rawData, binary: false, overwrite: false, imported: false,
             ...(destinationMetaDataIds === null ? {} : {
                 destinationMetaDataIds: { '@class': 'list', int: destinationMetaDataIds || [] }
             }),
-            sourceMap: { '@class': 'map', entry: [...sourceMap].map(([key, value]) => ({ string: [key, value] })) }
-        }, { wrapKey: 'com.mirth.connect.donkey.model.message.RawMessage' });
+            sourceMap: { '@class': 'map', entry: sourceMapEntries && !Array.isArray(sourceMapEntries)
+                ? sourceMapEntries.entry : [...sourceMap].map(([key, value]) => ({ string: [key, value] })) }
+        };
+        const path = `/channels/${enc(channelId)}/messagesWithObj`;
+        const root = 'com.mirth.connect.donkey.model.message.RawMessage';
+        if (sourceMapEntries && !Array.isArray(sourceMapEntries) && needsNativeXml(body)) {
+            return postXml(path, toXStreamXml(root, body, 'message', { allowXStreamCharacterReferences: true }));
+        }
+        return post(path, body, { wrapKey: root });
     },
     reprocess: (channelId, messageId, replace = false, filterDestinations = false, metaDataIds = []) =>
         post(`/channels/${enc(channelId)}/messages/${enc(messageId)}/_reprocess`, null, {
@@ -1121,12 +1185,10 @@ export const codeTemplates: CodeTemplatesApi = {
         put('/codeTemplateLibraries', { codeTemplateLibrary: libraries }, { wrapKey: 'list', params: { override } }),
     bulkUpdate: (libraries, updatedCodeTemplates = [], removedLibraryIds = [], removedCodeTemplateIds = [], override = true) => {
         const form = new FormData();
-        const part = (name: string, value: any) =>
-            form.append(name, new Blob([stringifyEngineJson(value)], { type: 'application/json' }));
-        part('libraries', { list: { codeTemplateLibrary: libraries } });
-        part('updatedCodeTemplates', { list: { codeTemplate: updatedCodeTemplates } });
-        part('removedLibraryIds', { set: { string: removedLibraryIds } });
-        part('removedCodeTemplateIds', { set: { string: removedCodeTemplateIds } });
+        form.append('libraries', engineFormPart('list', { codeTemplateLibrary: libraries }));
+        form.append('updatedCodeTemplates', engineFormPart('list', { codeTemplate: updatedCodeTemplates }));
+        form.append('removedLibraryIds', engineFormPart('set', { string: removedLibraryIds }));
+        form.append('removedCodeTemplateIds', engineFormPart('set', { string: removedCodeTemplateIds }));
         return post('/codeTemplateLibraries/_bulkUpdate', form, { params: { override } });
     }
 };

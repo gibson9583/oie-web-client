@@ -97,6 +97,8 @@ catch {
     process.exit(0);
 }
 
+await import('./build-channel-list-worker.mjs');
+
 // Bare specifier -> entry that re-exports it. Add future core-imported deps here.
 const VENDOR = {
     // js-beautify is CJS; import the module object and re-export its members as

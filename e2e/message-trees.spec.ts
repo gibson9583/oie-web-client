@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
-import { makeChannel } from './connector-fixtures.js';
+import { fixtureDestinations, makeChannel } from './connector-fixtures.js';
 
 const MAPPER = 'com.mirth.connect.plugins.mapper.MapperStep';
 const BUILDER = 'com.mirth.connect.plugins.messagebuilder.MessageBuilderStep';
@@ -190,7 +190,7 @@ for (const connectorId of [0, 1]) {
         await page.getByRole('textbox', { name: 'Inbound Template', exact: true }).fill(template);
         await page.getByRole('button', { name: 'Save Channel', exact: true }).click();
         await expect.poll(() => writes.length).toBe(1);
-        const saved = connectorId ? writes[0].destinationConnectors.connector[0] : writes[0].sourceConnector;
+        const saved = connectorId ? fixtureDestinations(writes[0])[0] : writes[0].sourceConnector;
         expect(Buffer.from(saved.transformer.inboundTemplate.$, 'base64').toString('utf8')).toBe(template);
         expect(Buffer.from(saved.transformer.outboundTemplate.$, 'base64').toString('utf8')).toBe(OUTBOUND);
         expect(saved.filter.elements[RULE][0]).toMatchObject({ field: accessor, condition: 'EXISTS' });

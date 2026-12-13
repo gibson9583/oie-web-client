@@ -26,7 +26,8 @@ import { h, modal, toast, taskButton, icon } from '../core/ui.js';
 import { destinationMappingsFor } from '../core/mappings.js';
 import { createCodeEditor } from '../core/codeeditor.js';
 import * as api from '../core/api.js';
-import { getPath, setPath, mapEntries, writeMapEntries, asBool, postConnectorProperties, successToast, apiErrorMessage } from './forms.js';
+import { CharsetSelect, HTTP_SENDER_CHARSETS } from './charset-select.js';
+import { CHARSETS, getPath, setPath, mapEntries, writeMapEntries, asBool, postConnectorProperties, successToast, apiErrorMessage } from './forms.js';
 let mappingContext;
 const getMappingContext = () => mappingContext ??= React.createContext(null);
 export function ConnectorMappingProvider({ channel, connector, children }) {
@@ -351,6 +352,10 @@ function FieldRow({ properties, field, onChange, repaint }) {
             control = (React.createElement(NumericTemplatableInput, { value: value, dataFkey: f.key, placeholder: f.placeholder, width: f.width || DEFAULT_WIDTHS.number, textWidth: f.textWidth || DEFAULT_WIDTHS.text, disabled: disabled, templatable: f.templatable, numeric: f.numeric, step: f.step, min: f.min, max: f.max, onChange: (v) => set(v) }));
             break;
         case 'select':
+            if (f.options === CHARSETS || f.options === HTTP_SENDER_CHARSETS) {
+                control = React.createElement(CharsetSelect, { value: value, "data-fkey": f.key, style: inputStyle, disabled: disabled, isSender: f.options === HTTP_SENDER_CHARSETS, onChange: e => set(e.target.value) });
+                break;
+            }
             control = (React.createElement("select", { value: value ?? '', "data-fkey": f.key, style: inputStyle, disabled: disabled, onChange: (e) => set(f.numeric ? parseInt(e.target.value, 10) : e.target.value) }, (typeof f.options === 'function' ? f.options(properties) : f.options || []).map((opt, i) => {
                 const o = typeof opt === 'object' ? opt : { value: opt, label: String(opt) };
                 return React.createElement("option", { key: i, value: o.value }, o.label);
@@ -698,13 +703,36 @@ export function TransmissionModePanel({ properties, onChange }) {
     const modes = useMemo(() => platform.transmissionModes(), []);
     if (!tm.pluginPointName && modes[0])
         tm.pluginPointName = modes[0].name;
-    const modeOf = () => modes.find((m) => m.name === tm.pluginPointName);
-    const mode = modeOf();
+    const mode = modes.find((m) => m.name === tm.pluginPointName);
     const sample = mode && mode.sampleFrame ? mode.sampleFrame(tm) : '<Message Data>';
-    const openSettings = () => {
-        const m = modeOf();
-        if (m && m.openSettings)
-            m.openSettings(tm, () => { onChange(); tick(); });
+    const selectMode = (name) => {
+        const selected = modes.find((m) => m.name === name);
+        if (!selected || name === tm.pluginPointName)
+            return;
+        // The engine deserializes these fields against the selected Java class.
+        // Initialize separately so a failed plugin cannot partially change the channel.
+        const next = { pluginPointName: name };
+        if (tm['@version'] !== undefined)
+            next['@version'] = tm['@version'];
+        try {
+            selected.apply(next);
+            if (!next['@class']) {
+                // Older plugins following the SDK example supplied only framing bytes.
+                const frame = defaultFrameMode();
+                if (typeof next.startOfMessageBytes !== 'string' || typeof next.endOfMessageBytes !== 'string' ||
+                    Object.keys(next).some(key => key !== '@version' && !Object.hasOwn(frame, key))) {
+                    throw new Error('The transmission mode must set @class.');
+                }
+                next['@class'] = frame['@class'];
+            }
+        }
+        catch (e) {
+            toast(`Cannot select ${selected.label}: ${apiErrorMessage(e)}`, 'error');
+            return;
+        }
+        properties.transmissionModeProperties = next;
+        onChange();
+        tick();
     };
     return (React.createElement("div", { className: "mb-4" },
         React.createElement("div", { className: "cform" },
@@ -714,15 +742,12 @@ export function TransmissionModePanel({ properties, onChange }) {
                     React.createElement("label", { className: "cform-label" }, "Transmission Mode:"),
                     React.createElement("div", { className: "cform-control" },
                         React.createElement("div", { className: "flex gap-1.5 items-center" },
-                            React.createElement("select", { value: tm.pluginPointName, className: "w-[162px]", onChange: (e) => {
-                                    tm.pluginPointName = e.target.value;
-                                    const m = modeOf();
-                                    if (m && m.apply)
-                                        m.apply(tm);
-                                    onChange();
-                                    tick();
-                                } }, modes.map((m) => React.createElement("option", { key: m.name, value: m.name }, m.label))),
-                            mode && mode.openSettings && (React.createElement("button", { type: "button", className: "icon-btn", title: "Transmission Mode Settings", onClick: openSettings },
+                            React.createElement("select", { value: tm.pluginPointName, className: "w-[162px]", onChange: (e) => selectMode(e.target.value) },
+                                !mode && tm.pluginPointName && (React.createElement("option", { value: tm.pluginPointName, disabled: true },
+                                    tm.pluginPointName,
+                                    " (unavailable)")),
+                                modes.map((m) => React.createElement("option", { key: m.name, value: m.name }, m.label))),
+                            mode && mode.openSettings && (React.createElement("button", { type: "button", className: "icon-btn", title: "Transmission Mode Settings", onClick: () => mode.openSettings?.(tm, () => { onChange(); tick(); }) },
                                 React.createElement(Icon, { name: "settings" }))))),
                     React.createElement("label", { className: "cform-label" }, "Sample Frame:"),
                     React.createElement("div", { className: "cform-control" },

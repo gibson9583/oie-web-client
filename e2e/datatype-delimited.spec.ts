@@ -1,12 +1,12 @@
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
-import { makeChannel } from './connector-fixtures.js';
-import type { Page } from '@playwright/test';
+import { fixtureDestinations, makeChannel } from './connector-fixtures.js';
+import type { Page, Request } from '@playwright/test';
 
 const PKG = 'com.mirth.connect.plugins.datatypes.delimited';
 const properties = (widths: any = null, names: any = null) => ({
     '@class': `${PKG}.DelimitedDataTypeProperties`, '@version': '4.6.0', future: { keep: 'unknown' },
-    serializationProperties: { '@class': `${PKG}.DelimitedSerializationProperties`, '@version': '4.6.0', columnDelimiter: ',', recordDelimiter: '\\n', columnWidths: widths, columnNames: names, quoteToken: '"', quoteEscapeToken: '\\', escapeWithDoubleQuote: true, numberedRows: false, ignoreCR: true, future: 17 },
+    serializationProperties: { '@class': `${PKG}.DelimitedSerializationProperties`, '@version': '4.6.0', columnDelimiter: ',', recordDelimiter: '\\n', columnWidths: widths, columnNames: names, quoteToken: '"', quoteEscapeToken: '\\', escapeWithDoubleQuote: true, numberedRows: false, ignoreCR: true, future: '17' },
     deserializationProperties: { '@class': `${PKG}.DelimitedDeserializationProperties`, '@version': '4.6.0', columnDelimiter: ',', recordDelimiter: '\\n', columnWidths: widths, quoteToken: '"', quoteEscapeToken: '\\', escapeWithDoubleQuote: true },
 });
 function fixture() {
@@ -24,15 +24,13 @@ function fixture() {
 async function setup(page: Page, channel = fixture(), surface = 'edit') {
     let server = structuredClone(channel);
     const writes: any[] = [];
-    await mockEngine(page, { [`GET /channels/${channel.id}`]: { channel: server } });
-    await page.route(url => url.pathname === `/api/channels/${channel.id}`, async route => {
-        if (route.request().method() === 'PUT') {
-            server = JSON.parse(route.request().postData()!).channel;
+    await mockEngine(page, {
+        [`GET /channels/${channel.id}`]: () => ({ channel: server }),
+        [`PUT /channels/${channel.id}`]: (request: Request) => {
+            server = request.postDataJSON().channel;
             writes.push(structuredClone(server));
-            return route.fulfill({ status: 200, contentType: 'text/plain', body: 'true' });
+            return true;
         }
-        if (route.request().method() === 'GET') return route.fulfill({ status: 200, json: { channel: server } });
-        return route.fallback();
     });
     await page.goto(`/channels/${channel.id}/${surface}`);
     return writes;
@@ -58,7 +56,7 @@ test('Delimited defaults omit arrays and a save repairs legacy null/empty arrays
     await expect(modal.getByLabel('Column Widths', { exact: true }).first()).toHaveValue('');
     await modal.getByRole('button', { name: 'OK', exact: true }).click();
     await save(page, writes, 1);
-    for (const connector of [writes[0].sourceConnector, writes[0].destinationConnectors.connector[0]]) {
+    for (const connector of [writes[0].sourceConnector, fixtureDestinations(writes[0])[0]]) {
         for (const transformer of [connector.transformer, connector.responseTransformer].filter(Boolean)) {
             for (const side of ['inbound', 'outbound']) {
                 const props = transformer[`${side}Properties`];
@@ -68,7 +66,7 @@ test('Delimited defaults omit arrays and a save repairs legacy null/empty arrays
             }
         }
     }
-    expect(writes[0].destinationConnectors.connector[0].responseTransformer.inboundProperties.future).toEqual({ keep: 'unknown' });
+    expect(fixtureDestinations(writes[0])[0].responseTransformer.inboundProperties.future).toEqual({ keep: 'unknown' });
 });
 
 test('Delimited lists preserve singleton/array wire shapes, cancel edits, and omit cleared lists', async ({ page }) => {
@@ -98,13 +96,13 @@ test('Delimited lists preserve singleton/array wire shapes, cancel edits, and om
     expect(sent.serializationProperties).not.toHaveProperty('columnWidths');
     expect(sent.serializationProperties).not.toHaveProperty('columnNames');
     expect(sent.future).toEqual({ keep: 'unknown' });
-    expect(sent.serializationProperties.future).toBe(17);
+    expect(sent.serializationProperties.future).toBe('17');
 });
 
-test('engine JSON literals for true/false/null column names stay valid and save as strings', async ({ page }) => {
+test('engine true/false/null column names stay valid and save as strings', async ({ page }) => {
     const channel = fixture();
-    channel.sourceConnector.transformer.inboundProperties = properties(null, { string: [true, false, null, 'normal'] });
-    channel.sourceConnector.transformer.outboundProperties = properties(null, { string: true });
+    channel.sourceConnector.transformer.inboundProperties = properties(null, { string: ['true', 'false', 'null', 'normal'] });
+    channel.sourceConnector.transformer.outboundProperties = properties(null, { string: 'true' });
     const writes = await setup(page, channel);
     const modal = await dialog(page);
     const names = modal.getByLabel('Column Names', { exact: true });
@@ -187,7 +185,7 @@ test('partial bulk ignores disabled invalid outbound lists while applying valid 
     await modal.getByRole('button', { name: 'OK', exact: true }).click();
     await expect(modal).toHaveCount(0);
     await save(page, writes, 1);
-    for (const connector of [writes[0].sourceConnector, writes[0].destinationConnectors.connector[0]]) {
+    for (const connector of [writes[0].sourceConnector, fixtureDestinations(writes[0])[0]]) {
         expect(connector.transformer.inboundProperties.serializationProperties.columnWidths).toEqual({ int: [5, 3] });
         expect(connector.transformer.outboundProperties.deserializationProperties).not.toHaveProperty('columnWidths');
         expect(connector.transformer.outboundProperties.future).toEqual({ keep: 'unknown' });
@@ -233,8 +231,8 @@ for (const surface of ['transformer/0', 'transformer/1', 'response/1']) {
         await modal.getByRole('button', { name: 'OK', exact: true }).click();
         await page.getByRole('button', { name: 'Back to Channel', exact: true }).click();
         await save(page, writes, 1);
-        const connector = surface === 'transformer/0' ? writes[0].sourceConnector : writes[0].destinationConnectors.connector[0];
+        const connector = surface === 'transformer/0' ? writes[0].sourceConnector : fixtureDestinations(writes[0])[0];
         const target = surface.startsWith('response') ? connector.responseTransformer : connector.transformer;
-        expect(target.inboundProperties.serializationProperties).toMatchObject({ columnWidths: { int: [5, 3] }, columnNames: { string: ['first', 'second'] }, future: 17 });
+        expect(target.inboundProperties.serializationProperties).toMatchObject({ columnWidths: { int: [5, 3] }, columnNames: { string: ['first', 'second'] }, future: '17' });
     });
 }

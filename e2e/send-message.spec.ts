@@ -34,6 +34,30 @@ test('F06: repeated submission while processing sends one message', async ({ pag
     expect(sends).toBe(1);
 });
 
+test('manual send trims new source-map names and detects duplicates after trimming', async ({ page }) => {
+    let submitted: any;
+    await mockEngine(page, { 'POST /channels/c-started/messagesWithObj': (req: any) => {
+        submitted = req.postDataJSON()['com.mirth.connect.donkey.model.message.RawMessage'];
+        return { long: 1 };
+    } });
+    await page.goto('/messages/c-started');
+    await page.getByRole('button', { name: 'Send Message', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+    const table = dialog.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Variable' }) });
+    for (const key of ['  padded  ', 'padded']) {
+        await dialog.getByRole('button', { name: 'New', exact: true }).click();
+        await table.getByRole('row').last().getByRole('textbox').first().fill(key);
+    }
+    await dialog.getByRole('button', { name: 'Process Message' }).click();
+    await expect(page.getByText('Source map variable names must be unique')).toBeVisible();
+    expect(submitted).toBeUndefined();
+    await page.getByRole('dialog', { name: 'Warning' }).getByRole('button', { name: 'Close', exact: true }).last().click();
+    await table.getByRole('row').last().getByRole('textbox').first().fill('   ');
+    await dialog.getByRole('button', { name: 'Process Message' }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(submitted.sourceMap.entry).toEqual([{ string: ['padded', ''] }]);
+});
+
 test('F07: failed discovery blocks sending and Retry recovers the explicit destinations', async ({ page }) => {
     await page.route('**/vendor/monaco/**', route => route.abort());
     await mockEngine(page);

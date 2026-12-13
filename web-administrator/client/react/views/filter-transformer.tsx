@@ -2,8 +2,9 @@ import { ElementType, isElementEnabled } from '../../core/element-types.js';
 import { isNewChannelDraft, loadChannelForEdit } from '../../core/channel-save.js';
 import { loadErrorMessage } from '../load-error.js';
 import { channelDependencyState } from '../../core/channel-dependencies.js';
-import { persistChannelEdits, channelSessionActive } from '../channel-persistence.js';
+import { persistChannelEdits, notifyChannelSaved, channelSessionActive } from '../channel-persistence.js';
 import { withEditorSave } from '../save-lock.js';
+import { channelEditorOrigin } from '../channel-editor-return.js';
 import { parseFilterTransformerImport, normalizeImportTypes, alignDestinationTypes, updateImportedAttachmentHandler, normalizeImportedElementTypes } from './editor-import.js';
 /*
  * Filter / Transformer / Response Transformer editor — parity with the Swing
@@ -70,7 +71,8 @@ import { ViewTasks, mountReact } from '../mount.jsx';
 import { PluginSlot } from '../plugin-slot.jsx';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
 import { RailPane, TaskButton, SegPill, useSideCollapse, CollapsedSideStrip, SideCollapseButton } from '../ui.jsx';
-import { TreeTable } from '../tree-table.jsx';
+import { branchKeys, jsonTree, messageRows, xmlTree } from '../message-tree-model.js';
+import { MessageTree, MessageTreeFilter } from '../message-tree.jsx';
 import { Icon } from '../bridges.jsx';
 import { usePaletteContext } from '../palette-context.js';
 
@@ -290,75 +292,6 @@ function accessorDragProps(dragRef: AccessorDragRef, getText: AccessorText, addT
     };
 }
 
-/* ---- message tree models (pure) ----------------------------------------------- */
-
-function escapeKey(key: any) {
-    return String(key).replace(/\\/g, '\\\\').replace(/'/g, '\\\'').replace(/[\r\n\u2028\u2029]/g,
-        ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
-}
-
-function repeatedPositions<T>(siblings: T[], keyOf: (sibling: T) => string) {
-    const groups = new Map<string, T[]>();
-    for (const sibling of siblings) {
-        const key = keyOf(sibling);
-        const group = groups.get(key);
-        if (group) group.push(sibling);
-        else groups.set(key, [sibling]);
-    }
-    const positions = new Map<T, number>();
-    for (const group of groups.values()) {
-        if (group.length > 1) group.forEach((sibling, i) => positions.set(sibling, i));
-    }
-    return positions;
-}
-
-function position(index?: number) {
-    return index === undefined ? '' : `[${index}]`;
-}
-
-function xmlElementNode(element: Element, accessor: string, suffix: string, descriptions: Record<string, string> | null,
-    wildcardBranch = false) {
-    const children: any[] = [];
-    const attributes = [...element.attributes];
-    // Stock Rhino's underlying XML DOM enumerates attributes by qualified name.
-    const ordinary = attributes.filter(attr => attr.name !== 'xmlns' && attr.prefix !== 'xmlns');
-    const attrPositions = repeatedPositions(ordinary.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
-        attr => attr.localName);
-    for (const attr of attributes) {
-        let part: string;
-        const declaration = attr.name === 'xmlns' || attr.prefix === 'xmlns';
-        if (declaration) {
-            part = `.namespace('${attr.prefix ? escapeKey(attr.localName) : ''}')`;
-        } else if (attr.prefix) {
-            part = `.@*::['${escapeKey(attr.localName)}']` + position(attrPositions.get(attr));
-        } else part = `['@${escapeKey(attr.name)}']`;
-        children.push({
-            label: `@${attr.name}`, name: `@${attr.name}`, desc: '', value: attr.value,
-            accessor: accessor + part + suffix, declaration, wildcard: !!attr.prefix, attribute: true, children: []
-        });
-    }
-    const childElements = [...element.children];
-    const exactPositions = repeatedPositions(childElements, child => (child.namespaceURI ?? '') + '\0' + child.localName);
-    const wildcardPositions = repeatedPositions(childElements, child => child.localName);
-    for (const child of childElements) {
-        // Swing starts wildcarding descendants at a non-root default namespace
-        // declaration. A prefixed element alone does not change its descendants.
-        const childBranch = wildcardBranch || child.hasAttribute('xmlns');
-        const wildcard = childBranch || !!child.prefix;
-        const key = `['${escapeKey(child.localName)}']`;
-        const index = exactPositions.get(child);
-        const part = wildcard ? '.*::' + key + position(wildcardPositions.get(child)) : key + position(index);
-        const node = xmlElementNode(child, accessor + part, suffix, descriptions, childBranch);
-        node.wildcard = wildcard;
-        if (index !== undefined) node.index = index;
-        children.push(node);
-    }
-    const text = childElements.length ? null : (element.textContent ?? '');
-    const desc = descriptions && Object.hasOwn(descriptions, element.tagName) ? descriptions[element.tagName] : '';
-    const label = desc ? `${element.tagName} (${desc})` : element.tagName;
-    return { label, name: element.tagName, desc, value: text, accessor: accessor + suffix, children } as any;
-}
-
 type TreeAccessorSource = { accessor: string; declaration?: boolean; wildcard?: boolean; attribute?: boolean };
 
 function treeMessageSegment(source: TreeAccessorSource, ancestors: any[]): string {
@@ -383,40 +316,6 @@ function treeMessageSegment(source: TreeAccessorSource, ancestors: any[]): strin
         return '';
     }
     return target;
-}
-
-function xmlTree(text: any, varName: string, meta?: any) {
-    const doc = new DOMParser().parseFromString(text, 'text/xml');
-    if (doc.getElementsByTagName('parsererror').length) throw new Error('not XML');
-    const descriptions = (meta && meta.descriptions) || null;
-    const root = xmlElementNode(doc.documentElement, varName, varName === 'msg' ? '.toString()' : '', descriptions);
-    // Label the root with the message type/version/description (e.g.
-    // "OML-O21 (2.5.1) (Laboratory Order)") while keeping its accessor.
-    if (meta && meta.root) root.label = meta.root;
-    return [root];
-}
-
-function jsonValueNode(label: any, value: any, accessor: any): any {
-    if (Array.isArray(value)) {
-        return {
-            label, name: label, desc: '', value: null, accessor,
-            children: value.map((item: any, i: number) => ({
-                ...jsonValueNode(`[${i}]`, item, `${accessor}[${i}]`), arrayIndex: i
-            }))
-        };
-    }
-    if (value && typeof value === 'object') {
-        return {
-            label, name: label, desc: '', value: null, accessor,
-            children: Object.entries(value).map(([key, val]) =>
-                jsonValueNode(key, val, `${accessor}['${escapeKey(key)}']`))
-        };
-    }
-    return { label, name: label, desc: '', value: value === null ? 'null' : String(value), accessor, children: [] };
-}
-
-function jsonTree(text: any, varName: any) {
-    return [jsonValueNode(varName, JSON.parse(text), varName)];
 }
 
 /* Steps created from a tree node's accessor — the Swing TreePanel popup
@@ -1034,72 +933,6 @@ function TemplatesTab({ target, version, connectorType, channel, commit, isFilte
    Map to Variable / Map to Message, Copy Accessor) on right-click and on its
    ⋯ button. The message root is the caption above the table. */
 
-const NO_KEYS = new Set<string>();
-
-function isEmptyNode(node: any): boolean {
-    return (node.value == null || node.value === '') && node.children.every(isEmptyNode);
-}
-
-// The component and subcomponent separators from MSH.2 (HL7 v2).
-function hl7Separators(root: any) {
-    const msh = root.children.find((c: any) => c.name === 'MSH');
-    const enc = String(msh?.children.find((c: any) => c.name === 'MSH.2')?.value || '^~\\&');
-    return { component: enc[0] || '^', subcomponent: enc[3] || '&' };
-}
-
-// Children named after their parent (PID.5 → PID.5.1) — the non-strict HL7 v2
-// layout. The strict parser names components by data type (XPN.1) instead.
-function numberedChildren(node: any) {
-    return node.children.length > 0 && node.children.every((c: any) => c.name.startsWith(`${node.name}.`));
-}
-
-// A field or component value joined with the message's own separators.
-function joinedValue(node: any, seps: any): string | null {
-    const sep = seps && numberedChildren(node) && [null, seps.component, seps.subcomponent][node.name.split('.').length - 1];
-    if (!sep) return null;
-    return node.children.map((c: any) => (c.value ?? (c.children.length ? joinedValue(c, seps) : null)) ?? '').join(sep);
-}
-
-// The non-strict HL7 v2 serializer stores every simple field as a lone `.1`
-// component. Such a field is one row that reads, drags and maps that component.
-// Segments (no dot) and strict-parser components (HD.1) keep their own rows.
-function treeRow(node: any, key: string, seps: any, top: boolean, path: TreeNamePath | null): any {
-    const only = seps && node.name.includes('.') && node.children.length === 1 ? node.children[0] : null;
-    const source = only && !only.children.length && only.name === `${node.name}.1` ? only : node;
-    const children = source === node ? node.children.map((c: any, i: number) =>
-        treeRow(c, `${key}/${i}`, seps, false, { node: c, parent: path })) : [];
-    const joined = source.value == null && source.children.length ? joinedValue(source, seps) : null;
-    const row: any = {
-        key, node, source, children, path,
-        field: node.index == null ? node.name : `${node.name}[${node.index}]`,
-        desc: node.desc || source.desc || '',
-        value: joined ?? source.value,
-        joined: joined != null,
-        empty: isEmptyNode(node),
-        group: top && children.length > 0
-    };
-    if (row.group && seps && numberedChildren(node)) row.count = { filled: children.filter((c: any) => !c.empty).length, total: children.length };
-    return row;
-}
-
-function messageRows(root: any, side: string, hl7: boolean) {
-    const seps = hl7 ? hl7Separators(root) : null;
-    const nodes = root.children.length && root.value == null ? root.children : [root];
-    return nodes.map((n: any, i: number) =>
-        treeRow(n, `${side}/${i}`, seps, true, n === root ? null : { node: n, parent: null }));
-}
-
-function branchKeys(rows: any[], out = new Set<string>()) {
-    for (const r of rows) {
-        if (r.children.length) { out.add(r.key); branchKeys(r.children, out); }
-    }
-    return out;
-}
-
-function rowText(row: any) {
-    return `${row.field} ${row.desc} ${row.value ?? ''}`.toLowerCase();
-}
-
 function copyAccessor(text: string) {
     if (!navigator.clipboard?.writeText) { toast('Clipboard unavailable', 'warn'); return; }
     navigator.clipboard.writeText(text).then(() => toast('Copied to clipboard'), () => toast('Clipboard unavailable', 'warn'));
@@ -1107,9 +940,6 @@ function copyAccessor(text: string) {
 
 function TreeSection({ side, varName, hidden, query, hideEmpty, target, dragRef, treeAccessor, onAddStep, isFilter }: any) {
     const [parse, setParse] = useState<any>({ status: 'idle' });   // idle | parsing | ready | failed | empty
-    const [collapsed, setCollapsed] = useState<Set<string>>(NO_KEYS);
-    const [filterCollapsed, setFilterCollapsed] = useState<any>({ q: '', keys: NO_KEYS });
-    const [selected, setSelected] = useState<any>(null);
 
     // Replacement imports mutate the same target while the side panel is open.
     const template = useSyncExternalStore(subscribeToChannelEdit, () => target[`${side}Template`]);
@@ -1119,8 +949,6 @@ function TreeSection({ side, varName, hidden, query, hideEmpty, target, dragRef,
     const regionLabel = `${side === 'inbound' ? 'Inbound' : 'Outbound'} message tree (${varName})`;
 
     useLayoutEffect(() => {
-        setSelected(null);
-        setFilterCollapsed({ q: '', keys: NO_KEYS });
         if (template == null || String(template).trim() === '') { setParse({ status: 'empty' }); return undefined; }
         let stale = false;
         setParse({ status: 'parsing' });
@@ -1150,23 +978,10 @@ function TreeSection({ side, varName, hidden, query, hideEmpty, target, dragRef,
             const rows = messageRows(nodes[0], side, dataType === 'HL7V2');
             const keys = branchKeys(rows);
             if (rows[0]?.node === nodes[0]) keys.delete(rows[0].key);
-            setCollapsed(keys);
-            setParse({ status: 'ready', root: nodes[0], rows });
+            setParse({ status: 'ready', root: nodes[0], rows, collapsed: keys });
         })();
         return () => { stale = true; };
     }, [template, dataType, serialization, side, varName]);
-
-    // A filter expands every match; twisties then fold that filtered view only.
-    const q = query.trim().toLowerCase();
-    const openKeys = q ? (filterCollapsed.q === q ? filterCollapsed.keys : NO_KEYS) : collapsed;
-    const updateKeys = (change: (keys: Set<string>) => void) => {
-        const next = (prev: Set<string>) => { const keys = new Set(prev); change(keys); return keys; };
-        if (q) setFilterCollapsed((prev: any) => ({ q, keys: next(prev.q === q ? prev.keys : NO_KEYS) }));
-        else setCollapsed(next);
-    };
-    const setBranches = (rows: any[], open: boolean) => updateKeys(keys => {
-        for (const key of branchKeys(rows)) { if (open) keys.delete(key); else keys.add(key); }
-    });
 
     function addFromTree(action: 'mapper' | 'builder' | 'rule', source: any, path: TreeNamePath | null, fromGrid = false) {
         const { accessor } = source;
@@ -1190,12 +1005,8 @@ function TreeSection({ side, varName, hidden, query, hideEmpty, target, dragRef,
             addFromTree(action, source, path, true);
         }
     );
-    const menuItems = (source: any, path: TreeNamePath | null, rows: any[]) => {
+    const menuItems = (source: TreeAccessorSource, path: TreeNamePath | null) => {
         const items: any[] = [];
-        if (branchKeys(rows).size) {
-            items.push({ label: 'Expand All', onClick: () => setBranches(rows, true) },
-                { label: 'Collapse All', onClick: () => setBranches(rows, false) }, '-');
-        }
         if (isFilter) {
             items.push({
                 label: 'Filter by Value', icon: 'filter',
@@ -1216,11 +1027,6 @@ function TreeSection({ side, varName, hidden, query, hideEmpty, target, dragRef,
         items.push('-', { label: 'Copy Accessor', icon: 'copy', onClick: () => copyAccessor(source.accessor) });
         return items;
     };
-    const rowMenu = (row: any, x: number, y: number) => {
-        setSelected(row);
-        contextMenu(x, y, menuItems(row.source, row.path, [row]));
-    };
-
     if (parse.status !== 'ready') {
         return (
             <section className="mt-section" style={{ display: hidden ? 'none' : undefined }} aria-label={regionLabel}>
@@ -1233,91 +1039,22 @@ function TreeSection({ side, varName, hidden, query, hideEmpty, target, dragRef,
         );
     }
 
-    const { root, rows } = parse;
-    const matches = (hideEmpty || q)
-        ? (row: any) => (!hideEmpty || !row.empty) && (!q || rowText(row).includes(q))
-        : undefined;
-    const hasNames = (function anyDesc(list: any[]): boolean {
-        return list.some((r: any) => r.desc || anyDesc(r.children));
-    })(rows);
-    const valueText = (row: any) => {
-        if (row.count) {
-            const noun = row.count.total === 1 ? 'field' : 'fields';
-            return row.count.filled === row.count.total ? `${row.count.total} ${noun}` : `${row.count.filled} of ${row.count.total} ${noun}`;
-        }
-        return row.value ?? '';
-    };
-    const columns = [
-        {
-            key: 'field', label: 'Field', tree: true,
-            render: (row: any) => <span className="mono" title={row.source.accessor}>{row.field}</span>
-        },
-        ...(hasNames ? [{ key: 'name', label: 'Name', render: (row: any) => <span title={row.desc || undefined}>{row.desc}</span> }] : []),
-        {
-            key: 'value', label: 'Sample value',
-            render: (row: any) => (
-                <span className="mt-value">
-                    <span className={'mt-text' + (row.count ? ' mt-count' : row.joined ? ' mt-joined' : '')}
-                        title={row.count ? undefined : (row.value || undefined)}>{valueText(row)}</span>
-                    <button type="button" className="mt-more" aria-label={`Actions for ${row.field}`} title="Actions"
-                        // Enter/Space press the button; the treegrid would take them as row keys.
-                        onKeyDown={(e: any) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
-                        onClick={(e: any) => {
-                            e.stopPropagation();
-                            const r = e.currentTarget.getBoundingClientRect();
-                            rowMenu(row, r.left, r.bottom + 2);
-                        }}>⋯</button>
-                </span>
-            )
-        }
-    ];
-    const rootMenu = (e: any) => {
-        e.preventDefault();
-        contextMenu(e.clientX, e.clientY, menuItems(root, null, rows));
-    };
-
+    const { root, rows, collapsed } = parse;
     return (
         <section className="mt-section" style={{ display: hidden ? 'none' : undefined }} aria-label={regionLabel}>
-            <div className="mt-root">
-                <span className="mt-root-label" title={`Drag into a script editor: ${root.accessor}`}
-                    {...dragProps(root, null)} onContextMenu={rootMenu}>
-                    {root.label !== varName ? root.label : dtLabel}
-                </span>
-                <button type="button" className="icon-btn" title="Expand All" aria-label="Expand all"
-                    onClick={() => setBranches(rows, true)}><Icon name="plus" size={14} /></button>
-                <button type="button" className="icon-btn" title="Collapse All" aria-label="Collapse all"
-                    onClick={() => setBranches(rows, false)}><Icon name="minus" size={14} /></button>
-            </div>
-            <div className="mt-table">
-                <TreeTable
-                    data={rows}
-                    columns={columns}
-                    getChildren={(row: any) => row.children}
-                    rowKey={(row: any) => row.key}
-                    rowClassName={(row: any) => [row.group ? 'group-row' : '', row.empty ? 'mt-empty' : ''].filter(Boolean).join(' ')}
-                    autoGroupRow={false}
-                    selectedKey={selected ? selected.key : null}
-                    onSelect={(row: any) => setSelected(row)}
-                    onRowContextMenu={(row: any, e: any) => { e.preventDefault(); rowMenu(row, e.clientX, e.clientY); }}
-                    rowDraggable={() => true}
-                    onRowDragStart={(row: any, e: any) => dragProps(row.source, row.path).onDragStart(e)}
-                    onRowDragEnd={() => { dragRef.current = null; }}
-                    matches={matches}
-                    collapsedKeys={openKeys}
-                    onToggleCollapse={(key: any) => updateKeys(keys => { if (keys.has(key)) keys.delete(key); else keys.add(key); })}
-                    columnsKey="ft-message-tree"
-                    columnWidths={{ field: 124, name: 150 }}
-                    pinnedKeys={['field', 'value']}
-                    emptyText={q ? 'No matching fields' : 'No fields'} />
-            </div>
-            <div className="mt-foot">
-                {selected
-                    ? <>
+            <MessageTree rows={rows} initialCollapsed={collapsed} query={query} hideEmpty={hideEmpty}
+                rootLabel={root.label !== varName ? root.label : dtLabel}
+                rootProps={{ title: `Drag into a script editor: ${root.accessor}`, ...dragProps(root, null) }}
+                columnsKey="ft-message-tree" columnWidths={{ field: 124, name: 150 }} valueLabel="Sample value"
+                editor={{
+                    actions: row => menuItems(row?.source ?? root, row?.path ?? null),
+                    onDragStart: (row, event) => dragProps(row.source, row.path).onDragStart(event),
+                    onDragEnd: () => { dragRef.current = null; },
+                    footer: selected => selected ? <>
                         <code title={selected.source.accessor}>{selected.source.accessor}</code>
                         <button type="button" className="btn btn-sm" onClick={() => copyAccessor(selected.source.accessor)}>Copy</button>
-                    </>
-                    : 'Drag a row into a script editor or field. Right-click a row for actions.'}
-            </div>
+                    </> : 'Drag a row into a script editor or field. Right-click a row for actions.'
+                }} />
         </section>
     );
 }
@@ -1333,11 +1070,7 @@ function TreesTab({ target, dragRef, treeAccessor, onAddStep, isFilter }: any) {
                     { value: 'inbound', label: 'Inbound', title: 'Inbound message template (msg)' },
                     { value: 'outbound', label: 'Outbound', title: 'Outbound message template (tmp)' }
                 ]} />}
-                <input type="text" placeholder="Filter fields…" aria-label="Filter fields" value={query}
-                    onChange={(e: any) => setQuery(e.target.value)} />
-                <button type="button" className="icon-btn" aria-pressed={hideEmpty}
-                    title={hideEmpty ? 'Show empty fields' : 'Hide empty fields'} aria-label="Hide empty fields"
-                    onClick={() => setHideEmpty(v => !v)}><Icon name={hideEmpty ? 'eyeOff' : 'eye'} size={14} /></button>
+                <MessageTreeFilter query={query} onQuery={setQuery} hideEmpty={hideEmpty} onHideEmpty={setHideEmpty} />
             </div>
             <TreeSection side="inbound" varName="msg" hidden={side !== 'inbound'} query={query} hideEmpty={hideEmpty}
                 target={target} dragRef={dragRef} treeAccessor={treeAccessor} onAddStep={onAddStep} isFilter={isFilter} />
@@ -1537,7 +1270,7 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
             const saved = await persistChannelEdits(channel);
             if (!isCurrent() || !saved) return false;
             store.setState('editingChannelDirty', false);
-            toast(`Saved ${channel.name}`);
+            notifyChannelSaved(channel);
         } catch (e: any) {
             if (isCurrent()) toast(e.message, 'error');
         } finally {
@@ -1574,10 +1307,13 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
         });
     }
 
-    guardImplRef.current = async ({ path }: any) => {
+    guardImplRef.current = async ({ path, params: next }: any) => {
         const isCurrent = channelSessionActive();
         if (!isCurrent()) return false;
-        if (path.startsWith(`/channels/${params.channelId}/`)) return; // same editing flow
+        if (path.startsWith(`/channels/${params.channelId}/`)) {
+            if (path !== `/channels/${params.channelId}/edit` && next.metaDataId == null) channelEditorOrigin.delete(channel);
+            return;
+        }
         if (channelDirty()) {
             const choice = await promptSaveChanges();
             if (!isCurrent() || choice === 'cancel') return false;
@@ -2294,10 +2030,16 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
         // Validate task and stays put on a blocking error — BaseEditorPane.accept()
         // aborts navigation when validateAll() reports errors. A non-blocking
         // 'unavailable' (engine validate endpoint down) must not trap the user.
+        const navigation = router.navigationToken();
         const active = editorSessionActive();
         const result = await runValidation(false, active);
-        if ((result !== 'ok' && result !== 'unavailable') || !active()) return;
+        if ((result !== 'ok' && result !== 'unavailable') || !active() || router.navigationToken() !== navigation) return;
         persist();    // navigating back is not an edit — don't mark dirty
+        // A direct connector link has no originating channel editor.
+        if (!channelEditorOrigin.has(channel)) {
+            channelEditorOrigin.set(channel, String(params.metaDataId) === '0'
+                ? { tab: 'Source' } : { tab: 'Destinations', destinationId: connector.metaDataId });
+        }
         router.navigate(`/channels/${channel.id}/edit`);
     }
 

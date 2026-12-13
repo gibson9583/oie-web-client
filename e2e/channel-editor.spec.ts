@@ -492,6 +492,37 @@ test.describe('Channel editor', () => {
 
         await page.getByRole('button', { name: 'Back to Channel', exact: true }).click();
         await expect(page).toHaveURL(new RegExp(`/channels/${CHANNEL_ID}/edit$`));
+        await expect(page.getByRole('tab', { name: 'Source', selected: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toHaveCount(0);
+    });
+
+    for (const routeId of ['7', '07']) {
+        test(`Back to Channel selects destination 7 after opening a direct transformer link ending in ${routeId}`, async ({ page }) => {
+            const channel = structuredClone(FULL_CHANNEL);
+            const destinations = channel.destinationConnectors.connector;
+            destinations.push({ ...destinations[0], metaDataId: 7, name: 'Second destination' });
+            channel.nextMetaDataId = 8;
+            await mockEngine(page, { [`GET /channels/${CHANNEL_ID}`]: { channel } });
+
+            await page.goto(`/channels/${CHANNEL_ID}/transformer/${routeId}`);
+            await expect(page.locator('.view-title')).toContainText('Second destination Transformer');
+            await page.getByRole('button', { name: 'Back to Channel', exact: true }).click();
+            await expect(page.getByRole('tab', { name: 'Destinations', selected: true })).toBeVisible();
+            await expect(page.locator('.dest-grid tr.selected td.num')).toHaveText('7');
+        });
+    }
+
+    test('Back to Channel remembers the tab that reopened a filter from history', async ({ page }) => {
+        await page.goto(`/channels/${CHANNEL_ID}/edit`);
+        await page.getByRole('tab', { name: 'Source', exact: true }).click();
+        await page.getByRole('button', { name: /^Edit Filter/ }).click();
+        const back = page.getByRole('button', { name: 'Back to Channel', exact: true });
+        await expect(back).toBeVisible();
+        await page.goBack();
+        await page.getByRole('tab', { name: 'Scripts', exact: true }).click();
+        await page.goForward();
+        await back.click();
+        await expect(page.getByRole('tab', { name: 'Scripts', selected: true })).toBeVisible();
     });
 
     test('Back to Channel discards validation that finishes after leaving the editor', async ({ page }) => {
@@ -819,31 +850,21 @@ test.describe('Channel editor', () => {
         expect(savedKeys).toEqual(['reply', 'line\nbreak', 'trail\\']);
     });
 
-    // Actual ObjectJSONSerializer outputs observed for these Java String keys.
-    // Each round trip gets its own deadline: six reloads can exhaust one test's
-    // timeout on CI even when every individual save and restoration succeeds.
-    const coercedResponseKeys = [
-        ['1.0', 1], ['null', null], ['', null], ['-0', 0], ['1e3', 1000], ['9007199254740993', 9007199254740992],
-    ] as const;
-    for (const [key, wireValue] of coercedResponseKeys) {
-        test(`Source Response restores exact engine-coerced keys before unrelated saves: ${JSON.stringify(key)}`, async ({ page }) => {
+    // The stock JSON bridge coerces these Java String values. Each save and
+    // reload gets its own deadline so a slow CI worker can exercise all six.
+    const exactResponseKeys = ['1.0', 'null', '', '-0', '1e3', '9007199254740993'];
+    for (const key of exactResponseKeys) {
+        test(`Source Response preserves exact engine keys before unrelated saves: ${JSON.stringify(key)}`, async ({ page }) => {
             let channel = structuredClone(FULL_CHANNEL);
-            channel.postprocessingScript = coercedResponseKeys.map(([name]) => `$r(${JSON.stringify(name)}, 'ACK');`).join('\n');
+            channel.postprocessingScript = exactResponseKeys.map(name => `$r(${JSON.stringify(name)}, 'ACK');`).join('\n');
             const saved: string[] = [];
             let xmlReads = 0;
             await mockEngine(page, {
                 ...CHANNEL_FIXTURES,
                 [`GET /channels/${CHANNEL_ID}`]: (request: any) => {
-                    const savedKey = channel.sourceConnector.properties.sourceConnectorProperties.responseVariable;
-                    if (request.headers().accept === 'application/xml') {
-                        xmlReads++;
-                        return `<channel><id>${CHANNEL_ID}</id><revision>${channel.revision}</revision>
-                            <sourceConnector><properties><sourceConnectorProperties><responseVariable>${savedKey}</responseVariable></sourceConnectorProperties></properties></sourceConnector>
-                            <exportData><metadata><lastModified><time>${channel.exportData.metadata.lastModified.time}</time></lastModified></metadata></exportData></channel>`;
-                    }
-                    const wire = structuredClone(channel);
-                    if (savedKey === key) wire.sourceConnector.properties.sourceConnectorProperties.responseVariable = wireValue;
-                    return { channel: wire };
+                    expect(request.headers().accept).toBe('application/xml');
+                    xmlReads++;
+                    return { channel };
                 },
                 [`PUT /channels/${CHANNEL_ID}`]: (request: any) => {
                     channel = request.postDataJSON().channel;
@@ -869,13 +890,13 @@ test.describe('Channel editor', () => {
         });
     }
 
-    test('Source Response exact-name reads preserve list clones and reject stale or failed XML', async ({ page }) => {
+    test('Source Response exact-name reads preserve list clones and reject invalid, failed or expired XML', async ({ page }) => {
         const channel = structuredClone(FULL_CHANNEL);
-        channel.sourceConnector.properties.sourceConnectorProperties.responseVariable = 1;
+        channel.sourceConnector.properties.sourceConnectorProperties.responseVariable = '1.0';
         const mapper = 'com.mirth.connect.plugins.mapper.MapperStep';
         channel.sourceConnector.transformer.elements = { [mapper]: [
-            { scope: 'RESPONSE', variable: 1000, sequenceNumber: 0 },
-            { scope: 'RESPONSE', variable: null, sequenceNumber: 1 },
+            { scope: 'RESPONSE', variable: '1e3', sequenceNumber: 0 },
+            { scope: 'RESPONSE', variable: 'null', sequenceNumber: 1 },
         ] };
         let mode = 'success', xmlReads = 0;
         let release = () => {};
@@ -884,14 +905,12 @@ test.describe('Channel editor', () => {
         await mockEngine(page, {
             ...CHANNEL_FIXTURES, 'GET /channels': { list: { channel } },
             [`GET /channels/${CHANNEL_ID}`]: async (request: any) => {
-                if (request.headers().accept !== 'application/xml') return { channel };
+                expect(request.headers().accept).toBe('application/xml');
                 xmlReads++;
                 if (pending) await pending;
                 if (mode === 'failure') return { __status: 503, body: 'XML unavailable' };
-                return `<channel><id>${mode === 'id' ? 'different' : CHANNEL_ID}</id><revision>${mode === 'revision' ? 4 : 3}</revision>
-                    <sourceConnector><properties><sourceConnectorProperties>${mode === 'missing' ? '' : '<responseVariable>1.0</responseVariable>'}</sourceConnectorProperties></properties>
-                    <transformer><elements><${mapper}><variable>1e3</variable></${mapper}><${mapper}><variable>null</variable></${mapper}></elements></transformer></sourceConnector>
-                    <exportData><metadata><lastModified><time>${mode === 'timestamp' ? 2 : channel.exportData.metadata.lastModified.time}</time></lastModified></metadata></exportData></channel>`;
+                if (mode === 'invalid') return '<channel><';
+                return { channel };
             },
             'POST /channels': (request: any) => { writes.push(request.postDataJSON().channel); return true; },
         });
@@ -905,12 +924,12 @@ test.describe('Channel editor', () => {
         });
         expect(cloned.sourceConnector.properties.sourceConnectorProperties.responseVariable).toBe('1.0');
         expect(writes[0].sourceConnector.transformer.elements[mapper].map((step: any) => step.variable)).toEqual(['1e3', 'null']);
-        for (mode of ['id', 'revision', 'timestamp', 'missing', 'failure']) {
+        for (mode of ['invalid', 'failure']) {
             const error = await page.evaluate(async id => {
                 try { await (await import(String('/core/api.js'))).channels.get(id); return ''; }
                 catch (error: any) { return error.message; }
             }, CHANNEL_ID);
-            expect(error).toMatch(mode === 'missing' ? /invalid response name XML/ : mode === 'failure' ? /XML unavailable/ : /Channel changed/);
+            expect(error).toMatch(mode === 'failure' ? /XML unavailable/ : /XML/i);
         }
         mode = 'success';
         pending = new Promise<void>(resolve => { release = resolve; });

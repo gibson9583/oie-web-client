@@ -51,7 +51,9 @@ function flattenProps(props) {
  */
 export async function serializeTemplate(dataType, serializationProperties, message) {
     try {
+        const assertSession = captureEngineSession();
         const base = await webSupportBase();
+        assertSession();
         if (base === null)
             return null;
         const text = await post(`${base}/datatypes/_serialize`, String(message ?? ''), {
@@ -59,6 +61,7 @@ export async function serializeTemplate(dataType, serializationProperties, messa
             params: { dataType, props: flattenProps(serializationProperties) || undefined },
             raw: true, noAuthHandler: true
         });
+        assertSession();
         const j = JSON.parse(text);
         return { format: j.format, text: j.data, meta: j.meta || null };
     }

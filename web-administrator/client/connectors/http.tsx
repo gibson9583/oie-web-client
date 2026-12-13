@@ -8,6 +8,7 @@
  */
 
 import { React } from './react-platform.js';
+import { HTTP_SENDER_CHARSETS } from './charset-select.js';
 import { getState } from '../core/store.js';
 import { checkbox, h, clear, textInput, select, icon } from '@oie/web-ui';
 import {
@@ -17,7 +18,6 @@ import {
 
 // Swing charset combos always include "default" (index 0 -> DEFAULT_ENCODING);
 // the binary-data reset paths select index 0, so the option must be reachable.
-const HTTP_CHARSETS = CHARSETS;
 const DEFAULT_CHARSET = 'DEFAULT_ENCODING';
 
 // Added by OIE 4.7.0. Older engines must not receive this property in defaults.
@@ -203,7 +203,7 @@ const httpListener = {
                         { value: false, label: 'Text' }
                     ]
                 },
-                { key: 'charset', label: 'Charset Encoding', type: 'select', options: HTTP_CHARSETS, width: '160px', disabled: (p: any) => asBool(p.responseDataTypeBinary) },
+                { key: 'charset', label: 'Charset Encoding', type: 'select', options: CHARSETS, width: '160px', disabled: (p: any) => asBool(p.responseDataTypeBinary) },
                 { key: 'responseStatusCode', label: 'Response Status Code', type: 'number', templatable: true, width: '120px', placeholder: 'Default (200/500)' },
                 { key: 'useResponseHeadersVariable', label: 'Response Headers', type: 'radio', refresh: true, options: USE_TABLE_MAP },
                 // Swing useResponseHeadersVariableFieldsEnabled() greys (setEnabled) both controls while
@@ -275,14 +275,14 @@ const httpSender = {
             socketTimeout: '30000'
         };
     },
-    component({ properties, channel, onChange }: any) {
+    component({ properties, channel, connector, onChange }: any) {
         const usingAuth = (p: any) => asBool(p.useAuthentication);
         return (
             <ConnectorForm properties={properties} onChange={onChange} fields={[
                 { section: 'HTTP Sender Settings' },
                 {
                     key: 'host', label: 'URL', type: 'text', width: '420px', placeholder: 'https://host:port/path',
-                    append: () => connectorTestButton({ path: '/connectors/http/_testConnection', channel, properties })
+                    append: (p) => connectorTestButton({ path: '/connectors/http/_testConnection', channel, connector, properties: p })
                 },
                 { key: 'useProxyServer', label: 'Use Proxy Server', type: 'radio', refresh: true, options: YES_NO },
                 { key: 'proxyAddress', label: 'Proxy Address', type: 'text', width: '320px', disabled: (p: any) => !asBool(p.useProxyServer) },
@@ -368,7 +368,7 @@ const httpSender = {
                 // builds the UrlEncodedFormEntity with it), so keep it settable for
                 // form-urlencoded — only disable with no body or Binary data type
                 // (matching Swing's dataTypeTextRadioActionPerformed re-enable).
-                { key: 'charset', label: 'Charset Encoding', type: 'select', options: HTTP_CHARSETS, width: '160px', disabled: (p: any) => !httpHasBody(p) || asBool(p.dataTypeBinary) },
+                { key: 'charset', label: 'Charset Encoding', type: 'select', options: HTTP_SENDER_CHARSETS, width: '160px', disabled: (p: any) => !httpHasBody(p) || asBool(p.dataTypeBinary) },
                 { key: 'content', label: 'Content', type: 'textarea', rows: 8, tooltip: 'The HTTP message body.', disabled: (p: any) => !httpHasBody(p) || httpFormUrlEncoded(p) }
             ]} />
         );

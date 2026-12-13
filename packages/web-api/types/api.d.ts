@@ -6,6 +6,8 @@ export type QueryParams = Record<string, string | number | boolean | null | unde
 export interface RequestOptions {
     /** Return the raw response text instead of parsing it. */
     raw?: boolean;
+    /** Requested response media type. Defaults to preferring JSON. */
+    accept?: string;
     /** Treat 401 as a credentials error (don't fire the global session-expired handler). */
     noAuthHandler?: boolean;
     /** Client-side wait ceiling in ms (default 120 000). Pass `null` for engine
@@ -38,8 +40,8 @@ export declare class ApiError extends Error {
 /** Parse an engine response body (JSON or XML), unwrapping the XStream root key. */
 export declare function parseBody(text: string | null | undefined): Json;
 export declare function get(path: string, params?: QueryParams | null, opts?: RequestOptions): Promise<Json>;
-export declare function post(path: string, body?: any, { params, contentType, wrapKey, raw, noAuthHandler, timeoutMs }?: WriteOptions): Promise<Json>;
-export declare function put(path: string, body?: any, { params, contentType, wrapKey, raw, timeoutMs }?: WriteOptions): Promise<Json>;
+export declare function post(path: string, body?: any, { params, contentType, wrapKey, accept, raw, noAuthHandler, timeoutMs }?: WriteOptions): Promise<Json>;
+export declare function put(path: string, body?: any, { params, contentType, wrapKey, accept, raw, timeoutMs }?: WriteOptions): Promise<Json>;
 export declare function getXml(path: string, params?: QueryParams, opts?: RequestOptions): Promise<string>;
 export declare function postXml(path: string, xml: string, params?: QueryParams): Promise<Json>;
 export declare function putXml(path: string, xml: string, params?: QueryParams): Promise<Json>;
@@ -71,16 +73,16 @@ export interface UsersApi {
 }
 export interface ChannelsApi {
     list(channelIds?: string | string[], pollingOnly?: boolean): Promise<WireChannel[]>;
-    /** Returns the RAW engine shape (see `WireChannel`) — read destinations via `destinationsOf`. */
-    get(channelId: string): Promise<WireChannel>;
+    /** Returns the raw engine shape, or null when the engine returns no channel. */
+    get(channelId: string, captureXml?: (xml: string) => void): Promise<WireChannel | null>;
     tags(channelId: string): Promise<ChannelTag[]>;
-    create(channel: WireChannel | Channel | OieObject): Promise<Json>;
+    create(channel: WireChannel | Channel | OieObject | string): Promise<Json>;
     /**
      * `override=false` enables the engine's Swing-parity conflict check: the save
      * is rejected (body "false") when the channel changed after `startEdit` (when
      * the user opened it for editing). Callers prompt, then retry override=true.
      */
-    update(channelId: string, channel: WireChannel | Channel | OieObject, override?: boolean, startEdit?: Date | string): Promise<Json>;
+    update(channelId: string, channel: WireChannel | Channel | OieObject | string, override?: boolean, startEdit?: Date | string): Promise<Json>;
     remove(channelId: string): Promise<Json>;
     /** Map of channel id → name. */
     idsAndNames(): Promise<OieObject>;
@@ -114,7 +116,7 @@ export interface StatusApi {
 export interface StatisticsApi {
     list(channelIds?: string | string[], includeUndeployed?: boolean): Promise<ChannelStatistics[]>;
     one(channelId: string): Promise<ChannelStatistics>;
-    /** Map of channelId → metaDataIds to clear (empty/null array clears the whole channel). */
+    /** Map of channelId → metadata IDs. Null selects the channel counter row, 0 the source, and positive IDs the destinations. A null or empty list selects only the channel row. */
     clear(channelIdsToConnectors: Record<string, Array<number | null> | null>, received?: boolean, filtered?: boolean, sent?: boolean, errored?: boolean): Promise<Json>;
     clearAll(): Promise<Json>;
 }
@@ -135,7 +137,9 @@ export interface MessagesApi {
     /** Reattach a DICOM message's pixel data and return the full raw Base64 DICOM (Swing getDICOMMessage). */
     getDicom(channelId: string, messageId: string | number, connectorMessage: OieObject): Promise<string>;
     /** null selects all deployed destinations (Swing); []/omitted selects none. */
-    processNew(channelId: string, rawData: string, destinationMetaDataIds?: number[] | null, sourceMapEntries?: string[]): Promise<Json>;
+    processNew(channelId: string, rawData: string, destinationMetaDataIds?: number[] | null, sourceMapEntries?: string[] | {
+        entry: OieObject[];
+    }): Promise<Json>;
     reprocess(channelId: string, messageId: string | number, replace?: boolean, filterDestinations?: boolean, metaDataIds?: number[]): Promise<Json>;
     /** A destination ID removes only that connector; 0 or omission removes the whole message. */
     remove(channelId: string, messageId: string | number, metaDataId?: number): Promise<Json>;
