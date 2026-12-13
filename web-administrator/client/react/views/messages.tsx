@@ -254,7 +254,7 @@ function defaultAdvancedCriteria() {
         serverId: '',
         minSendAttempts: '', maxSendAttempts: '',
         error: false, attachment: false,
-        includedMetaDataIds: null,  // null = all connectors; else [ids]
+        includedMetaDataIds: null,  // null = no inclusion filter; [] = no connectors
         excludedMetaDataIds: null,  // set instead when "Deleted Connectors" stays included
         contentSearches: [],   // [{type, text}]
         metaDataSearches: [],   // [{column, operator, value, ignoreCase}]
@@ -2013,10 +2013,10 @@ function openAdvancedSearch({ channelId, connectors, metaDataColumns, adv, onApp
    Deselect All. All checked = reprocess through all (filterDestinations off);
    a subset turns on filterDestinations with those metaDataIds. The results
    variant adds the red warning and the REPROCESSALL confirmation. */
-function reprocessDialog({ channelId, connectors, total, lastParams, messageId, isResults, onDone, assertCurrent = () => {}, assertSession }: any) {
+function reprocessDialog({ channelId, connectors, total, lastParams, messageId, selectedMetaDataId = 0, isResults, onDone, assertCurrent = () => {}, assertSession }: any) {
     const destRows = connectors.filter((c: any) => Number(c.metaDataId) > 0).map((c: any) => ({
         metaDataId: c.metaDataId, name: c.name,
-        input: h('input', { type: 'checkbox', checked: true })
+        input: h('input', { type: 'checkbox', checked: selectedMetaDataId <= 0 || Number(c.metaDataId) === selectedMetaDataId })
     }));
     const overwrite = checkbox('Overwrite existing messages and update statistics', false);
     const setAll = (v: any) => destRows.forEach((r: any) => { r.input.checked = v; });
@@ -2808,8 +2808,13 @@ export function MessagesView({ params, query }: any) {
                 history.replaceState(history.state, '', routeUrl(`/messages/${encodeURIComponent(channelId)}`));
             }
         }
+        const params = openingTarget ? {} : structuredClone(resetOffset ? buildParams() : lastParamsRef.current);
+        // An empty inclusion list has no query-parameter representation. The
+        // engine treats its omission as unrestricted, so resolve it locally.
+        const emptyConnectorSelection = Array.isArray(params.includedMetaDataId) && !params.includedMetaDataId.length;
         const candidate = {
-            params: openingTarget ? {} : structuredClone(resetOffset ? buildParams() : lastParamsRef.current),
+            params,
+            emptyConnectorSelection,
             offset: resetOffset ? 0 : offset,
             limit: resetOffset ? Number(pageSize) : limitRef.current,
             summary: openingTarget ? 'Current Search: All messages'
@@ -2828,7 +2833,7 @@ export function MessagesView({ params, query }: any) {
             const auditQuery = !!resetOffset && phiEnabledRef.current && !automatic;
             // Swing bounds an unbounded search at the engine's current message ID.
             // Keep that bound for every result operation, excluding later arrivals.
-            if (candidate.params.maxMessageId == null) {
+            if (!emptyConnectorSelection && candidate.params.maxMessageId == null) {
                 const maximum = await api.messages.maxMessageId(channelId);
                 if (maximum == null || !/^\d+$/.test(String(maximum)) || (typeof maximum === 'number' && !Number.isSafeInteger(maximum))) {
                     throw new Error('Unable to determine the current message ID boundary');
@@ -2858,7 +2863,8 @@ export function MessagesView({ params, query }: any) {
             }
             // Fetch one extra row to learn whether a next page exists, instead of
             // paying for a COUNT on every search (Swing's lazy-count model).
-            const search = api.messages.search(channelId, { ...candidate.params, offset: candidate.offset, limit: candidate.limit + 1 });
+            const search = emptyConnectorSelection ? []
+                : api.messages.search(channelId, { ...candidate.params, offset: candidate.offset, limit: candidate.limit + 1 });
             // Swing starts loading the page and immediately audits the submitted
             // filter. Do not wait for the result: failed and superseded searches
             // are still PHI queries initiated by the user.
@@ -2895,7 +2901,7 @@ export function MessagesView({ params, query }: any) {
             if (hasNext) list.pop();   // drop the probe row
             // Last (or empty) page → the total is known for free; no COUNT needed.
             if (!hasNext) candidate.total = candidate.offset + list.length;
-            // Commit only after a successful response; a failed replacement
+            // Commit the completed search as one snapshot. A failed replacement
             // leaves rows, filter, cursor, summary, and count together.
             resultRef.current = candidate;
             offsetRef.current = candidate.offset;
@@ -3264,7 +3270,7 @@ export function MessagesView({ params, query }: any) {
             { label: 'Export Results', icon: 'export', task: 'doExportMessages', group: 'message', onClick: () => exportResultsTask() },
             '-',
             { label: 'Reprocess Results', icon: 'transform', task: 'doReprocessFilteredMessages', group: 'message', onClick: () => reprocessResultsTask() },
-            { label: 'Reprocess Message', icon: 'transform', task: 'doReprocessMessage', group: 'message', onClick: () => reprocessTask(m) },
+            { label: 'Reprocess Message', icon: 'transform', task: 'doReprocessMessage', group: 'message', onClick: () => reprocessTask({ m, metaDataId }) },
             '-',
             { label: 'View Attachment', icon: 'eye', task: 'viewImage', group: 'message', onClick: () => viewAttachmentsModal(platform, channelId, m) },
             { label: 'Export Attachment', icon: 'export', task: 'doExportAttachment', group: 'message', onClick: () => exportAttachmentTask(platform, channelId, m) },
@@ -3288,12 +3294,6 @@ export function MessagesView({ params, query }: any) {
     }
 
     /* ---- tasks ---- */
-
-    function requireSelection() {
-        const sel = selectedRef.current;
-        if (!sel) { toast('Select a message first', 'warn'); return null; }
-        return sel.m;
-    }
 
     async function openMessageRow(row: any, metaDataId: number) {
         const selection = selectedRef.current;
@@ -3324,14 +3324,16 @@ export function MessagesView({ params, query }: any) {
         openSendMessageDialog(platform, channelId, () => searchRef.current(false));
     }
 
-    function reprocessTask(row = requireSelection()) {
-        if (!row) return;
+    function reprocessTask(selection = selectedRef.current) {
+        if (!selection) { toast('Select a message first', 'warn'); return; }
+        const { m, metaDataId } = selection;
         let assertSession: () => void;
         try { assertSession = captureEngineSession(); }
         catch { return; }
         reprocessDialog({
             channelId, connectors, total: totalRef.current, lastParams: lastParamsRef.current,
-            messageId: row.messageId, isResults: false, onDone: () => searchRef.current(false), assertSession
+            messageId: m.messageId, selectedMetaDataId: Number(metaDataId), isResults: false,
+            onDone: () => searchRef.current(false), assertSession
         });
     }
 
@@ -3403,20 +3405,29 @@ export function MessagesView({ params, query }: any) {
             try { assertSession(); } catch { return; }
             toast(`Count failed: ${e.message}`, 'error'); return;
         }
-        if (getPref('confirmReprocessRemove') !== false) {
-            const text = await promptDialog('Remove Results',
-                `Permanently remove all ${fmtNumber(total)} message(s) matching the current search from ${channelName}? ` +
-                'This cannot be undone. Type REMOVE to confirm.');
-            try { assertSession(); } catch { return; }
-            if (text === null) return;
-            if (text.trim() !== 'REMOVE') {
-                toast('Confirmation text did not match — nothing was removed', 'warn');
-                return;
-            }
-        }
+        if (snapshot.result.emptyConnectorSelection) return;
         try {
+            snapshot.assertCurrent();
+            const target = describeTargets('channel', [{ id: channelId, name: channelName }]);
+            if (!await confirmDialog('Remove Results',
+                `Permanently remove all ${fmtNumber(total)} message(s) matching the current search from ${target}? ` +
+                'This includes queued messages and results on other pages. Removing a Source message also removes all its destinations. ' +
+                'The channel must be stopped to remove unfinished messages. This cannot be undone. ' +
+                snapshot.result.summary, { danger: true, okLabel: 'Remove' })) return;
             assertSession();
             snapshot.assertCurrent();
+
+            if (getPref('confirmReprocessRemove') !== false) {
+                const text = await promptDialog('Remove Results', 'Type REMOVEALL to remove the confirmed results.');
+                if (text === null) return;
+                assertSession();
+                snapshot.assertCurrent();
+                if (text !== 'REMOVEALL') {
+                    toast('You must type REMOVEALL to remove results.', 'warn');
+                    return;
+                }
+            }
+
             // DELETE /channels/{id}/messages is the query-param twin of POST
             // _remove (which takes a MessageFilter body); it accepts the exact
             // search params already built for GET /messages. Removing a whole
@@ -3441,6 +3452,7 @@ export function MessagesView({ params, query }: any) {
             try { assertSession(); } catch { return; }
             toast(`Count failed: ${e.message}`, 'error'); return;
         }
+        if (snapshot.result.emptyConnectorSelection) return;
         reprocessDialog({
             channelId, connectors, total, lastParams: snapshot.result.params, assertCurrent: snapshot.assertCurrent, assertSession,
             isResults: true, onDone: () => searchRef.current(false)
@@ -3645,6 +3657,7 @@ export function MessagesView({ params, query }: any) {
             : `${statusSel.size} selected`;
     const totalStr = pager.total == null ? '?' : fmtNumber(pager.total);
     const hasSel = !!selected;
+    const emptyConnectorSelection = resultRef.current?.emptyConnectorSelection;
     const canRemoveSelected = hasSel && !!connectorMessageOf(selected.m, selected.metaDataId);
 
     /* Defined once and mounted inline or in the popover — two homes, not two copies. */
@@ -3783,12 +3796,12 @@ export function MessagesView({ params, query }: any) {
                         <TaskButton label="Refresh" icon="refresh" task="doRefreshMessages" onClick={() => runSearch(true)} />
                         <TaskButton label="Send Message" icon="send" primary task="doSendMessage" onClick={sendMessageTask} />
                         <TaskButton label="Import Messages" icon="import" task="doImportMessages" onClick={importMessagesTask} />
-                        <TaskButton label="Export Results" icon="export" task="doExportMessages" onClick={exportResultsTask} />
+                        <TaskButton label="Export Results" icon="export" task="doExportMessages" disabled={emptyConnectorSelection} onClick={exportResultsTask} />
                         <TaskButton label="Remove All Messages" icon="trash" danger task="doRemoveAllMessages" onClick={removeAllTask} />
-                        <TaskButton label="Remove Results" icon="trash" danger task="doRemoveFilteredMessages" onClick={removeResultsTask} />
+                        <TaskButton label="Remove Results" icon="trash" danger task="doRemoveFilteredMessages" disabled={emptyConnectorSelection} onClick={removeResultsTask} />
                         {canRemoveSelected && <TaskButton label="Remove Message" icon="trash" danger task="doRemoveMessage" onClick={() => removeMessageTask()} />}
                         {removingMessages > 0 && <div role="status" className="text-text-dim">Removing message...</div>}
-                        <TaskButton label="Reprocess Results" icon="transform" task="doReprocessFilteredMessages" onClick={reprocessResultsTask} />
+                        <TaskButton label="Reprocess Results" icon="transform" task="doReprocessFilteredMessages" disabled={emptyConnectorSelection} onClick={reprocessResultsTask} />
                         {hasSel && <TaskButton label="Reprocess Message" icon="transform" task="doReprocessMessage" onClick={() => reprocessTask()} />}
                         <TaskButton label="Select for Compare" icon="compare" task="doSelectForCompare"
                             onClick={selectForCompareTask}

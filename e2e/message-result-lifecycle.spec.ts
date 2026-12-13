@@ -33,7 +33,8 @@ for (const action of ['Remove Results', 'Reprocess Results']) {
                 const confirmAction = async () => {
                     if (action === 'Remove Results') {
                         const confirm = page.getByRole('dialog', { name: 'Remove Results', exact: true });
-                        await confirm.locator('input').fill('REMOVE');
+                        await confirm.getByRole('button', { name: 'Remove', exact: true }).click();
+                        await confirm.locator('input').fill('REMOVEALL');
                         await confirm.getByRole('button', { name: 'OK', exact: true }).click();
                     } else {
                         await page.getByRole('dialog', { name: 'Reprocessing Options', exact: true }).getByRole('button', { name: 'OK', exact: true }).click();
