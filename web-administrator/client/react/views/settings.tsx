@@ -21,14 +21,14 @@
 
 import { withEditorSave } from '../save-lock.js';
 import { loadConfigurationMapImport, serializeConfigurationMap } from './configuration-map-import.js';
-import { useState, useEffect, useRef, useReducer, useMemo, type CSSProperties } from 'react';
+import { useState, useEffect, useRef, useReducer, useMemo, useSyncExternalStore, type CSSProperties } from 'react';
 import { h, icon, toast, taskButton, confirmDialog, promptDialog, modal, field, textInput, checkbox, saveFile, pickFile, contextMenu, createCodeEditor } from '@oie/web-ui';
 import { registerUnsavedCheck } from '../../core/unsaved.js';
 import { detectType } from '../../core/content-highlight.js';
 import { captureEngineSession } from '../../core/engine-fetch.js';
 import api from '@oie/web-api';
 import { platform } from '@oie/web-shell';
-import { getPref, setPrefs, resetPrefs, PREF_DEFAULTS, DASHBOARD_REFRESH_SECONDS } from '../../core/prefs.js';
+import { getPref, setPrefs, resetPrefs, onPrefsChange, PREF_DEFAULTS, DASHBOARD_REFRESH_SECONDS } from '../../core/prefs.js';
 import { checkImportVersionFromDoc } from '../../core/import-guard.js';
 import { setTheme, setTableDensity, setFontUi, setFontMono, FONT_UI_OPTIONS, FONT_MONO_OPTIONS, getState, setState } from '../../core/store.js';
 import { ViewTasks, mountReact } from '../mount.jsx';
@@ -665,8 +665,17 @@ function channelIdNamePairs(raw: any) {
 
 function AdministratorTab({ ctx }: any) {
     const current = useSettingsSession();
+    // The attachment chooser can change this in another tab. Keep only an
+    // explicit edit in the form so unrelated saves never replay an old value.
+    const showChooser = useSyncExternalStore(onPrefsChange, () => getPref('messageBrowserShowAttachmentTypeDialog') !== false);
     const [form, setForm] = useState<any>(null);
-    const patch = (p: any) => setForm((f: any) => ({ ...f, ...p }));
+    // An explicit edit still counts when the user returns to the initial
+    // value. Another tab may have changed that same preference meanwhile.
+    const edits = useRef<Record<string, unknown>>({});
+    const patch = (p: any) => {
+        Object.assign(edits.current, p);
+        setForm((f: any) => ({ ...f, ...p }));
+    };
     const loadSequence = useRef(0);
     const userId = getState('user')?.id;
 
@@ -675,10 +684,32 @@ function AdministratorTab({ ctx }: any) {
     const fontUiValue = (val: any) => (FONT_UI_OPTIONS.includes(val) ? val : 'inter');
     const fontMonoValue = (val: any) => (FONT_MONO_OPTIONS.includes(val) ? val : 'jetbrains');
 
+    function localPreferences(f: any) {
+        const values = {
+            dashboardRefreshSeconds: f.dashRefresh === undefined ? undefined
+                : Math.max(1, parseInt(f.dashRefresh, 10) || DASHBOARD_REFRESH_SECONDS),
+            messagePageSize: f.msgPageSize === undefined ? undefined : Number(f.msgPageSize),
+            eventPageSize: f.evtPageSize === undefined ? undefined : Number(f.evtPageSize),
+            formatMessages: f.formatMsgs,
+            messageBrowserShowAttachmentTypeDialog: f.showAttachmentTypeDialog,
+            confirmReprocessRemove: f.confirmReprocess,
+            filterTransformerShowIteratorDialog: f.showIteratorDialog,
+            importLibrariesWithChannels: f.importLibs,
+            exportLibrariesWithChannels: f.exportLibs,
+            newChannelDefault: f.newChannelDefault,
+            newAlertDefault: f.newAlertDefault,
+            showViewSwitch: f.showViewSwitch,
+            tableDensity: f.tableDensity,
+            fontUi: f.fontUi,
+            fontMono: f.fontMono
+        };
+        return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined));
+    }
+
     async function load() {
         if (!current()) return;
         const sequence = ++loadSequence.current;
-        setForm({
+        const initial = {
             dashRefresh: String(getPref('dashboardRefreshSeconds') ?? ''),
             msgPageSize: String(Number(getPref('messagePageSize')) || PREF_DEFAULTS.messagePageSize),
             evtPageSize: String(Number(getPref('eventPageSize')) || PREF_DEFAULTS.eventPageSize),
@@ -696,7 +727,9 @@ function AdministratorTab({ ctx }: any) {
             fontMono: fontMonoValue(getPref('fontMono')),
             bgMode: 'loading',
             bgColor: '#2a75b2'
-        });
+        };
+        edits.current = {};
+        setForm(initial);
         const [server, preference] = await Promise.all([
             api.server.publicSettings().catch(() => api.server.settings()).catch(() => null),
             userId != null ? api.users.getPreference(userId, 'backgroundColor', { raw: true }).catch(() => null) : null
@@ -704,11 +737,12 @@ function AdministratorTab({ ctx }: any) {
         if (!current() || sequence !== loadSequence.current) return;
         const override = parseColorPref(preference);
         // Local preferences can be edited while the engine supplies the color.
-        patch({
+        setForm((f: any) => ({
+            ...f,
             bgMode: override ? 'custom' : 'default',
             bgColor: colorToHex(override, '#2a75b2'),
             serverDefaultColor: server?.defaultAdministratorBackgroundColor
-        });
+        }));
     }
 
     function save() { return withEditorSave(saveUnlocked); }
@@ -723,22 +757,13 @@ function AdministratorTab({ ctx }: any) {
                 return false;
             }
         }
-        setPrefs({
-            dashboardRefreshSeconds: Math.max(1, parseInt(f.dashRefresh, 10) || DASHBOARD_REFRESH_SECONDS),
-            messagePageSize: Number(f.msgPageSize),
-            eventPageSize: Number(f.evtPageSize),
-            formatMessages: f.formatMsgs,
-            confirmReprocessRemove: f.confirmReprocess,
-            filterTransformerShowIteratorDialog: f.showIteratorDialog,
-            importLibrariesWithChannels: f.importLibs,
-            exportLibrariesWithChannels: f.exportLibs,
-            newChannelDefault: f.newChannelDefault,
-            newAlertDefault: f.newAlertDefault,
-            showViewSwitch: f.showViewSwitch,
-            tableDensity: f.tableDensity,
-            fontUi: f.fontUi,
-            fontMono: f.fontMono
-        });
+        // Merge only edits since load or the last local save. Another tab
+        // may have changed untouched fields while this form was open.
+        setPrefs(localPreferences(edits.current));
+        edits.current = {};
+        if (f.showAttachmentTypeDialog !== undefined) {
+            setForm((latest: any) => ({ ...latest, showAttachmentTypeDialog: undefined }));
+        }
         setTheme(f.theme);
         setTableDensity(f.tableDensity);   // takes effect now, like the theme
         setFontUi(f.fontUi);
@@ -841,6 +866,12 @@ function AdministratorTab({ ctx }: any) {
                     </PrefRow>
                     <PrefRow label="Format text in message browser">
                         <YesNo value={form.formatMsgs} onChange={(v: any) => patch({ formatMsgs: v })} />
+                    </PrefRow>
+                    <PrefRow label="Message browser attachment type dialog">
+                        <div title="Show the viewer chooser for every attachment. Choose No to hide it when the MIME type matches a viewer.">
+                            <YesNo value={form.showAttachmentTypeDialog ?? showChooser}
+                                onChange={(v: boolean) => patch({ showAttachmentTypeDialog: v })} />
+                        </div>
                     </PrefRow>
                     <PrefRow label="Reprocess/remove messages confirmation">
                         <YesNo value={form.confirmReprocess} onChange={(v: any) => patch({ confirmReprocess: v })} />

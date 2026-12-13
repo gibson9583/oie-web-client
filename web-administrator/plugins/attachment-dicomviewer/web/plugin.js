@@ -900,11 +900,13 @@ function register(platform2) {
       (async () => {
         try {
           const msg = await platform3.api.messages.get(channelId, messageId);
+          if (cancelled) return;
           const entries = platform3.api.asList(msg?.connectorMessages?.entry ?? msg?.connectorMessages);
           const cms = entries.map((e) => e.connectorMessage ?? e).filter(Boolean);
           const cm = cms.find((c) => String(c.metaDataId) === "0") || cms[0];
           if (!cm) throw new Error("no connector message found for this message");
           const b64 = String(await platform3.api.messages.getDicom(channelId, messageId, cm) ?? "").replace(/\s+/g, "");
+          if (cancelled) return;
           if (!b64) throw new Error("the reassembled DICOM is empty");
           let bin;
           try {

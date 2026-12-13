@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
 
@@ -634,4 +635,480 @@ test('message table columns are resizable + reorderable (like the dashboard)', a
     await expect(table.locator('colgroup')).toHaveCount(1);
     await expect(table.locator('thead .col-resize').first()).toBeAttached();
     await expect(table.locator('thead th[draggable="true"]').first()).toBeAttached();
+});
+
+const attachmentPath = `/channels/${CID}/messages/${MESSAGE.messageId}/attachments`;
+
+async function openAttachments(page: Page) {
+    await page.goto(`/messages/${CID}`);
+    await page.getByRole('cell', { name: MESSAGE.messageId, exact: true }).click();
+    await page.getByRole('tab', { name: 'Attachments', exact: true }).click();
+}
+
+test('Open with overrides a wrong MIME match independently and restores automatic viewing', async ({ page }) => {
+    const wrong = { id: 'wrong', type: 'image/png' };
+    const generic = { id: 'generic', type: 'application/octet-stream' };
+    await mockEngine(page, {
+        ...MESSAGE_FIXTURES,
+        [`GET ${attachmentPath}`]: { list: { attachment: [wrong, generic] } },
+        [`GET ${attachmentPath}/wrong`]: { ...wrong, content: Buffer.from('Résumé').toString('base64') },
+        [`GET ${attachmentPath}/generic`]: { ...generic, content: Buffer.from('second file').toString('base64') }
+    });
+    await openAttachments(page);
+    const choices = page.getByRole('combobox', { name: /Open with/i });
+    await expect(choices).toHaveCount(2);
+    const image = page.getByAltText('Message attachment');
+    await expect(image).toHaveCount(1);
+    await choices.first().selectOption('textviewer');
+    await expect(page.getByText('Résumé', { exact: true })).toBeVisible();
+    await expect(image).toHaveCount(0);
+    await choices.last().selectOption('textviewer');
+    await expect(page.getByText('second file', { exact: true })).toBeVisible();
+    await expect(page.getByText('Résumé', { exact: true })).toBeVisible();
+    await choices.last().selectOption('');
+    await expect(page.getByRole('button', { name: 'Fetch Content' })).toBeVisible();
+    await expect(page.getByText('second file', { exact: true })).toHaveCount(0);
+    await choices.first().selectOption('');
+    await expect(image).toHaveCount(1);
+    await expect(page.getByText('Résumé', { exact: true })).toHaveCount(0);
+});
+
+for (const mode of ['manual', 'automatic']) for (const surface of ['tab', 'dialog']) test(`${mode} Text Viewer reverses stored Base64 in the ${surface}`, async ({ page }) => {
+    const file = { id: 'note', type: mode === 'manual' ? 'application/octet-stream' : 'text/plain' };
+    const text = 'Registration note: the appointment is confirmed. Résumé.';
+    // Identity encodes binary input before XStream encodes the attachment bytes.
+    const stored = Buffer.from(text).toString('base64') + '\r\n';
+    let reads = 0;
+    await mockEngine(page, {
+        ...MESSAGE_FIXTURES,
+        [`GET ${attachmentPath}`]: { list: { attachment: file } },
+        [`GET ${attachmentPath}/note`]: () => {
+            const value = ++reads === 1 ? stored : text;
+            return { attachment: { ...file, content: Buffer.from(value).toString('base64') } };
+        }
+    });
+    if (surface === 'tab') await openAttachments(page);
+    else {
+        await page.goto(`/messages/${CID}`);
+        await page.getByRole('cell', { name: MESSAGE.messageId, exact: true }).click({ button: 'right' });
+        await page.getByRole('menuitem', { name: 'View Attachment', exact: true }).click();
+    }
+    const scope = surface === 'tab' ? page.getByRole('tabpanel') : page.getByRole('dialog', { name: /Attachments/ });
+    const choice = scope.getByRole('combobox', { name: /Open with/ });
+    const decode = scope.getByRole('checkbox', { name: 'Decode Base64 Data' });
+    const preview = scope.locator('pre');
+    if (mode === 'manual') await choice.selectOption('textviewer');
+    await expect(decode).toBeChecked();
+    await expect(preview).toHaveText(text);
+    await decode.uncheck();
+    await expect(preview).toHaveJSProperty('textContent', stored);
+    await decode.check();
+    await expect(preview).toHaveText(text);
+    expect(reads).toBe(1);
+
+    if (mode === 'manual') await choice.selectOption('');
+    await choice.selectOption('textviewer');
+    await expect.poll(() => reads).toBe(2);
+    await expect(preview).toHaveText(text);
+    await expect(decode).toHaveCount(0);
+    expect(reads).toBe(2);
+});
+
+test('Text Viewer preserves ordinary words in automatic and manual modes', async ({ page }) => {
+    const file = { id: 'note', type: 'text/plain' };
+    // "test" is canonical Base64, but the decoded bytes are not readable UTF-8.
+    const word = 'test';
+    await mockEngine(page, {
+        ...MESSAGE_FIXTURES,
+        [`GET ${attachmentPath}`]: { list: { attachment: file } },
+        [`GET ${attachmentPath}/note`]: { attachment: { ...file, content: Buffer.from(word).toString('base64') } }
+    });
+    await openAttachments(page);
+    const choice = page.getByRole('combobox', { name: /Open with/ });
+    const decode = page.getByRole('checkbox', { name: 'Decode Base64 Data' });
+    const preview = page.getByRole('tabpanel').locator('pre');
+    await expect(preview).toHaveText(word);
+    await expect(decode).not.toBeChecked();
+    await choice.selectOption('textviewer');
+    await expect(decode).toBeVisible();
+    await expect(decode).not.toBeChecked();
+    await expect(preview).toHaveText(word);
+    await decode.check();
+    await expect(preview).toHaveText(Buffer.from(word, 'base64').toString('utf8'));
+    await choice.selectOption('');
+    await expect(preview).toHaveText(word);
+    await expect(decode).not.toBeChecked();
+});
+
+test('View Attachment opens a generic file as an image and forgets the override on close', async ({ page }) => {
+    const file = { id: 'pixel', type: 'application/octet-stream' };
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    await mockEngine(page, {
+        ...MESSAGE_FIXTURES,
+        [`GET ${attachmentPath}`]: { list: { attachment: [file] } },
+        [`GET ${attachmentPath}/pixel`]: { ...file, content: png }
+    });
+    await page.goto(`/messages/${CID}`);
+    const open = async () => {
+        await page.getByRole('cell', { name: MESSAGE.messageId, exact: true }).click({ button: 'right' });
+        await page.getByRole('menuitem', { name: 'View Attachment', exact: true }).click();
+    };
+    await open();
+    const dialog = page.getByRole('dialog', { name: /Attachments — Message/ });
+    const choice = dialog.getByRole('combobox', { name: /Open with/i });
+    await expect(choice.locator('option[value="pdfviewer"]')).toHaveCount(1);
+    await expect(choice.locator('option[value="dicomviewer"]')).toHaveCount(0);
+    await choice.selectOption('imageviewer');
+    await expect(dialog.getByAltText('Message attachment')).toHaveJSProperty('naturalWidth', 1);
+    await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await open();
+    await expect(choice).toHaveValue('');
+    await expect(dialog.getByRole('button', { name: 'Fetch Content' })).toBeVisible();
+});
+
+for (const storage of ['direct', 'Base64']) test(`manual Image Viewer decodes ${storage} SVG after an invalid image retry`, async ({ page }) => {
+    const file = { id: 'graphic', type: 'application/octet-stream' };
+    const svg = storage === 'direct'
+        ? '<ns0:svg xmlns:ns0="http://www.w3.org/2000/svg" width="7" height="3"><ns0:rect width="7" height="3"/></ns0:svg>'
+        : `<!--${'x'.repeat(4096)}--><svg xmlns="http://www.w3.org/2000/svg" width="7" height="3"><rect width="7" height="3"/></svg>`;
+    const stored = storage === 'direct' ? svg : Buffer.from(svg).toString('base64');
+    let reads = 0;
+    await mockEngine(page, {
+        ...MESSAGE_FIXTURES,
+        [`GET ${attachmentPath}`]: { list: { attachment: file } },
+        [`GET ${attachmentPath}/graphic`]: () => ({
+            attachment: { ...file, content: Buffer.from(++reads === 1 ? 'invalid image' : stored).toString('base64') }
+        })
+    });
+    await openAttachments(page);
+    await page.getByRole('combobox', { name: /Open with/i }).selectOption('imageviewer');
+    await expect(page.getByText(/Could not load image/)).toBeVisible();
+    expect(reads).toBe(1);
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    const image = page.getByAltText('Message attachment');
+    await expect(image).toHaveJSProperty('naturalWidth', 7);
+    await expect(image).toHaveJSProperty('naturalHeight', 3);
+    expect(reads).toBe(2);
+});
+
+test('without installed viewers, attachment details and export remain available', async ({ page }) => {
+    await page.route('**/webadmin/plugins.json', route => route.fulfill({ json: [] }));
+    await mockEngine(page, {
+        ...MESSAGE_FIXTURES,
+        [`GET ${attachmentPath}`]: { list: { attachment: [{ id: 'note', type: 'text/plain' }] } }
+    });
+    await openAttachments(page);
+    await expect(page.getByRole('button', { name: 'Fetch Content' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Export', exact: true })).toBeVisible();
+    await expect(page.getByRole('combobox', { name: /Open with/i })).toHaveCount(0);
+});
+
+test('Open with recovers from invalid content and a failed read without changing the attachment', async ({ page }) => {
+    const file = { id: 'note', type: 'application/octet-stream' };
+    let reads = 0;
+    await mockEngine(page, {
+        ...MESSAGE_FIXTURES,
+        [`GET ${attachmentPath}`]: { list: { attachment: [file] } },
+        [`GET ${attachmentPath}/note`]: () => ++reads === 2
+            ? { __status: 500, body: 'temporary failure' }
+            : { ...file, content: Buffer.from('plain note').toString('base64') }
+    });
+    await openAttachments(page);
+    const choice = page.getByRole('combobox', { name: /Open with/i });
+    await choice.selectOption('pdfviewer');
+    await expect(page.getByText(/Could not load PDF/i)).toBeVisible();
+    await choice.selectOption('textviewer');
+    await expect(page.getByText(/Could not load text/i)).toBeVisible();
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(page.getByText('plain note', { exact: true })).toBeVisible();
+    expect(reads).toBe(3);
+});
+
+test('a late text read cannot replace a PDF stored as Base64 by the attachment handler', async ({ page }) => {
+    const file = { id: 'document', type: 'application/octet-stream' };
+    const pdf = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n').toString('base64');
+    const content = Buffer.from(pdf).toString('base64');
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    let reads = 0;
+    await mockEngine(page, {
+        ...MESSAGE_FIXTURES,
+        [`GET ${attachmentPath}`]: { list: { attachment: [file] } },
+        [`GET ${attachmentPath}/document`]: async () => {
+            if (++reads === 1) await pending;
+            return { ...file, content };
+        }
+    });
+    await openAttachments(page);
+    const choice = page.getByRole('combobox', { name: /Open with/i });
+    await choice.selectOption('textviewer');
+    await expect.poll(() => reads).toBe(1);
+    await choice.selectOption('pdfviewer');
+    const frame = page.locator('iframe[src^="data:application/pdf"]');
+    await expect(frame).toHaveAttribute('src', `data:application/pdf;base64,${pdf}`);
+    const response = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/attachments/document'));
+    release();
+    await (await response).finished();
+    await expect(choice).toHaveValue('pdfviewer');
+    await expect(frame).toHaveCount(1);
+    await expect(page.getByText(pdf, { exact: true })).toHaveCount(0);
+});
+
+test('Open with lists only opted-in file viewers and recovers from a plugin render failure', async ({ page }) => {
+    await mockEngine(page, {
+        ...MESSAGE_FIXTURES,
+        [`GET ${attachmentPath}`]: { list: { attachment: [{ id: 'custom', type: 'application/x-note' }] } }
+    });
+    await page.goto(`/messages/${CID}`);
+    const row = page.getByRole('cell', { name: MESSAGE.messageId, exact: true });
+    await expect(row).toBeVisible();
+    await page.evaluate(async () => {
+        const { platform } = await import(String('@oie/web-shell'));
+        platform.registerAttachmentViewer({ id: 'legacy', canHandle: () => true, component: () => platform.React.createElement('p', null, 'Automatic note') });
+        platform.registerAttachmentViewer({
+            id: 'broken', manualLabel: 'Custom viewer', canHandle: () => false,
+            component: () => { throw new Error('Cannot display note'); }
+        });
+    });
+    await row.click();
+    await page.getByRole('tab', { name: 'Attachments', exact: true }).click();
+    const choice = page.getByRole('combobox', { name: /Open with/i });
+    await expect(page.getByText('Automatic note', { exact: true })).toBeVisible();
+    await expect(choice.locator('option[value="legacy"]')).toHaveCount(0);
+    await choice.selectOption({ label: 'Custom viewer' });
+    await expect(page.getByText('Cannot display note', { exact: true })).toBeVisible();
+    await choice.selectOption('');
+    await expect(page.getByText('Automatic note', { exact: true })).toBeVisible();
+});
+
+const alwaysChoose = 'Always choose viewer automatically from MIME type';
+
+test('matched attachments remember automatic viewing across surfaces and keep manual overrides available', async ({ page }) => {
+    const matched = { id: 'report', type: 'text/plain' };
+    const unknown = { id: 'untyped', type: 'application/octet-stream' };
+    let reads = 0;
+    await mockEngine(page, {
+        ...MESSAGE_FIXTURES,
+        [`GET ${attachmentPath}`]: { list: { attachment: [matched, unknown] } },
+        [`GET ${attachmentPath}/report`]: () => {
+            reads++;
+            return { ...matched, content: Buffer.from('delivery report').toString('base64') };
+        },
+        [`GET ${attachmentPath}/untyped`]: { ...unknown, content: Buffer.from('other report').toString('base64') }
+    });
+    await openAttachments(page);
+    const checkbox = page.getByRole('checkbox', { name: alwaysChoose });
+    const choices = page.getByRole('combobox', { name: /Open with/ });
+    await expect(choices).toHaveCount(2);
+    await expect(checkbox).not.toBeChecked();
+    await choices.first().selectOption('textviewer');
+    await expect(page.getByText('delivery report', { exact: true })).toBeVisible();
+    const initialReads = reads;
+    await checkbox.check();
+    await expect(choices.first()).toHaveValue('textviewer');
+    expect(reads).toBe(initialReads);
+
+    await page.goto(`/messages/${CID}`);
+    await page.getByRole('cell', { name: MESSAGE.messageId, exact: true }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'View Attachment', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: /Attachments — Message/ });
+    await expect(dialog.getByText('delivery report', { exact: true })).toBeVisible();
+    await expect(dialog.getByRole('checkbox', { name: alwaysChoose })).toHaveCount(0);
+    const inDialog = dialog.getByRole('combobox', { name: /Open with/ });
+    await expect(inDialog).toHaveCount(1);
+    await inDialog.selectOption('textviewer');
+    await expect(dialog.getByText('other report', { exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: /Open with/ }).click();
+    const automatic = dialog.getByRole('checkbox', { name: alwaysChoose });
+    await expect(automatic).toBeChecked();
+    await inDialog.first().selectOption('textviewer');
+    await automatic.uncheck();
+    await expect(inDialog.last()).toHaveValue('textviewer');
+    await openAttachments(page);
+    await expect(choices).toHaveCount(2);
+    await expect(checkbox).not.toBeChecked();
+});
+
+test('automatic viewer preference is shared by matching files but isolated by engine and user', async ({ page }) => {
+    const files = [{ id: 'first', type: 'text/plain' }, { id: 'second', type: 'text/plain' }];
+    let engine = 'e2e-server-1';
+    let user = 1;
+    await mockEngine(page, {
+        ...MESSAGE_FIXTURES,
+        'GET /server/id': () => engine,
+        'GET /users/current': () => ({ user: { id: user, username: user === 1 ? 'admin' : 'operator' } }),
+        [`GET ${attachmentPath}`]: { list: { attachment: files } },
+        [`GET ${attachmentPath}/*`]: { content: Buffer.from('attachment preview').toString('base64') }
+    });
+    const boxes = page.getByRole('checkbox', { name: alwaysChoose });
+    await openAttachments(page);
+    await boxes.first().check();
+    await expect(boxes.last()).toBeChecked();
+    user = 2;
+    await openAttachments(page);
+    await expect(boxes.first()).not.toBeChecked();
+    user = 1;
+    engine = 'another-engine';
+    await openAttachments(page);
+    await expect(boxes.first()).not.toBeChecked();
+    engine = 'e2e-server-1';
+    await openAttachments(page);
+    await expect(page.getByRole('button', { name: /Open with/ })).toHaveCount(2);
+    await expect(boxes).toHaveCount(0);
+});
+
+const viewerFixtures = {
+    ...MESSAGE_FIXTURES,
+    [`GET ${attachmentPath}`]: { list: { attachment: [{ id: 'report', type: 'text/plain' }] } },
+    [`GET ${attachmentPath}/report`]: { content: Buffer.from('delivery report').toString('base64') }
+};
+
+async function openAdministrator(page: Page) {
+    await page.goto('/settings?tab=administrator');
+    await expect(page.locator('select', { hasText: 'Server Default' })).toBeEnabled();
+}
+
+async function saveAdministrator(page: Page) {
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.locator('.toast-msg', { hasText: 'Preferences saved' })).toBeVisible();
+}
+
+test('Administrator can save and reset the attachment chooser preference', async ({ page }) => {
+    await mockEngine(page, viewerFixtures);
+    await openAttachments(page);
+    await page.getByRole('checkbox', { name: alwaysChoose }).check();
+    const row = page.getByText('Message browser attachment type dialog', { exact: true }).locator('..');
+    const show = row.getByRole('radio', { name: 'Yes' });
+    const hide = row.getByRole('radio', { name: 'No' });
+    await openAdministrator(page);
+    await expect(hide).toBeChecked();
+    await show.check();
+    await saveAdministrator(page);
+    await openAttachments(page);
+    await expect(page.getByRole('checkbox', { name: alwaysChoose })).not.toBeChecked();
+    await openAdministrator(page);
+    await hide.check();
+    await saveAdministrator(page);
+    await openAdministrator(page);
+    await expect(hide).toBeChecked();
+    await page.getByRole('button', { name: 'Restore Defaults', exact: true }).click();
+    await expect(show).toBeChecked();
+    await openAttachments(page);
+    await expect(page.getByRole('checkbox', { name: alwaysChoose })).not.toBeChecked();
+});
+
+test('an older attachment tab preserves newer confirmation and page size preferences', async ({ page, context }) => {
+    const settings = await context.newPage();
+    await mockEngine(page, viewerFixtures);
+    await mockEngine(settings);
+    const confirmation = settings.getByText('Reprocess/remove messages confirmation', { exact: true }).locator('..');
+    await openAdministrator(settings);
+    await confirmation.getByRole('radio', { name: 'No' }).check();
+    await saveAdministrator(settings);
+    await openAttachments(page);
+    const automatic = page.getByRole('checkbox', { name: alwaysChoose });
+    await expect(automatic).not.toBeChecked();
+
+    await openAdministrator(settings);
+    await confirmation.getByRole('radio', { name: 'Yes' }).check();
+    const size = settings.getByRole('spinbutton', { name: 'Message browser page size' });
+    await size.fill('197');
+    await saveAdministrator(settings);
+    await automatic.check();
+    await openAdministrator(settings);
+    await expect(confirmation.getByRole('radio', { name: 'Yes' })).toBeChecked();
+    await expect(size).toHaveValue('197');
+});
+
+test('saving only the viewer setting preserves newer confirmations in an open message browser', async ({ page, context }) => {
+    const other = await context.newPage();
+    await mockEngine(page);
+    await mockEngine(other, viewerFixtures);
+    const confirmation = other.getByText('Reprocess/remove messages confirmation', { exact: true }).locator('..');
+    await openAdministrator(other);
+    await confirmation.getByRole('radio', { name: 'No' }).check();
+    await saveAdministrator(other);
+    await openAdministrator(page);
+
+    await openAdministrator(other);
+    await confirmation.getByRole('radio', { name: 'Yes' }).check();
+    await other.getByRole('spinbutton', { name: 'Message browser page size' }).fill('197');
+    await saveAdministrator(other);
+    await openAttachments(other);
+    const automatic = other.getByRole('checkbox', { name: alwaysChoose });
+    await expect(automatic).not.toBeChecked();
+
+    const viewer = page.getByText('Message browser attachment type dialog', { exact: true }).locator('..');
+    await viewer.getByRole('radio', { name: 'No' }).check();
+    await saveAdministrator(page);
+    await expect(automatic).toBeChecked();
+    await other.getByRole('button', { name: 'Remove Results', exact: true }).click();
+    await expect(other.getByRole('dialog', { name: 'Remove Results', exact: true })).toBeVisible();
+    await openAdministrator(page);
+    await expect(page.getByRole('spinbutton', { name: 'Message browser page size' })).toHaveValue('197');
+});
+
+for (const tab of ['Dashboard', 'Administrator']) test(`an older ${tab} tab preserves a newer automatic viewer choice`, async ({ page, context }) => {
+    const other = await context.newPage();
+    await mockEngine(page, viewerFixtures);
+    await mockEngine(other);
+    const cards = other.getByRole('button', { name: 'Card view', exact: true });
+    if (tab === 'Administrator') {
+        await openAdministrator(other);
+        await other.getByRole('spinbutton', { name: 'Message browser page size' }).fill('197');
+    } else {
+        await other.goto('/dashboard');
+        await expect(cards).toBeVisible();
+    }
+    await openAttachments(page);
+    await page.getByRole('checkbox', { name: alwaysChoose }).check();
+    if (tab === 'Administrator') await saveAdministrator(other);
+    else await cards.click();
+
+    await openAttachments(page);
+    await expect(page.getByRole('button', { name: 'Open with…' })).toBeVisible();
+    if (tab === 'Administrator') await expect(page.getByRole('spinbutton', { name: 'Page Size', exact: true })).toHaveValue('197');
+});
+
+test('Administrator saves an explicit return to the original page size and preserves untouched fields', async ({ page, context }) => {
+    const other = await context.newPage();
+    await mockEngine(page);
+    await mockEngine(other);
+    await openAdministrator(page);
+    const size = page.getByRole('spinbutton', { name: 'Message browser page size' });
+    await expect(size).toHaveValue('20');
+    await openAdministrator(other);
+    await other.getByRole('spinbutton', { name: 'Message browser page size' }).fill('50');
+    await other.getByRole('spinbutton', { name: 'Event browser page size' }).fill('75');
+    await saveAdministrator(other);
+
+    await size.fill('50');
+    await size.fill('20');
+    await saveAdministrator(page);
+    await openAdministrator(page);
+    await expect(size).toHaveValue('20');
+    await expect(page.getByRole('spinbutton', { name: 'Event browser page size' })).toHaveValue('75');
+});
+
+test('an explicit viewer choice survives a later change in a different tab until Save', async ({ page, context }) => {
+    const other = await context.newPage();
+    await mockEngine(page);
+    await mockEngine(other, viewerFixtures);
+    await openAdministrator(page);
+    const viewer = page.getByText('Message browser attachment type dialog', { exact: true }).locator('..');
+    const show = viewer.getByRole('radio', { name: 'Yes' });
+    await expect(show).toBeChecked();
+    await viewer.getByRole('radio', { name: 'No' }).check();
+    await show.check();
+
+    await openAttachments(other);
+    const automatic = other.getByRole('checkbox', { name: alwaysChoose });
+    await automatic.check();
+    await expect(show).toBeChecked();
+    await saveAdministrator(page);
+    await expect(automatic).not.toBeChecked();
+
+    // After Save the row follows external changes again.
+    await automatic.check();
+    await expect(viewer.getByRole('radio', { name: 'No' })).toBeChecked();
 });

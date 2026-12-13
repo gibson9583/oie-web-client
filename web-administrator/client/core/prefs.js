@@ -30,6 +30,7 @@ export const PREF_DEFAULTS = {
     messagePageSize: 20,
     eventPageSize: 100,
     formatMessages: true,
+    messageBrowserShowAttachmentTypeDialog: true,
     confirmReprocessRemove: true,
     filterTransformerShowIteratorDialog: true,
     importLibrariesWithChannels: 'ask',
@@ -47,28 +48,41 @@ export const PREF_DEFAULTS = {
     navLayout: null
 };
 const listeners = new Set();
-/** Observe same-window preference edits, including resets. */
+/** Observe preference edits in this window and other tabs, including resets. */
 export function onPrefsChange(listener) {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
 }
 let cache = null;
 let cacheKey = null; // storageKey the cache belongs to; re-reads when the server namespace changes
-function all() {
+// Keep changes made while storage was unavailable across subsequent merges.
+let unsaved = null;
+function all(refresh = false) {
     const key = storageKey();
-    if (cache && cacheKey === key)
+    if (cacheKey !== key) {
+        cacheKey = key;
+        cache = unsaved = null;
+    }
+    if (cache && !refresh)
         return cache;
-    let next;
+    let stored;
     try {
-        next = { ...PREF_DEFAULTS, ...JSON.parse(localStorage.getItem(key) || '{}') };
+        stored = JSON.parse(localStorage.getItem(key) || '{}');
     }
     catch {
-        next = { ...PREF_DEFAULTS };
+        stored = cache;
     }
-    cache = next;
-    cacheKey = key;
-    return next;
+    cache = { ...PREF_DEFAULTS, ...stored, ...unsaved };
+    return cache;
 }
+if (typeof window !== 'undefined')
+    window.addEventListener?.('storage', event => {
+        if (event.key !== null && event.key !== storageKey())
+            return;
+        all(true);
+        for (const listener of listeners)
+            listener();
+    });
 /** Read one preference (falls back to its default). */
 export function getPref(key) {
     const v = all()[key];
@@ -76,12 +90,15 @@ export function getPref(key) {
 }
 /** Merge and persist a set of preferences. */
 export function setPrefs(obj) {
-    cache = { ...all(), ...obj };
-    cacheKey = storageKey();
+    // A storage event from another tab may still be queued when we save.
+    cache = { ...all(true), ...obj };
     try {
         localStorage.setItem(storageKey(), JSON.stringify(cache));
+        unsaved = null;
     }
-    catch { /* private mode */ }
+    catch {
+        unsaved = { ...unsaved, ...obj };
+    }
     for (const listener of listeners)
         listener();
 }
@@ -90,9 +107,12 @@ export function resetPrefs() {
     cache = { ...PREF_DEFAULTS };
     cacheKey = storageKey();
     try {
-        localStorage.removeItem(storageKey());
+        localStorage.removeItem(cacheKey);
+        unsaved = null;
     }
-    catch { /* private mode */ }
+    catch {
+        unsaved = cache;
+    }
     for (const listener of listeners)
         listener();
 }

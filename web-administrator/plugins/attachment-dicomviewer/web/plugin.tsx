@@ -257,11 +257,13 @@ export function register(platform: Platform) {
                     // the source connector message (Swing getDICOMMessage), not the
                     // raw attachment.
                     const msg = await platform.api.messages.get(channelId, messageId);
+                    if (cancelled) return;
                     const entries = platform.api.asList(msg?.connectorMessages?.entry ?? msg?.connectorMessages);
                     const cms = entries.map((e: any) => e.connectorMessage ?? e).filter(Boolean);
                     const cm = cms.find((c: any) => String(c.metaDataId) === '0') || cms[0];
                     if (!cm) throw new Error('no connector message found for this message');
                     const b64 = String(await platform.api.messages.getDicom(channelId, messageId, cm) ?? '').replace(/\s+/g, '');
+                    if (cancelled) return;
                     if (!b64) throw new Error('the reassembled DICOM is empty');
                     let bin: any;
                     try { bin = atob(b64); } catch { throw new Error('the attachment content is not valid Base64'); }

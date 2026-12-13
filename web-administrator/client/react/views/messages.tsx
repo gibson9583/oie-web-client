@@ -32,7 +32,7 @@ import { describeTargets } from '../action-targets.js';
  * (which otherwise resets the banner to the static route title).
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import * as Collapsible from '@radix-ui/react-collapsible';
@@ -44,7 +44,7 @@ import type { Hl7Descriptions } from '../../core/content-highlight.js';
 import { formatSentProperties } from '../../core/sent-format.js';
 import { mapNode, mappingEntries, messageIdString, sourceMessageReferences, parseResponse, toDisplayString } from '../../core/xstream.js';
 import { routeUrl } from '../../core/deployment.js';
-import { getPref, PREF_DEFAULTS } from '../../core/prefs.js';
+import { getPref, onPrefsChange, PREF_DEFAULTS, setPrefs } from '../../core/prefs.js';
 import { serializeTemplate } from '../../core/serialize.js';
 import type { SerializedTemplate } from '../../core/serialize.js';
 import { parseMessageDocument } from '../../core/message-xml.js';
@@ -55,8 +55,10 @@ import type { OieObject, WireChannel, WireConnector } from '../../core/wire-type
 import { createZip } from '../../core/zip.js';
 import { createCodeEditor, createColumnManager } from '@oie/web-ui';
 import { platform } from '../../core/platform.js';
+import type { AttachmentViewer, Platform } from '../../core/platform.js';
 import { ViewTasks, mountReact } from '../mount.jsx';
 import { PluginSlot } from '../plugin-slot.jsx';
+import { ErrorBoundary } from '../error-boundary.jsx';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
 import { RailPane, TaskButton, SegPill } from '../ui.jsx';
 import { Icon } from '../bridges.jsx';
@@ -1425,16 +1427,22 @@ async function exportAttachment(channelId: any, message: any, attachment: any, s
    Fetch Content + Export controls. */
 function AttachmentFallback({ channelId, message, attachment }: any) {
     const [content, setContent] = useState<any>(null);
+    const mounted = useRef(false);
+    useEffect(() => {
+        mounted.current = true;
+        return () => { mounted.current = false; };
+    }, []);
     const fetchContent = async () => {
         try {
             const full = await api.messages.attachment(channelId, message.messageId, attachment.id);
+            if (!mounted.current) return;
             let c: any = full?.content ?? full;
             if (typeof c === 'string') {
                 try { c = atob(c); } catch { /* keep base64 */ }
             }
             setContent(displayValue(c));
         } catch (e: any) {
-            toast(`Failed to fetch attachment: ${e.message}`, 'error');
+            if (mounted.current) toast(`Failed to fetch attachment: ${e.message}`, 'error');
         }
     };
     return (
@@ -1449,6 +1457,84 @@ function AttachmentFallback({ channelId, message, attachment }: any) {
                     onClick={() => exportAttachment(channelId, message, attachment)} />
             </div>
             {content != null && <pre className="content-pre mt-[13px]">{content}</pre>}
+        </div>
+    );
+}
+
+type AttachmentGroup = { automatic?: AttachmentViewer; attachments: OieObject[] };
+
+/* The checkbox is shared across attachments and the separate dialog root.
+   Once shown, keep this chooser open for the rest of the view so changing
+   the default never hides an override already in use. */
+function AttachmentChooser({ matched, children }: { matched: boolean; children: ReactNode }) {
+    const showChooser = useSyncExternalStore(onPrefsChange, () => getPref('messageBrowserShowAttachmentTypeDialog') !== false);
+    const [expanded, setExpanded] = useState(showChooser);
+    useEffect(() => {
+        if (showChooser) setExpanded(true);
+    }, [showChooser]);
+
+    if (!matched) return <>{children}</>;
+    if (!expanded) {
+        return <button type="button" className="btn btn-sm" onClick={() => setExpanded(true)}>Open with…</button>;
+    }
+    return (
+        <>
+            {children}
+            <label className="check" title="Hide the chooser for future MIME matches. You can change this in Settings → Administrator.">
+                <input type="checkbox" checked={!showChooser} onChange={e => {
+                    try { captureEngineSession(); } catch { return; }
+                    setPrefs({ messageBrowserShowAttachmentTypeDialog: !e.target.checked });
+                }} />
+                Always choose viewer automatically from MIME type
+            </label>
+        </>
+    );
+}
+
+/* Keep the choice local to this block and this open tab/dialog. A grouped
+   viewer always gets the same representative attachment. Only a manual
+   single-attachment viewer uses the selected fragment. */
+function AttachmentBlock({ platform, channelId, message, group, choices }: {
+    platform: Platform; channelId: string; message: OieObject;
+    group: AttachmentGroup; choices: Map<string, AttachmentViewer>;
+}) {
+    const { automatic, attachments } = group;
+    const [choice, setChoice] = useState('');
+    const [targetId, setTargetId] = useState('');
+    const manual = choices.get(choice);
+    const viewer = manual ?? automatic;
+    const attachment = manual
+        ? attachments.find(a => displayValue(a.id) === targetId) ?? attachments[0]
+        : attachments[0];
+    return (
+        <div className="mt-[13px]">
+            {choices.size > 0 && (
+                <div className="flex flex-wrap items-center gap-2 text-text-dim">
+                    <AttachmentChooser matched={!!automatic}>
+                        <label className="inline-flex items-center max-w-full gap-2 whitespace-nowrap">
+                            Open with
+                            <select className="min-w-0" value={manual?.id ?? ''} onChange={e => setChoice(e.target.value)}>
+                                <option value="">{automatic?.handleMultiple ? 'Automatic (whole message)' : 'Automatic'}</option>
+                                {Array.from(choices.values(), v => <option key={v.id} value={v.id}>{v.manualLabel}</option>)}
+                            </select>
+                        </label>
+                        {manual && attachments.length > 1 && (
+                            <label className="inline-flex items-center max-w-full gap-2 whitespace-nowrap">
+                                Attachment
+                                <select className="min-w-0" value={displayValue(attachment.id)} onChange={e => setTargetId(e.target.value)}>
+                                    {attachments.map(a => <option key={displayValue(a.id)} value={displayValue(a.id)}>{displayValue(a.id)}</option>)}
+                                </select>
+                            </label>
+                        )}
+                    </AttachmentChooser>
+                    {viewer && <span className="truncate">{displayValue(attachment.type)}{attachments.length === 1 && ` · ${displayValue(attachment.id)}`}</span>}
+                </div>
+            )}
+            {viewer ? (
+                <ErrorBoundary compact label="Attachment viewer failed" key={JSON.stringify([manual?.id, attachment.id])}>
+                    <PluginSlot def={viewer} ctx={{ attachment, channelId, messageId: message.messageId, platform, manual: !!manual }} />
+                </ErrorBoundary>
+            ) : <AttachmentFallback channelId={channelId} message={message} attachment={attachment} />}
         </div>
     );
 }
@@ -1484,25 +1570,26 @@ function AttachmentList({ platform, channelId, message }: any) {
     if (state.status === 'error') return <div className="text-text-faint">{`Failed to load attachments: ${(state as any).error}`}</div>;
     if (!(state as any).attachments.length) return <div className="text-text-faint">No attachments</div>;
 
-    const shownOnce = new Set();
-    const blocks: any[] = [];
-    for (const attachment of (state as any).attachments) {
-        const viewer = platform.attachmentViewers().find((x: any) => { try { return x.canHandle(attachment); } catch { return false; } });
-        if (viewer && viewer.handleMultiple) {
-            if (shownOnce.has(viewer.id)) continue;
-            shownOnce.add(viewer.id);
-        }
-        if (viewer && viewer.component) {
-            blocks.push(
-                <div className="mt-[13px]" key={`v:${displayValue(attachment.id)}`}>
-                    <PluginSlot def={viewer} ctx={{ attachment, channelId, messageId: message.messageId, platform }} />
-                </div>);
-        } else {
-            blocks.push(<AttachmentFallback key={`a:${displayValue(attachment.id)}`}
-                channelId={channelId} message={message} attachment={attachment} />);
+    const viewers: AttachmentViewer[] = platform.attachmentViewers().filter((v: AttachmentViewer) => typeof v?.component === 'function');
+    const choices = new Map<string, AttachmentViewer>();
+    for (const viewer of viewers) {
+        if (!viewer.handleMultiple && typeof viewer.manualLabel === 'string' && viewer.manualLabel.trim()
+            && typeof viewer.id === 'string' && viewer.id.trim() && !choices.has(viewer.id)) {
+            choices.set(viewer.id, viewer);
         }
     }
-    return <>{blocks}</>;
+    const groups = new Map<string, AttachmentGroup>();
+    for (const attachment of state.attachments) {
+        const automatic = viewers.find(v => { try { return v.canHandle(attachment); } catch { return false; } });
+        const key = automatic?.handleMultiple ? `viewer:${automatic.id}` : `attachment:${displayValue(attachment.id)}`;
+        const group = groups.get(key);
+        if (group) group.attachments.push(attachment);
+        else groups.set(key, { automatic, attachments: [attachment] });
+    }
+    return Array.from(groups, ([key, group]) => (
+        <AttachmentBlock key={JSON.stringify([channelId, message.messageId, key])}
+            platform={platform} channelId={channelId} message={message} group={group} choices={choices} />
+    ));
 }
 
 // View Attachment (Swing MESSAGE_VIEW_IMAGE) — modal listing the message's

@@ -34,6 +34,30 @@ Message Trees appear when native engine endpoints or Web Support provide exact
 serialization. Text formatting is client-side and can be controlled in
 Administrator preferences.
 
+## Attachment viewers
+
+Open the **Attachments** tab or choose **View Attachment** from a message's
+context menu. If the MIME type is wrong or too generic, use **Open with** to
+choose an installed viewer such as Text, Image, or PDF. Choose **Automatic**
+to return to MIME detection. The choice applies only to the current view and
+leaves the stored attachment unchanged.
+
+When a viewer matches, check **Always choose viewer automatically from MIME type**
+to hide the chooser on future matches. The web client saves this preference
+immediately for your account and engine in this browser. Your current viewer
+stays open. Choose **Open with…** to override a match or clear the checkbox.
+If no viewer matches, the chooser stays visible.
+
+Whether **Text Viewer** opens automatically or you select it, use **Decode
+Base64 Data** to switch between stored Base64 and decoded text. The viewer
+checks this box by default only when decoding produces readable UTF-8.
+This keeps ordinary words like `test` readable even though they also happen
+to be valid Base64 for binary data.
+
+The automatic DICOM viewer reassembles the whole message. To inspect an
+individual file in a group, select another viewer under **Open with**.
+The **Attachment** menu then appears so you can choose the file.
+
 ## Message tasks
 
 - **Send Message** submits a new message to the selected channel.

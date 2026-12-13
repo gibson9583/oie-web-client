@@ -162,7 +162,7 @@ ones are built.
 | `CodeTemplatePlugin` (`getReferenceItems`) | `http` (HTTP Listener/Sender Functions), `file` (File Reader Functions) | `registerReferences(category, items)`: adds entries to the filter/transformer Reference list, in a new category or in an existing one such as `Conversion Functions`, and to script autocomplete. Each entry shows only in its `contexts`. API `4.8`+ |
 | `CodeTemplateTypePlugin` | Custom function template | `registerCodeTemplateType(id, definition)`: custom properties class, editor, supported contexts, and optional validation. API `4.10`+; see [code-template contracts](#api-410-plugin-contracts). |
 | `TransformerStepPlugin` / `FilterRulePlugin` | mapper, messagebuilder, javascriptstep, xsltstep, destinationsetfilter, scriptfilestep, iterator; rulebuilder, javascriptrule, scriptfilerule | bundled as the `transformer-steps` web plugin calling `registerStepType` / `registerRuleType` |
-| `AttachmentViewer` | `imageviewer`, `pdfviewer`, `dicomviewer`, `textviewer` | each ships as a web plugin (`plugins/attachment-*`) calling `registerAttachmentViewer`; the message browser picks the first whose `canHandle(attachment)` matches |
+| `AttachmentViewer` | `imageviewer`, `pdfviewer`, `dicomviewer`, `textviewer` | The message browser picks the first viewer whose `canHandle(attachment)` matches. Single-attachment viewers can also opt into [Open with](#api-413-plugin-contracts). |
 | `ConnectorSettingsPanel` | every connector (tcp, http, file, …) | each ships as a web plugin (`plugins/connector-*`) calling `registerConnectorPanel`; panels live in the shared connector library (`client/connectors/*.js` + `forms.js`). See `plugins/sqs-connector` in the SQS repo for a third-party one |
 | `ConnectorPropertiesPlugin` | `httpauth` (HTTP Authentication), SSL managers | `httpauth` ships as a web plugin (`plugins/httpauth`) calling `registerConnectorPropertiesPanel`; renders as the "Authentication" panel on HTTP Listener sources |
 | Connector Test Connection listener override | TLS Manager | `registerConnectionTest` selects a plugin test from the current connector properties. See [Connector test overrides](#connector-test-overrides). |
@@ -234,7 +234,7 @@ export function register() {
 
 The framework surface — the `platform` registries plus the `@oie/web-*` exports —
 is versioned by an **API contract version**, `platform.apiVersion`. Web Administrator
-implements **4.12.0** against OIE **4.6.0**. The API minor can advance independently
+implements **4.13.0** against OIE **4.6.0**. The API minor can advance independently
 when exports are added; it is not the application or engine version. It follows
 major.minor (the patch is ignored for compatibility): the **minor** bumps when the
 surface *grows* (new registry, export or supported descriptor field), the **major** bumps on any *breaking*
@@ -272,6 +272,29 @@ Guidance:
 - For runtime feature-detection, read `platform.apiVersion` directly (import
   `OIE_API_VERSION` / `apiCompatible` from `@oie/web-shell` if you need the raw value
   or the comparison helper).
+
+### API 4.13 plugin contracts
+
+API **4.13.0** adds **Open with** to the Attachments tab and the View Attachment
+dialog. To offer a viewer for a single attachment even when its MIME type is
+incorrect, register a unique `id` and a nonempty `manualLabel`. Declare
+`"oie": { "apiMin": "4.13" }` if your plugin requires manual selection.
+
+```jsx
+platform.registerAttachmentViewer({
+    id: 'report-viewer',
+    manualLabel: 'Report Viewer',
+    canHandle: attachment => attachment.type === 'application/x-report',
+    component: ReportViewer
+});
+```
+
+The component receives `manual: true` for an explicit choice, including when
+`canHandle` returned false. It receives the original attachment metadata.
+Check the content and report unreadable data in the viewer. Choosing
+**Automatic** restores the first match or the attachment details if none
+matched. Viewers without `manualLabel` and whole-message viewers
+(`handleMultiple: true`, such as DICOM) remain automatic only.
 
 ### API 4.12 Iterator helpers and editors
 
@@ -793,7 +816,7 @@ platform.setAuthorizationController({
 
 | API | Purpose |
 |---|---|
-| `platform.apiVersion` | The `@oie/*` API contract version this web administrator implements — is `"4.12.0"`, independently of the engine version. Read it for runtime feature-detection; declare your minimum via `oie.apiMin` in `plugin.json`. See [API version compatibility](#api-version-compatibility). |
+| `platform.apiVersion` | The current `@oie/*` API contract version is `"4.13.0"`. Read it for runtime feature detection and declare your minimum via `oie.apiMin` in `plugin.json`. See [API version compatibility](#api-version-compatibility). |
 | `platform.React` | The host's React instance — `const React = platform.React` at module scope, then write JSX. Sharing it is mandatory (one instance app-wide); never `import 'react'`. |
 | `platform.reactView(Component)` | Wraps a React component as a routed-view handler for `registerView(path, platform.reactView(Component), { title })`. The component gets `{ params, query }` props. |
 | `platform.api` | Full engine REST client (`api.channels`, `api.messages`, `api.status`, … plus raw `api.get/post/put/del`). All calls share the user's session. |
