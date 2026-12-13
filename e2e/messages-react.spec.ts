@@ -673,6 +673,72 @@ test('Open with overrides a wrong MIME match independently and restores automati
     await expect(page.getByText('Résumé', { exact: true })).toHaveCount(0);
 });
 
+for (const surface of ['tab', 'dialog']) test(`manual Text Viewer reverses stored Base64 in the ${surface}`, async ({ page }) => {
+    const file = { id: 'note', type: 'application/octet-stream' };
+    const text = 'Registration note: the appointment is confirmed. Résumé.';
+    // Identity encodes binary input before XStream encodes the attachment bytes.
+    const stored = Buffer.from(text).toString('base64') + '\r\n';
+    let reads = 0;
+    await mockEngine(page, {
+        ...MESSAGE_FIXTURES,
+        [`GET ${attachmentPath}`]: { list: { attachment: file } },
+        [`GET ${attachmentPath}/note`]: () => {
+            const value = ++reads === 1 ? stored : text;
+            return { attachment: { ...file, content: Buffer.from(value).toString('base64') } };
+        }
+    });
+    if (surface === 'tab') await openAttachments(page);
+    else {
+        await page.goto(`/messages/${CID}`);
+        await page.getByRole('cell', { name: MESSAGE.messageId, exact: true }).click({ button: 'right' });
+        await page.getByRole('menuitem', { name: 'View Attachment', exact: true }).click();
+    }
+    const scope = surface === 'tab' ? page.getByRole('tabpanel') : page.getByRole('dialog', { name: /Attachments/ });
+    const choice = scope.getByRole('combobox', { name: /Open with/ });
+    const decode = scope.getByRole('checkbox', { name: 'Decode Base64 Data' });
+    const preview = scope.locator('pre');
+    await choice.selectOption('textviewer');
+    await expect(decode).toBeChecked();
+    await expect(preview).toHaveText(text);
+    await decode.uncheck();
+    await expect(preview).toHaveJSProperty('textContent', stored);
+    await decode.check();
+    await expect(preview).toHaveText(text);
+    expect(reads).toBe(1);
+
+    await choice.selectOption('');
+    await choice.selectOption('textviewer');
+    await expect(preview).toHaveText(text);
+    await expect(decode).toHaveCount(0);
+    expect(reads).toBe(2);
+});
+
+test('manual Text Viewer preserves ordinary words and leaves automatic viewing unchanged', async ({ page }) => {
+    const file = { id: 'note', type: 'text/plain' };
+    // "test" is canonical Base64, but the decoded bytes are not readable UTF-8.
+    const word = 'test';
+    await mockEngine(page, {
+        ...MESSAGE_FIXTURES,
+        [`GET ${attachmentPath}`]: { list: { attachment: file } },
+        [`GET ${attachmentPath}/note`]: { attachment: { ...file, content: Buffer.from(word).toString('base64') } }
+    });
+    await openAttachments(page);
+    const choice = page.getByRole('combobox', { name: /Open with/ });
+    const decode = page.getByRole('checkbox', { name: 'Decode Base64 Data' });
+    const preview = page.getByRole('tabpanel').locator('pre');
+    await expect(preview).toHaveText(word);
+    await expect(decode).toHaveCount(0);
+    await choice.selectOption('textviewer');
+    await expect(decode).toBeVisible();
+    await expect(decode).not.toBeChecked();
+    await expect(preview).toHaveText(word);
+    await decode.check();
+    await expect(preview).toHaveText(Buffer.from(word, 'base64').toString('utf8'));
+    await choice.selectOption('');
+    await expect(preview).toHaveText(word);
+    await expect(decode).toHaveCount(0);
+});
+
 test('View Attachment opens a generic file as an image and forgets the override on close', async ({ page }) => {
     const file = { id: 'pixel', type: 'application/octet-stream' };
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';

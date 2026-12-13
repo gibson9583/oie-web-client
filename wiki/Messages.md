@@ -42,6 +42,10 @@ choose an installed viewer such as Text, Image, or PDF. Choose **Automatic**
 to return to MIME detection. The choice applies only to the current view and
 leaves the stored attachment unchanged.
 
+If you choose **Text Viewer** and the stored content is Base64, use
+**Decode Base64 Data** to switch between the decoded text and the stored
+value. Readable UTF-8 text opens decoded by default.
+
 The automatic DICOM viewer reassembles the whole message. For a group of
 attachments, use **Attachment** to choose which individual file to open
 with another viewer.
