@@ -426,18 +426,20 @@ export function rewriteElementIteratorVariables(element: Element, ancestors: Ele
     if (ancestors.length) rewriteSubtree(element, value => rewriteIteratorExpression(value, ancestors, replace, transformer));
 }
 
-export function relocateElementIteratorVariables(element: Element, previous: Element[], current: Element[], transformer?: Element): void {
+export function relocateElementIteratorVariables(element: Element, previous: Element[], current: Element[],
+    transformer?: Element, rebindShared = false): void {
     let shared = 0;
     while (shared < previous.length && previous[shared] === current[shared]) shared++;
     const departed = previous.slice(shared).reverse();
-    const entered = current.slice(shared);
-    if (!departed.length && !entered.length) return;
+    // Explicit assignment applies every destination binding, including the current parent.
+    const destination = current.slice(rebindShared ? 0 : shared);
+    if (!departed.length && !destination.length) return;
     rewriteSubtree(element, value => {
         if (typeof value !== 'string') return value;
         // An explicit index following a detached loop index belongs to its selected item.
         const detachedIndices: number[] = [];
         for (const iterator of departed) value = rewriteIteratorIndex(value, iterator, false, { detachedIndices, transformer });
-        for (const iterator of entered) value = rewriteIteratorIndex(value, iterator, true, { detachedIndices, transformer });
+        for (const iterator of destination) value = rewriteIteratorIndex(value, iterator, true, { detachedIndices, transformer });
         return value;
     });
 }

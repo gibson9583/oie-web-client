@@ -234,6 +234,31 @@ test('moving a child and its Iterator preserves the stored mapping and default',
     expect(mapped).toMatchObject({ mapping: expression, defaultValue: expression });
 });
 
+test('assigning a Mapper to its current Iterator applies the parent index', async ({ page }) => {
+    const boundDefault = PREFIX + "[i]['OBX.5'][1].toString()";
+    const observation = { ...mapper(), defaultValue: boundDefault };
+    const save = await openEditor(page, [iterator('Observations', 'i', [observation, { ...mapper(), name: 'Sibling' }])],
+        'transformer', '', 'HL7V2');
+    const selected = row(page, observation.name).locator('td.num');
+    await selected.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Move Step Down' }).click();
+    const savedMapper = (elements: any) => children(elements, 'Observations')[MAPPER][1];
+    expect(savedMapper(await save())).toMatchObject({ mapping: mapping(), defaultValue: boundDefault });
+
+    await click(page, 'Assign To Iterator');
+    const dialog = page.getByRole('dialog', { name: 'Assign To Iterator' });
+    await expect(dialog.getByLabel('Iterator', { exact: true }).locator('option:checked')).toHaveText('Observations');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.getByRole('button', { name: 'Save Channel', exact: true })).toBeHidden();
+
+    await click(page, 'Assign To Iterator');
+    await dialog.getByRole('button', { name: 'Use Iterator' }).click();
+    expect(savedMapper(await save())).toMatchObject({ mapping: mapping('i'), defaultValue: boundDefault });
+    await page.reload();
+    await selected.click();
+    await expect(page.locator('.step-editor-fill .field:has(label:text-is("Mapping")) input')).toHaveValue(mapping('i'));
+});
+
 test('renaming a populated Iterator updates child paths and rejects a nested index in use', async ({ page }) => {
     const observation = { ...mapper(), mapping: PREFIX + '[i].value.toString()' };
     const loop = iterator('Loop', 'i', [observation, iterator('Nested', 'nested', [], [PREFIX + '[i].item'])]);

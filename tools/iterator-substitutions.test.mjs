@@ -160,6 +160,22 @@ test('reassigning an indexed child preserves the fixed index behind its old iter
     assert.equal(child.mapping, prefix + '[j][1].toString()');
 });
 
+test('explicit reassignment applies shared and new bindings while preserving fixed selectors', () => {
+    const field = "['OBX.5']";
+    const innerPrefix = prefix + '[i]' + field;
+    const inner = indexVariable => ({ properties: { indexVariable, prefixSubstitutions: [innerPrefix] } });
+    const previous = [iterator, inner('j')];
+    const destination = [iterator, inner('k')];
+    const child = { __type: 'com.mirth.connect.plugins.mapper.MapperStep',
+        mapping: prefix + '[0]' + field + '[0][1].toString()', defaultValue: innerPrefix + '[j][2].toString()' };
+    relocateElementIteratorVariables(child, previous, destination, undefined, true);
+    assert.equal(child.mapping, innerPrefix + '[k][1].toString()');
+    assert.equal(child.defaultValue, innerPrefix + '[k][2].toString()');
+    relocateElementIteratorVariables(child, destination, destination, undefined, true);
+    assert.equal(child.mapping, innerPrefix + '[k][1].toString()');
+    assert.equal(child.defaultValue, innerPrefix + '[k][2].toString()');
+});
+
 test('the wizard retains fixed selectors and treats a call receiver and arguments as a single target', () => {
     for (const [source, selected] of [
         ['msg.rows()[0][fields[n]]', 'msg.rows()'],

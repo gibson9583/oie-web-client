@@ -1774,13 +1774,14 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
         return '';
     }
 
-    function relocateElement(path: number[], parent: any, { index }: { index?: number } = {}) {
+    function relocateElement(path: number[], parent: any,
+        { index, rebindShared = false }: { index?: number; rebindShared?: boolean } = {}) {
         const elements = elementsRef.current;
         const el = elementAtPath(elements, path);
         const previous = iteratorAncestors(path);
         const parentPath = parent ? pathOf(parent, elements) : null;
         const current = parentPath ? [...iteratorAncestors(parentPath), parent] : [];
-        relocateElementIteratorVariables(el, previous, current, transformer);
+        relocateElementIteratorVariables(el, previous, current, transformer, rebindShared);
         listAtPath(elements, path).splice(path[path.length - 1], 1);
         const destination = parent ? childrenOf(parent) : elements;
         destination.splice(index ?? destination.length, 0, el);
@@ -1939,7 +1940,7 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
                 rewriteElementIteratorVariables(iterator, iteratorAncestors(pathOf(iterator, elementsRef.current)), true, transformer);
                 iterator.name = iteratorName(iterator);
             }
-            relocateElement(created ? pathOf(el, elementsRef.current) : sourcePath, iterator);
+            relocateElement(created ? pathOf(el, elementsRef.current) : sourcePath, iterator, { rebindShared: true });
         };
         chooseIterator(el, parent, assign);
     }
