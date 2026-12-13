@@ -279,6 +279,32 @@ test('renaming a populated Iterator updates child paths and rejects a nested ind
     expect(saved.children[ITERATOR][0].properties.target).toBe(PREFIX + '[k].item');
 });
 
+test('editing Iterator prefixes after an index rename keeps the new binding and blank drafts', async ({ page }) => {
+    const dependent = (index: string) => PREFIX + `[${index}]['OBX.5']`;
+    const save = await openEditor(page, [iterator('Observations', 'i', [], [PREFIX, dependent('i')])]);
+    const add = page.getByRole('button', { name: 'New prefix' });
+    const index = page.locator('.step-editor-fill .field:has(label:text-is("Index Variable")) input');
+    const draft = page.getByRole('textbox', { name: 'Prefix 3' });
+    await add.click();
+    await draft.fill('  ');
+
+    await index.fill('j');
+    await add.click();
+    await page.getByRole('textbox', { name: 'Prefix 4' }).fill("tmp['OBX']");
+    expect((await save())[ITERATOR][0].properties).toMatchObject({
+        indexVariable: 'j', prefixSubstitutions: { string: [PREFIX, dependent('j'), "tmp['OBX']"] }
+    });
+    await expect(draft).toHaveValue('  ');
+
+    await index.fill('k');
+    await draft.click();
+    await expect(draft).toBeFocused();
+    await draft.fill("tmp['value']");
+    expect((await save())[ITERATOR][0].properties).toMatchObject({
+        indexVariable: 'k', prefixSubstitutions: { string: [PREFIX, dependent('k'), "tmp['value']", "tmp['OBX']"] }
+    });
+});
+
 test('a nested index rename checks a sibling accumulator and accepts the default script comment', async ({ page }) => {
     const inner = iterator('Inner', 'j', [], [PREFIX + "[i]['OBX.5']"]);
     const save = await openEditor(page, [iterator('Outer', 'i', [{ ...mapper(), mapping: mapping('i') }, inner])]);

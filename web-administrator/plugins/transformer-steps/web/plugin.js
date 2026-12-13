@@ -63,14 +63,17 @@ function Select({ options, value, onChange }) {
   }));
 }
 function ExpressionTable({ label, value, condition, keep = Boolean, onChange }) {
-  const [rows, setRows] = React.useState(() => stringListValues(value));
+  const draftRows = (rows2) => rows2.flatMap((text, index) => keep(text) ? [] : [{ index, text }]);
+  const [drafts, setDrafts] = React.useState(() => draftRows(stringListValues(value)));
+  const rows = stringListValues(value).filter(keep);
+  for (const { index, text } of drafts) rows.splice(index, 0, text);
   const [selected, setSelected] = React.useState(-1);
   const disabled = condition !== void 0 && !CONDITION_USES_VALUES.has(condition);
   React.useEffect(() => {
     setSelected(-1);
   }, [condition]);
   const change = (next) => {
-    setRows(next);
+    setDrafts(draftRows(next));
     const saved = next.filter(keep);
     onChange(saved.length ? { string: saved } : "");
   };
@@ -241,7 +244,10 @@ function makeIteratorEditor(isRule) {
             setIndex(e.target.value);
             setIndexError("");
           },
-          onBlur: (e) => setIndexError(onRenameIteratorIndex(element, e.target.value)),
+          onBlur: (e) => {
+            setIndexError(onRenameIteratorIndex(element, e.target.value));
+            force();
+          },
           onKeyDown: (e) => {
             if (e.key === "Enter") {
               e.preventDefault();
@@ -290,6 +296,7 @@ function makeIteratorEditor(isRule) {
           onChange: (value) => {
             props.prefixSubstitutions = value;
             onChange();
+            force();
           }
         }
       )
