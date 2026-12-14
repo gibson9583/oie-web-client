@@ -49,7 +49,7 @@ import { serializeTemplate } from '../../core/serialize.js';
 import type { SerializedTemplate } from '../../core/serialize.js';
 import { parseMessageDocument } from '../../core/message-xml.js';
 import { toXStreamXml } from '../../core/xstream-xml.js';
-import { ApiError } from '../../core/api.js';
+import { ApiError, type QueryParams } from '../../core/api.js';
 import { destinationsOf } from '../../core/oie.js';
 import type { OieObject, WireChannel, WireConnector } from '../../core/wire-types.js';
 import { createZip } from '../../core/zip.js';
@@ -318,7 +318,8 @@ function pickBinaryFile() {
     });
 }
 
-function deployedConnectors(xml: string, channelId: string) {
+async function loadDeployedConnectors(channelId: string) {
+    const xml = await api.getXml(`/channels/${encodeURIComponent(channelId)}/status`);
     const doc = new DOMParser().parseFromString(xml, 'text/xml');
     const status = doc.documentElement;
     const hasText = (element: Element) => Array.from(element.childNodes)
@@ -378,6 +379,14 @@ async function matchingDeploymentDestinations(channelId: string) {
         }));
 }
 
+async function permittedDeploymentDestinations(channelId: string) {
+    try { return await matchingDeploymentDestinations(channelId); }
+    catch (e) {
+        if (e instanceof ApiError && e.status === 403) return null;
+        throw e;
+    }
+}
+
 /* Shared Send Message dialog (parity with the Swing EditMessageDialog) — pops
    over whichever view invokes it. onSent() runs after a successful submit
    (e.g. to refresh a results list). */
@@ -415,15 +424,13 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
         // XML also preserves names such as "1e3" or "null" that XStream JSON
         // coerces to primitives. This is the same existing status endpoint.
         try {
-            connectors = deployedConnectors(await api.getXml(`/channels/${encodeURIComponent(channelId)}/status`), channelId);
+            connectors = await loadDeployedConnectors(channelId);
         } catch (e) {
             if (!canOpen()) return;
             if (!draft || !(e instanceof ApiError) || e.status !== 403) throw e;
             restrictedRouting = true;
             if (draft.metaDataId > 0) {
-                let deployed = null;
-                try { deployed = await matchingDeploymentDestinations(channelId); }
-                catch (error) { if (!(error instanceof ApiError) || error.status !== 403) throw error; }
+                const deployed = await permittedDeploymentDestinations(channelId);
                 unverifiedDestination = deployed === null;
                 connectors = deployed ?? [];
             }
@@ -2007,29 +2014,48 @@ function openAdvancedSearch({ channelId, connectors, metaDataColumns, adv, onApp
 
 /* ---- reprocess dialog ------------------------------------------------------------- */
 
+type ReprocessTarget = { messageId: string | number; metaDataId: number } | { total: number; params: QueryParams };
+
 /* Shared "Reprocessing Options" dialog (Swing ReprocessMessagesDialog) — used
    for both a single message and the whole result set. Overwrite checkbox +
    a "reprocess through the following destinations" table with Select All /
-   Deselect All. All checked = reprocess through all (filterDestinations off);
-   a subset turns on filterDestinations with those metaDataIds. The results
-   variant adds the red warning and the REPROCESSALL confirmation. */
-function reprocessDialog({ channelId, connectors, total, lastParams, messageId, selectedMetaDataId = 0, isResults, onDone, assertCurrent = () => {}, assertSession }: any) {
-    const destRows = connectors.filter((c: any) => Number(c.metaDataId) > 0).map((c: any) => ({
+   Deselect All. Source and results default to all deployed destinations.
+   A destination row stays scoped to explicit IDs until Select All is used. */
+function reprocessDialog({ channelId, target, connectors, notice, originalOnly, onDone, assertCurrent, assertSession }: {
+    channelId: string;
+    target: ReprocessTarget;
+    connectors: { metaDataId: number; name?: string | null }[];
+    notice?: string;
+    originalOnly: boolean;
+    onDone: () => void;
+    assertCurrent: () => void;
+    assertSession: () => void;
+}) {
+    const isResults = 'params' in target;
+    const selectedMetaDataId = isResults ? 0 : target.metaDataId;
+    let explicitlySelectedAll = false;
+    const destRows = connectors.filter(c => c.metaDataId > 0).map(c => ({
         metaDataId: c.metaDataId, name: c.name,
-        input: h('input', { type: 'checkbox', checked: selectedMetaDataId <= 0 || Number(c.metaDataId) === selectedMetaDataId })
+        input: h('input', {
+            type: 'checkbox', checked: selectedMetaDataId === 0 || c.metaDataId === selectedMetaDataId,
+            onChange: () => { explicitlySelectedAll = false; }
+        }) as HTMLInputElement
     }));
     const overwrite = checkbox('Overwrite existing messages and update statistics', false);
-    const setAll = (v: any) => destRows.forEach((r: any) => { r.input.checked = v; });
+    const setAll = (checked: boolean) => {
+        explicitlySelectedAll = checked;
+        destRows.forEach(r => { r.input.checked = checked; });
+    };
 
     const destTable = destRows.length ? h('div',
-        h('div', { class: 'flex justify-end gap-2.5 my-1 mx-0' },
+        !originalOnly ? h('div', { class: 'flex justify-end gap-2.5 my-1 mx-0' },
             h('a', { class: 'link-btn', onClick: () => setAll(true) }, 'Select All'),
             h('span.text-text-faint', '|'),
-            h('a', { class: 'link-btn', onClick: () => setAll(false) }, 'Deselect All')),
+            h('a', { class: 'link-btn', onClick: () => setAll(false) }, 'Deselect All')) : null,
         h('div.dt-wrap', { class: 'max-h-[144px] overflow-auto' },
             h('table.dt',
                 h('thead', h('tr', h('th', 'Destination'), h('th', { class: 'w-[81px]' }, 'Included'))),
-                h('tbody', destRows.map((d: any) => h('tr',
+                h('tbody', destRows.map(d => h('tr',
                     h('td', d.name || `Destination ${d.metaDataId}`),
                     h('td', { class: 'text-center' }, d.input))))))) : null;
 
@@ -2039,8 +2065,9 @@ function reprocessDialog({ channelId, connectors, total, lastParams, messageId, 
         body: h('div',
             isResults ? h('div', {
                 class: 'text-err mb-2.5 text-[11px]'
-            }, h('b', 'Warning: '), `This will reprocess all ${fmtNumber(total)} result(s) for the current search criteria, including those not listed on the current page.`) : null,
+            }, h('b', 'Warning: '), `This will reprocess all ${fmtNumber(target.total)} result(s) for the current search criteria, including those not listed on the current page.`) : null,
             overwrite.el,
+            notice ? h('div.mt-[13px]', notice) : null,
             destRows.length ? h('div.mt-[13px]', 'Reprocess through the following destinations:') : null,
             destTable),
         buttons: [
@@ -2049,10 +2076,11 @@ function reprocessDialog({ channelId, connectors, total, lastParams, messageId, 
                 label: 'OK', primary: true,
                 onClick: async () => {
                     try { assertSession(); } catch { return false; }
-                    const checked = destRows.filter((r: any) => r.input.checked).map((r: any) => r.metaDataId);
-                    // No destinations, or all checked → reprocess through all (no filter).
-                    const metaDataIds = (!destRows.length || checked.length === destRows.length) ? null : checked;
-                    const filterDestinations = metaDataIds != null;
+                    // Even a single checked row can be the entire list. A redeploy
+                    // between opening and dispatch must not widen that selection.
+                    const checked = destRows.filter(r => r.input.checked).map(r => r.metaDataId);
+                    const filterDestinations = checked.length !== destRows.length || (selectedMetaDataId > 0 && !explicitlySelectedAll);
+                    const metaDataIds = filterDestinations ? checked : [];
                     // The REPROCESSALL confirmation is gated on the
                     // "Reprocess/remove messages confirmation" preference.
                     if (isResults && getPref('confirmReprocessRemove') !== false) {
@@ -2072,13 +2100,13 @@ function reprocessDialog({ channelId, connectors, total, lastParams, messageId, 
                             // Reprocessing a whole result set runs as long as the
                             // engine needs — no client ceiling (timeoutMs: null).
                             await api.post(`/channels/${channelId}/messages/_reprocess`, null, {
-                                params: { ...lastParams, replace: overwrite.input.checked, filterDestinations, metaDataId: metaDataIds || [] },
+                                params: { ...target.params, replace: overwrite.input.checked, filterDestinations, metaDataId: metaDataIds },
                                 timeoutMs: null
                             });
                             assertSession();
                             toast('Reprocess task submitted');
                         } else {
-                            await api.messages.reprocess(channelId, messageId, overwrite.input.checked, filterDestinations, metaDataIds || []);
+                            await api.messages.reprocess(channelId, target.messageId, overwrite.input.checked, filterDestinations, metaDataIds);
                             assertSession();
                             toast('Reprocess task sent');
                         }
@@ -2530,6 +2558,7 @@ export function MessagesView({ params, query }: any) {
     // Latest selection mirror: async detail loads guard against a stale row, and
     // task-pane buttons resolve their target at execution time.
     const selectedRef = useRef<any>(null);
+    const reprocessGenRef = useRef(0);
     const [removingMessages, setRemovingMessages] = useState(0);
     const phiEnabledRef = useRef(false);
     const metaDataReadyRef = useRef(!channelId);
@@ -3261,6 +3290,7 @@ export function MessagesView({ params, query }: any) {
     function messageRowMenu(m: any, metaDataId: any, e: any) {
         e.preventDefault();
         selectMessage(m, metaDataId);
+        const selection = selectedRef.current;
         const pluginItems = messageActionItems(m, metaDataId);
         contextMenu(e.clientX, e.clientY, [
             { label: 'Refresh', icon: 'refresh', task: 'doRefreshMessages', group: 'message', onClick: () => searchRef.current(true) },
@@ -3270,7 +3300,7 @@ export function MessagesView({ params, query }: any) {
             { label: 'Export Results', icon: 'export', task: 'doExportMessages', group: 'message', onClick: () => exportResultsTask() },
             '-',
             { label: 'Reprocess Results', icon: 'transform', task: 'doReprocessFilteredMessages', group: 'message', onClick: () => reprocessResultsTask() },
-            { label: 'Reprocess Message', icon: 'transform', task: 'doReprocessMessage', group: 'message', onClick: () => reprocessTask({ m, metaDataId }) },
+            { label: 'Reprocess Message', icon: 'transform', task: 'doReprocessMessage', group: 'message', onClick: () => reprocessTask(selection) },
             '-',
             { label: 'View Attachment', icon: 'eye', task: 'viewImage', group: 'message', onClick: () => viewAttachmentsModal(platform, channelId, m) },
             { label: 'Export Attachment', icon: 'export', task: 'doExportAttachment', group: 'message', onClick: () => exportAttachmentTask(platform, channelId, m) },
@@ -3326,15 +3356,71 @@ export function MessagesView({ params, query }: any) {
 
     function reprocessTask(selection = selectedRef.current) {
         if (!selection) { toast('Select a message first', 'warn'); return; }
-        const { m, metaDataId } = selection;
+        return openReprocessDialog(selection);
+    }
+
+    async function openReprocessDialog(selection: { m: any; metaDataId: number } | null) {
+        const isResults = selection === null;
+        const selectedMetaDataId = Number(selection?.metaDataId ?? 0);
+        const generation = ++reprocessGenRef.current;
         let assertSession: () => void;
         try { assertSession = captureEngineSession(); }
         catch { return; }
-        reprocessDialog({
-            channelId, connectors, total: totalRef.current, lastParams: lastParamsRef.current,
-            messageId: m.messageId, selectedMetaDataId: Number(metaDataId), isResults: false,
-            onDone: () => searchRef.current(false), assertSession
-        });
+        const current = () => {
+            try { assertSession(); } catch { return false; }
+            return viewMounted.current && generation === reprocessGenRef.current
+                && (isResults || selectedRef.current === selection);
+        };
+        try {
+            let target: ReprocessTarget;
+            let assertResult: (() => void) | undefined;
+            if (selection) {
+                target = { messageId: selection.m.messageId, metaDataId: selectedMetaDataId };
+            } else {
+                const snapshot = captureResult();
+                if (snapshot.result.emptyConnectorSelection) return;
+                target = { total: await ensureTotal(snapshot), params: snapshot.result.params };
+                assertResult = snapshot.assertCurrent;
+            }
+            if (!current()) return;
+
+            let deployed;
+            try {
+                deployed = await loadDeployedConnectors(channelId);
+            } catch (e) {
+                if (!current()) return;
+                if (!(e instanceof ApiError) || e.status !== 403) throw e;
+                // Dashboard access is independent of reprocessing permission.
+                // Only trust a saved definition that matches the deployment.
+                deployed = await permittedDeploymentDestinations(channelId);
+            }
+            const assertCurrent = () => {
+                if (!current()) throw new Error('Message selection changed. Reopen Reprocessing Options.');
+                assertResult?.();
+            };
+            assertCurrent();
+            const originalOnly = !deployed && selectedMetaDataId > 0;
+            let notice;
+            if (!deployed) {
+                // Without either read permission, keep a row replay pinned to its
+                // historical ID. Never infer all destinations from saved names.
+                deployed = originalOnly ? [{
+                    metaDataId: selectedMetaDataId,
+                    name: connectorMessageOf(selection?.m, selectedMetaDataId)?.connectorName
+                }] : connectors;
+                notice = originalOnly
+                    ? 'Deployment status is unavailable. Only the original destination is shown.'
+                    : 'Deployment status is unavailable. Saved destinations are shown. The default includes all deployed destinations.';
+            } else if (selectedMetaDataId > 0 && !deployed.some(c => c.metaDataId === selectedMetaDataId)) {
+                notice = 'The original destination is no longer deployed. Choose destinations or reprocess the source only.';
+            }
+            reprocessDialog({
+                channelId, target, connectors: deployed, notice, originalOnly, assertCurrent, assertSession,
+                onDone: () => searchRef.current(false)
+            });
+        } catch (e: any) {
+            if (current()) toast(`Cannot reprocess messages: ${e.message}`, 'error');
+        }
     }
 
     async function removeMessageTask(selection = selectedRef.current) {
@@ -3442,21 +3528,8 @@ export function MessagesView({ params, query }: any) {
         }
     }
 
-    async function reprocessResultsTask() {
-        let assertSession: () => void;
-        try { assertSession = captureEngineSession(); }
-        catch { return; }
-        let total, snapshot;
-        try { snapshot = captureResult(); total = await ensureTotal(snapshot); assertSession(); }
-        catch (e: any) {
-            try { assertSession(); } catch { return; }
-            toast(`Count failed: ${e.message}`, 'error'); return;
-        }
-        if (snapshot.result.emptyConnectorSelection) return;
-        reprocessDialog({
-            channelId, connectors, total, lastParams: snapshot.result.params, assertCurrent: snapshot.assertCurrent, assertSession,
-            isResults: true, onDone: () => searchRef.current(false)
-        });
+    function reprocessResultsTask() {
+        return openReprocessDialog(null);
     }
 
     function importMessagesTask() {
