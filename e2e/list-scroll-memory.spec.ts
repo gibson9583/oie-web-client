@@ -292,6 +292,128 @@ for (const mode of ['multi', 'clear choice', 'clear memory'] as const) {
     });
 }
 
+for (const [surface, mode] of [['Dashboard', 'remembered'], ['Channels', 'remembered'], ['Dashboard', 'cached clicks']] as const) {
+    test(`${surface} clears filtered ${mode} selections while refreshing cached rows`, async ({ page }) => {
+        const dashboard = surface === 'Dashboard';
+        const wrap = dashboard ? dashWrap : channelsWrap;
+        const otherWrap = dashboard ? channelsWrap : dashWrap;
+        const button = (name: string) => page.getByRole('button', { name, exact: true });
+        const row = (id: string) => page.locator(wrap).getByRole('row').filter({ hasText: `Channel ${id}` });
+        const selected = page.locator(wrap).getByRole('row', { selected: true });
+        const filter = page.getByPlaceholder('Enter channel tag or name');
+        const action = dashboard ? 'Stop' : 'Deploy Channel';
+        const actionPath = dashboard ? '/api/channels/_stop' : '/api/channels/_deploy';
+        const waitForAction = () => page.waitForRequest(req => req.method() === 'POST' && new URL(req.url()).pathname === actionPath);
+        let hold = false;
+        let release!: () => void;
+        const released = new Promise<void>(resolve => { release = resolve; });
+        await mockEngine(page, {
+            'GET /channels': async () => {
+                if (hold && !dashboard) await released;
+                return { list: { channel: CHANNELS.slice(0, 2) } };
+            },
+            'GET /channels/statuses': async () => {
+                if (hold && dashboard) await released;
+                return { list: { dashboardStatus: STATUSES.slice(0, 2) } };
+            },
+            'POST /channels/_stop': '',
+            'POST /channels/_deploy': '',
+        });
+
+        const pickBoth = async () => {
+            await row('c-00').click();
+            await row('c-01').click({ modifiers: ['ControlOrMeta'] });
+        };
+        await page.goto(dashboard ? '/dashboard' : '/channels');
+        await pickBoth();
+        await expect(selected).toHaveCount(2);
+        await button(dashboard ? 'Channels' : 'Dashboard').click();
+        await expect(page.locator(otherWrap).getByText('Channel c-01', { exact: true })).toBeAttached();
+
+        hold = true;
+        try {
+            await button(surface).click();
+            await expect(row('c-00')).toBeVisible();
+            await expect(button(action)).toHaveCount(0);
+            if (mode === 'cached clicks') await pickBoth();
+            await filter.fill('c-01');
+            await expect(row('c-00')).toHaveCount(0);
+            await filter.fill('');
+            await expect(row('c-00')).toBeVisible();
+            if (mode === 'cached clicks') {
+                await row('c-01').click({ button: 'right' });
+                const [request] = await Promise.all([
+                    waitForAction(),
+                    Promise.all([
+                        page.waitForRequest(req => new URL(req.url()).pathname === '/api/server/channelDependencies'),
+                        page.getByRole('menuitem', { name: action, exact: true }).click(),
+                    ]).then(release),
+                ]);
+                expect(request.postData()).toBe('channelId=c-01');
+            }
+        } finally {
+            release();
+        }
+
+        if (mode === 'remembered') {
+            await expect(button(action)).toBeVisible();
+            await expect(selected).toHaveCount(1);
+            await expect(row('c-01')).toHaveAttribute('aria-selected', 'true');
+            const [request] = await Promise.all([waitForAction(), button(action).click()]);
+            if (dashboard) {
+                expect(request.postData()).toBe('channelId=c-01');
+            } else {
+                const ids = request.postDataJSON()?.set?.string;
+                expect(Array.isArray(ids) ? ids : [ids]).toEqual(['c-01']);
+            }
+        }
+    });
+}
+
+test('Dashboard clears a filtered connector selection while refreshing cached rows', async ({ page }) => {
+    let hold = false;
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    await mockEngine(page, {
+        'GET /channels': { list: { channel: CHANNELS.slice(0, 1) } },
+        'GET /channels/statuses': async () => {
+            if (hold) await released;
+            return { list: { dashboardStatus: [{
+                ...STATUSES[0],
+                state: hold ? 'STOPPED' : 'STARTED',
+                childStatuses: { dashboardStatus: [{
+                    channelId: ids[0], metaDataId: 0, name: 'Source', statusType: 'SOURCE_CONNECTOR', state: 'STARTED',
+                }] },
+            }] } };
+        },
+    });
+
+    const channel = page.locator(dashWrap).getByRole('row').filter({ hasText: 'Channel c-00' });
+    const source = page.locator(dashWrap).getByRole('row').filter({ hasText: 'Source' });
+    const filter = page.getByPlaceholder('Enter channel tag or name');
+    await page.goto('/dashboard');
+    await channel.focus();
+    await channel.press('ArrowRight');
+    await source.click();
+    await expect(source).toHaveAttribute('aria-selected', 'true');
+    await page.getByRole('button', { name: 'Channels', exact: true }).click();
+    await expect(page.locator(channelsWrap).getByText('Channel c-00', { exact: true })).toBeAttached();
+
+    hold = true;
+    try {
+        await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
+        await expect(source).toBeVisible();
+        await filter.fill('no matching channel');
+        await expect(source).toHaveCount(0);
+        await filter.fill('');
+        await expect(source).toBeVisible();
+    } finally {
+        release();
+    }
+    await expect(channel).toContainText('Stopped');
+    await expect(page.locator(dashWrap).getByRole('row', { selected: true })).toHaveCount(0);
+});
+
 test('text filters restore independently and hidden selections stay cleared', async ({ page }) => {
     let statuses = STATUSES;
     await mockEngine(page, {

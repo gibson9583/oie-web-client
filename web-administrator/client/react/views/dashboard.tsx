@@ -488,15 +488,22 @@ function DashboardView({ onToggleView }: any) {
     // Restore only matching rows after a filter or poll, as the Swing table does.
     // Only direct selection actions emit the plugin event.
     useEffect(() => {
-        if (!statusesFresh || awaitingRestoredFilterTags) return;
+        if (awaitingRestoredFilterTags || (!statusesFresh && !filterEdited)) return;
+        // Filter edits can hide cached rows before a fresh poll can establish removal.
+        const cachedIds = statusesFresh ? null : new Set(statuses.map(s => s.channelId));
         const ids = new Set(visibleStatuses.map(s => s.channelId));
+        const keepChannel = (id: string) => ids.has(id) || (cachedIds !== null && !cachedIds.has(id));
         setSelected(prev => {
-            const next = new Set([...prev].filter(id => ids.has(id)));
+            const next = new Set([...prev].filter(keepChannel));
             return next.size === prev.size ? prev : next;
         });
-        setSelectedConnector((prev: any) => (prev && !visibleStatuses.some(st => st.channelId === prev.channelId
-            && childrenOf(st).some((child: any) => child.metaDataId === prev.metaDataId)) ? null : prev));
-    }, [visibleStatuses, statusesFresh, awaitingRestoredFilterTags, setSelected, setSelectedConnector]);
+        setSelectedConnector((prev: any) => {
+            if (!prev || !keepChannel(prev.channelId)) return null;
+            if (!statusesFresh) return prev;
+            return visibleStatuses.some(st => st.channelId === prev.channelId
+                && childrenOf(st).some((child: any) => child.metaDataId === prev.metaDataId)) ? prev : null;
+        });
+    }, [statuses, visibleStatuses, statusesFresh, filterEdited, awaitingRestoredFilterTags, setSelected, setSelectedConnector]);
 
     /* Selection handed to the dashboard tabs (Connection Log, …): the selected
        connector's scope, otherwise the selected channels. */

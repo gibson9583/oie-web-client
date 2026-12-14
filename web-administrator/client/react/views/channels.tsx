@@ -685,6 +685,7 @@ export function ChannelsView() {
     const [lastGroupId, setLastGroupId] = useListState<any>('channels:group', () => null);    // last-clicked group row (for Delete Group)
     const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());   // group ids (default expanded)
     const [filterText, setFilterText] = useListState('channels:filter', () => '');
+    const [filterEdited, setFilterEdited] = useState(false);
     // Groups/Channels arrangement + tag display: Swing's filter-bar toggles,
     // one preference shared with the Dashboard.
     const [viewMode, setViewModeState] = useState<ViewMode>(loadViewMode);
@@ -754,13 +755,15 @@ export function ChannelsView() {
         return () => { displayedChannels.current = []; };
     }, [shownChannels]);
     useEffect(() => {
-        if (!actionsReady) return;
+        if (!actionsReady && !filterEdited) return;
+        // Filter edits can hide cached rows before a fresh read can establish removal.
+        const cachedIds = actionsReady ? null : new Set(channels.map(channel => channel.id));
         const visibleIds = new Set(shownChannels.map(channel => channel.id));
         setSelected(prev => {
-            const next = new Set([...prev].filter(id => visibleIds.has(id)));
+            const next = new Set([...prev].filter(id => visibleIds.has(id) || (cachedIds !== null && !cachedIds.has(id))));
             return next.size === prev.size ? prev : next;
         });
-    }, [actionsReady, shownChannels, setSelected]);
+    }, [actionsReady, filterEdited, channels, shownChannels, setSelected]);
 
     function currentTargets(ids: ReadonlySet<string>) {
         return displayedChannels.current.filter(channel => ids.has(channel.id));
@@ -2159,7 +2162,7 @@ export function ChannelsView() {
                 <div className="filterbar panel overflow-visible mx-[13px] mb-3">
                     <label>Filter:</label>
                     <input type="text" placeholder="Enter channel tag or name" value={filterText}
-                        onChange={(e: any) => setFilterText(e.target.value)} />
+                        onChange={(e: any) => { setFilterEdited(true); setFilterText(e.target.value); }} />
                     <span className="counts">{hasChannels ? countsText : ''}</span>
                     {/* The same View / Tags toggles as the Dashboard filter bar. */}
                     <div className="flex items-center gap-x-3.5 gap-y-1.5 flex-wrap ml-auto">
