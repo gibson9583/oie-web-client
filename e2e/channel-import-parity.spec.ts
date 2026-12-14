@@ -100,6 +100,29 @@ function invalidChannelSummary(body: string, revision: number): string {
         + original + '</channelStatus></channelSummary></list>';
 }
 
+test('JSON import preserves exact numeric metadata names through Revert and Save', async ({ page }) => {
+    const channel = makeChannel('numeric-columns');
+    channel.properties.metaDataColumns.metaDataColumn = ['FIRST', 'SECOND'].map(name => ({ name, type: 'STRING', mappingName: name }));
+    const writes: Model[] = [];
+    await setup(page, {
+        'GET /channels/numeric-columns': () => writes.length ? { channel: writes[0] } : null,
+        'POST /channels': (request: Request) => { writes.push(request.postDataJSON().channel); return true; }
+    });
+    const content = JSON.stringify({ channel }).replace('"name":"FIRST"', '"name":0')
+        .replace('"name":"SECOND"', '"name":9007199254740993');
+    await importFile(page, content, 'Import Channel');
+    const panel = page.locator('.panel').filter({ has: page.getByRole('button', { name: 'Revert', exact: true }) });
+    const names = panel.locator('input[type=text]');
+    await expect(names.first()).toHaveValue('0');
+    await expect(names.nth(2)).toHaveValue('9007199254740993');
+    await names.nth(2).fill('0');
+    await panel.getByRole('button', { name: 'Revert', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Revert Custom Metadata' }).getByRole('button', { name: 'Revert' }).click();
+    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    await expect.poll(() => writes.length).toBe(1);
+    expect(writes[0].properties.metaDataColumns.metaDataColumn.map((column: Model) => column.name)).toEqual(['0', '9007199254740993']);
+});
+
 test('warns when the engine saves an imported draft as invalid and preserves recovery XML', async ({ page }) => {
     await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
     const { channel, jms, placeholder } = missingJmsDraft();

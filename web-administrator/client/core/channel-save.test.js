@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import api from './api.js';
 import { decodeChannelTemplates } from './oie.js';
-import { beginImportedChannelEdit, channelEditState, loadChannelForEdit, savedMetaDataColumns, saveChannelModel, updateChannelWithConflict } from './channel-save.js';
+import { beginImportedChannelEdit, channelEditState, loadChannelForEdit, metaDataColumns, savedMetaDataColumns, saveChannelModel, updateChannelWithConflict } from './channel-save.js';
 import { captureEngineSession, discardEngineResponses } from './engine-fetch.js';
 
 const original = () => ({ id: 'one', name: 'Original', revision: 3, pluginField: { keep: 'untouched' },
@@ -131,8 +131,8 @@ for (const isNew of [false, true]) {
     if (isNew) channelEditState(edit, true);
     const before = writes.length;
     const options = { ...allow, confirmMetaDataLoss: async () => assert.fail('invalid columns cannot be confirmed') };
-    for (const name of ['', '   ']) {
-        edit.properties = metadataProperties(['TYPE', 'STRING'], [name, 'STRING']);
+    for (const name of ['', '   ', null, undefined, {}]) {
+        edit.properties = { metaDataColumns: { '@class': 'linked-list', metaDataColumn: { name, type: 'STRING' } } };
         await assert.rejects(saveChannelModel(edit, options), /metadata column names cannot be blank/);
         assert.equal(writes.length, before, 'blank names must prevent both updates and creates');
     }
@@ -142,6 +142,31 @@ for (const isNew of [false, true]) {
     edit.properties = metadataProperties(['OTHER', 'NUMBER'], ['TYPE', 'STRING']);
     assert.equal(await saveChannelModel(edit, options), true);
     assert.equal(writes.length, before + 1, 'renaming the duplicate allows the corrected draft to save');
+}
+
+// OIE JSON can turn a string column name into a primitive. Compare the
+// name as text in both editors, including zero and false, without editing the wire model.
+for (const name of [123, 0, false, true]) {
+    const column = { name, type: 'STRING' };
+    const edit = { ...original(), properties: { metaDataColumns: { metaDataColumn: column } } };
+    beginImportedChannelEdit(edit);
+    assert.equal(metaDataColumns(edit)[0].name, String(name));
+    assert.equal(savedMetaDataColumns(edit)[0].name, String(name));
+    assert.equal(column.name, name);
+    server = { ...original(), properties: metadataProperties([String(name), 'STRING']) };
+    const before = writes.length;
+    edit.properties.metaDataColumns.metaDataColumn = [column, { ...column, name: String(name) }];
+    await assert.rejects(saveChannelModel(edit, allow), /must be unique/);
+    assert.equal(writes.length, before);
+    edit.properties.metaDataColumns.metaDataColumn = column;
+    assert.equal(await saveChannelModel(edit, allow), true, 'same name requires no data-loss confirmation');
+    edit.properties.metaDataColumns = { '@class': 'linked-list' };
+    assert.deepEqual(metaDataColumns(edit), []);
+    const warnings = [];
+    assert.equal(await saveChannelModel(edit, { ...allow, confirmMetaDataLoss: async losses => { warnings.push(...losses); return true; } }), true);
+    assert.deepEqual(warnings, [{ name: String(name), previousType: 'STRING', newType: undefined }]);
+    assert.deepEqual(savedMetaDataColumns(edit), []);
+    assert.deepEqual(server.properties.metaDataColumns, { '@class': 'linked-list' });
 }
 
 for (const imported of [false, true]) {
@@ -379,6 +404,30 @@ for (const mode of ['invalid scripts', 'manual disable', 'retained revision', 'l
     assert.equal(server.exportData.metadata.enabled, enable);
     assert.equal(await saveChannelModel(edit, scriptSave), true);
     assert.equal(writes.length, before + 2, 'the acknowledged retry is clean');
+}
+
+for (const mode of ['not committed', 'committed', 'enabled retry', 'no enable', 'remote change', 'session ended']) {
+    server = original();
+    const edit = await loadChannelForEdit('one');
+    const before = writes.length;
+    edit.exportData.metadata.enabled = false;
+    edit.name = 'First change';
+    loseAfterWrite = true;
+    await assert.rejects(saveChannelModel(edit, scriptSave), /lost create response/);
+    edit.name = 'Second change';
+    const retryEnabled = mode === 'enabled retry';
+    if (retryEnabled) edit.exportData.metadata.enabled = true;
+    writeFails = mode !== 'committed';
+    await assert.rejects(saveChannelModel(edit, scriptSave), /lost (create )?response/);
+    loseAfterWrite = writeFails = false;
+    if (mode === 'remote change') server.name = 'Another edit';
+    if (mode === 'session ended') discardEngineResponses();
+    if (mode !== 'no enable') edit.exportData.metadata.enabled = true;
+    assert.equal(await saveChannelModel(edit, scriptSave), true);
+    const enable = ['not committed', 'committed', 'enabled retry'].includes(mode);
+    assert.deepEqual(writes.slice(before).map(write => write.submitted.exportData.metadata.enabled), [false, retryEnabled, enable], mode);
+    assert.equal(await saveChannelModel(edit, scriptSave), true);
+    assert.equal(writes.length, before + 3, 'a confirmed retry establishes a clean baseline');
 }
 
 for (const { counter, advances, enable } of [

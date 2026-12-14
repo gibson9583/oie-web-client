@@ -12,12 +12,63 @@ import { channelDependencyState, persistLibraryAssociations, persistChannelDepen
 export type ChannelEnabledIntent = {
     batch: symbol;
     enabled: boolean;
-    state: 'queued' | 'dispatched' | 'superseded-by-save';
+    isCurrent: () => boolean;
+    dispatched: boolean;
+    saveVersion: number;
+    skip?: string;
 };
 
-// Batches can outlive their list view. A newer action can replace an intent
-// for one channel, and an accepted editor Enable can supersede a queued Disable.
+// Batches can outlive their list view. A write tracks a request already sent
+// to the engine and keeps its acknowledgement until a later list is displayed.
 export const channelEnabledIntents = new Map<string, ChannelEnabledIntent>();
+export const enabledWrites = new Map<string, {
+    request: ReturnType<typeof api.channels.setEnabled>;
+    assertSession: () => void;
+    enabled: boolean;
+    acknowledged: boolean;
+}>();
+const editorOperations = new Map<string, { assertSession: () => void; done: Promise<void> }>();
+
+function currentOperation<T extends { assertSession: () => void }>(operations: Map<string, T>, id: string): T | undefined {
+    const operation = operations.get(id);
+    try { operation?.assertSession(); } catch {
+        operations.delete(id);
+        return undefined;
+    }
+    return operation;
+}
+
+export const localEnabledWrite = (id: string) => currentOperation(enabledWrites, id);
+export const pendingChannelEditor = (id: string) => currentOperation(editorOperations, id);
+
+async function waitForEnabledWrite(write: ReturnType<typeof localEnabledWrite>): Promise<boolean> {
+    if (!write || write.acknowledged) return true;
+    try {
+        await write.request;
+        return true;
+    } catch {
+        // The batch reports its error, and the request may still take effect.
+        return false;
+    }
+}
+
+async function runChannelEditorOperation(id: string, assertSession: () => void,
+    operation: (release: () => void) => Promise<boolean>): Promise<boolean> {
+    if (pendingChannelEditor(id)) return false;
+    let resolve!: () => void;
+    const done = new Promise<void>(finish => { resolve = finish; });
+    const pending = { assertSession, done };
+    editorOperations.set(id, pending);
+    const release = () => {
+        if (editorOperations.get(id) === pending) editorOperations.delete(id);
+        resolve();
+    };
+    try {
+        return await operation(release);
+    } finally {
+        release();
+    }
+}
 
 /** UI continuations must stop quietly when their initiating session has ended. */
 export function channelSessionActive(): () => boolean {
@@ -56,34 +107,67 @@ export async function readSavedChannel(channelId: string) {
 /** The engine can undeploy the running instance before skipping a disabled replacement. */
 export async function deploySavedChannel(channelId: string, isCurrent: () => boolean, debugOptions?: string): Promise<boolean> {
     if (!isCurrent()) return false;
-    const { channel: saved, invalid } = await readSavedChannel(channelId);
-    if (!isCurrent()) return false;
-    if (!saved || saved.id !== channelId) throw new Error('The saved channel is no longer available. Reopen the channel list before deploying.');
-    if (invalid) {
-        toast(`The saved channel "${saved.name}" is invalid. Verify that the required extensions are installed before deploying.`, 'warn');
+    const assertSession = captureEngineSession();
+    const queued = channelEnabledIntents.get(channelId);
+    // Let an earlier queued Disable finish before starting a deployment. An
+    // accepted editor Enable may have already superseded that intent.
+    if (queued?.enabled === false && !queued.dispatched && !queued.skip && queued.isCurrent()) {
+        toast('A Disable action is pending for this channel. Check its state before deploying.', 'warn');
         return false;
     }
-    if (warnIfChannelDisabled(saved)) return false;
-    // The engine treats a missing metadata record as enabled.
-    if (saved.exportData?.metadata != null && saved.exportData.metadata.enabled !== true) {
-        throw new Error('The engine did not confirm that the saved channel is enabled.');
-    }
-    if (debugOptions === undefined) await api.engine.deploy(channelId);
-    else await api.post(`/channels/${encodeURIComponent(channelId)}/_deploy`, null, { params: { returnErrors: true, debugOptions } });
-    return isCurrent();
+    return runChannelEditorOperation(channelId, assertSession, async () => {
+        const write = localEnabledWrite(channelId);
+        if (write?.enabled === false && !await waitForEnabledWrite(write)) return false;
+        if (!isCurrent()) return false;
+        const { channel: saved, invalid } = await readSavedChannel(channelId);
+        if (!isCurrent()) return false;
+        if (!saved || saved.id !== channelId) throw new Error('The saved channel is no longer available. Reopen the channel list before deploying.');
+        if (invalid) {
+            toast(`The saved channel "${saved.name}" is invalid. Verify that the required extensions are installed before deploying.`, 'warn');
+            return false;
+        }
+        if (warnIfChannelDisabled(saved)) return false;
+        // The engine treats a missing metadata record as enabled.
+        if (saved.exportData?.metadata != null && saved.exportData.metadata.enabled !== true) {
+            throw new Error('The engine did not confirm that the saved channel is enabled.');
+        }
+        if (debugOptions === undefined) await api.engine.deploy(channelId);
+        else await api.post(`/channels/${encodeURIComponent(channelId)}/_deploy`, null, { params: { returnErrors: true, debugOptions } });
+        return isCurrent();
+    });
 }
 
 export async function persistChannelModel(channel: any): Promise<boolean> {
     const assertSession = captureEngineSession();
+    return runChannelEditorOperation(channel.id, assertSession, release => saveEditorChannel(channel, assertSession, release));
+}
+
+async function saveEditorChannel(channel: any, assertSession: () => void, release: () => void): Promise<boolean> {
     assertSession();
     const wasDisabled = isChannelDisabled(channel);
-    const pendingDisable = channelEnabledIntents.get(channel.id);
+    const earlierIntent = channelEnabledIntents.get(channel.id);
+    const earlierWrite = localEnabledWrite(channel.id);
+    if (!await waitForEnabledWrite(earlierWrite)) return false;
+    assertSession();
     let scriptWarnings: string[] = [];
     const saved = await saveChannelModel(channel, {
-        onEnableAccepted: () => {
-            // Use the intent seen when Save began so a newer list action still wins.
-            if (pendingDisable?.enabled === false && pendingDisable.state === 'queued') {
-                pendingDisable.state = 'superseded-by-save';
+        onChannelWrite: async (enabledChoice, verify) => {
+            try {
+                const intent = channelEnabledIntents.get(channel.id);
+                if (!intent || intent.dispatched || !intent.isCurrent()) return;
+                const conflicts = intent === earlierIntent && enabledChoice === !intent.enabled;
+                // A lost response only needs reconciliation for a conflicting older action.
+                const outcome = verify && conflicts ? await verify() : 'changed';
+                if (!intent.isCurrent() || channelEnabledIntents.get(channel.id) !== intent) return;
+                if (outcome !== 'unchanged') intent.saveVersion++;
+                if (conflicts && outcome !== 'unchanged') {
+                    const action = intent.enabled ? 'enabling' : 'disabling';
+                    const reason = outcome === 'changed' ? 'The saved channel changed.' : 'The channel save could not be verified.';
+                    intent.skip = `${reason} Try ${action} it again.`;
+                }
+            } finally {
+                // The engine has already applied this write before readback.
+                if (!verify) release();
             }
         },
         validateScripts: async submitted => {

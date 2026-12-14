@@ -34,7 +34,7 @@ import { isInvalidChannelPlaceholder } from '../../core/channel-xml.js';
 import { decodeChannelTemplates } from '../../core/oie.js';
 import { beginImportedChannelEdit, channelEditState, readOriginalInvalidChannels, updateChannelWithConflict } from '../../core/channel-save.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
-import { channelEnabledIntents, confirmChannelOverwrite, readSavedChannel, type ChannelEnabledIntent } from '../channel-persistence.js';
+import { channelEnabledIntents, confirmChannelOverwrite, enabledWrites, localEnabledWrite, pendingChannelEditor, readSavedChannel, type ChannelEnabledIntent } from '../channel-persistence.js';
 import { channelScripts, channelScriptsMatch, validateChannelScripts } from '../channel-script-validation.js';
 import * as router from '../../core/router.js';
 import { getPref, setPrefs } from '../../core/prefs.js';
@@ -689,25 +689,6 @@ function channelEnableSnapshot(channel: any, sharedTags?: () => ReturnType<typeo
             ids(data?.dependencyIds), ids(data?.dependentIds)
         ])
     };
-}
-
-// Wait for a request already sent to the engine before sending another write
-// for the same channel in the same session.
-// Keep acknowledgements until the view displays a list requested after them.
-const enabledWrites = new Map<string, {
-    request: ReturnType<typeof api.channels.setEnabled>;
-    assertSession: () => void;
-    enabled: boolean;
-    acknowledged: boolean;
-}>();
-
-function localEnabledWrite(id: string) {
-    const write = enabledWrites.get(id);
-    try { write?.assertSession(); } catch {
-        enabledWrites.delete(id);
-        return undefined;
-    }
-    return write;
 }
 
 type EnableSnapshot = ReturnType<typeof channelEnableSnapshot>;
@@ -1440,8 +1421,20 @@ export function ChannelsView() {
                 draft = imported.draft;
                 if (imported.openSaved) openSavedId = imported.id;
             } else {
-                let obj = JSON.parse(content);
+                // The engine may emit an all-digit metadata name as a JSON number.
+                // Keep its original digits even when Number would round them.
+                const numericNames = new WeakMap<object, string>();
+                let obj = JSON.parse(content, function (key, value, context?: { source?: string }) {
+                    if (key === 'name' && typeof value === 'number' && context?.source) numericNames.set(this, context.source);
+                    return value;
+                });
                 if (obj && typeof obj === 'object' && obj.channel) obj = obj.channel;
+                for (const column of api.asList(obj?.properties?.metaDataColumns, 'metaDataColumn')) {
+                    if (typeof column?.name !== 'number') continue;
+                    const name = numericNames.get(column);
+                    if (!name && !Number.isSafeInteger(column.name)) throw new Error('Cannot read the exact metadata column name. Import the channel as XML.');
+                    column.name = name ?? String(column.name);
+                }
                 // This parsed model is isolated from the channel list. Validate
                 // before identity/library actions so invalid arrays cannot leave
                 // bundled libraries saved for a channel we must reject.
@@ -1598,7 +1591,7 @@ export function ChannelsView() {
         const resolveTags = () => sharedTags ??= sharedChannelTags(dataRef.current.channels);
         const batch = Symbol();
         const targets = rows.filter(row => currentIds.has(row.id)).map(row => {
-            const intent: ChannelEnabledIntent = { batch, enabled, state: 'queued' };
+            const intent: ChannelEnabledIntent = { batch, enabled, isCurrent, dispatched: false, saveVersion: 0 };
             return {
                 row,
                 intent,
@@ -1611,27 +1604,26 @@ export function ChannelsView() {
         const canActOn = (id: string) => channelEnabledIntents.get(id)?.batch === batch && isCurrent();
         const canceled = new Error('The channel enable action is no longer current.');
         const skipped = new Map<string, string>();
-        try {
-            for (const { row, intent, selected, priorWrite } of targets) {
-                if (!isCurrent()) return;
-                if (!canActOn(row.id)) continue;
-                try {
-                    const pending = localEnabledWrite(row.id);
-                    if (pending && !pending.acknowledged) {
-                        await pending.request.catch(() => {});
-                        if (!canActOn(row.id)) continue;
+        const apply = async ({ row, intent, selected, priorWrite }: typeof targets[number]) => {
+            try {
+                const pending = localEnabledWrite(row.id);
+                if (pending && !pending.acknowledged) await pending.request.catch(() => {});
+                while (canActOn(row.id)) {
+                    if (intent.skip) {
+                        skipped.set(row.id, `${row.name}: ${intent.skip}`);
+                        return;
                     }
-                    if (selected) {
-                        await validateChannelForEnable(row.id, selected, priorWrite, () => {
-                            if (!canActOn(row.id)) throw canceled;
-                        });
-                        if (!canActOn(row.id)) continue;
-                    }
-                    if (intent.state === 'superseded-by-save') {
-                        skipped.set(row.id, `${row.name}: The saved channel changed. Try disabling it again.`);
-                        continue;
-                    }
-                    intent.state = 'dispatched';
+                    const editor = pendingChannelEditor(row.id);
+                    if (editor) return editor;
+                    const version = intent.saveVersion;
+                    if (selected) await validateChannelForEnable(row.id, selected, priorWrite, () => {
+                        if (!canActOn(row.id)) throw canceled;
+                    });
+                    if (!canActOn(row.id)) return;
+                    // The final verification response may predate a save. Check
+                    // again in the same turn that sends the enabled write.
+                    if (pendingChannelEditor(row.id) || version !== intent.saveVersion) continue;
+                    intent.dispatched = true;
                     const write = { request: api.channels.setEnabled(row.id, enabled), assertSession, enabled, acknowledged: false };
                     enabledWrites.set(row.id, write);
                     try {
@@ -1641,11 +1633,28 @@ export function ChannelsView() {
                     } finally {
                         if (!write.acknowledged && enabledWrites.get(row.id) === write) enabledWrites.delete(row.id);
                     }
-                } catch (e: any) {
-                    if (e === canceled || !canActOn(row.id)) continue;
-                    if (enabled) skipped.set(row.id, `${row.name}: ${e.message}`);
-                    else toast(e.message, 'error');
+                    return;
                 }
+            } catch (e: any) {
+                if (e === canceled || !canActOn(row.id)) return;
+                if (enabled) skipped.set(row.id, `${row.name}: ${intent.skip ?? e.message}`);
+                else toast(e.message, 'error');
+            }
+        };
+        try {
+            let remaining = targets;
+            while (remaining.length) {
+                const deferred: { target: typeof targets[number]; done: Promise<void> }[] = [];
+                for (const target of remaining) {
+                    if (!isCurrent()) return;
+                    if (!canActOn(target.row.id)) continue;
+                    const editor = await apply(target);
+                    if (editor) deferred.push({ target, done: editor.done });
+                }
+                if (!deferred.length) break;
+                // A save can pause its own row while the rest of the batch proceeds.
+                await Promise.race(deferred.map(item => item.done));
+                remaining = deferred.map(item => item.target);
             }
             if (!isCurrent()) return;
             const problems = [...skipped].filter(([id]) => canActOn(id)).map(([, message]) => message);

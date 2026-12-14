@@ -1,4 +1,4 @@
-import api from './api.js';
+import api, { ApiError } from './api.js';
 import { channelDraftFromXml } from './channel-draft-xml.js';
 import { channelScalar, isInvalidChannelPlaceholder } from './channel-xml.js';
 import { parseMessageDocument, readXStreamElement } from './message-xml.js';
@@ -15,7 +15,7 @@ type EditState = {
     initialMetaDataColumns?: MetaDataColumn[];
     invalidMetaDataColumns?: MetaDataColumn[];
     savedScriptIssue?: 'invalid' | 'unavailable';
-    interruptedDisabledUpdate?: { submitted: any; previous: any; assertSession: () => void };
+    interruptedDisabledUpdate?: { submitted: any; previous: any; previousVerified: boolean; assertSession: () => void };
 };
 const sessions = new WeakMap<object, EditState>();
 const clone = (value: any): any => JSON.parse(JSON.stringify(value));
@@ -136,9 +136,13 @@ export function beginImportedChannelEdit(channel: object, serialize?: (submitted
 
 export function metaDataColumns(channel: any): MetaDataColumn[] {
     const columns = channel?.properties?.metaDataColumns;
-    // An empty XStream collection can be {} in a draft and null after readback.
-    if (columns && Object.keys(columns).length === 0) return [];
-    return api.asList<MetaDataColumn>(columns, 'metaDataColumn');
+    // An empty XStream list can retain its implementation class without any rows.
+    if (columns && Object.keys(columns).every(key => key === '@class')) return [];
+    // The engine's JSON writer coerces some string names to numbers or booleans.
+    // Compare and display the XML text without mutating the imported payload.
+    return api.asList<MetaDataColumn>(columns, 'metaDataColumn').map(column =>
+        Number.isFinite(column?.name) || typeof column?.name === 'boolean'
+            ? { ...column, name: String(column.name) } : column);
 }
 
 /** Read a detached copy so edits and tab remounts cannot move the saved baseline. */
@@ -402,6 +406,8 @@ function matchesDisabledMetadata(saved: any, submitted: any): boolean {
         && pruning(actual) === pruning(expected);
 }
 
+type VerifyChannelWrite = () => Promise<'changed' | 'unchanged' | 'unverified'>;
+
 /** Shared legacy-engine contract. The preflight catches revision/metadata changes
  * inside the engine's second-resolution timestamp window. Conflict choices
  * follow Swing: same-user replacement proceeds; other users require confirmation.
@@ -412,7 +418,7 @@ export async function saveChannelModel(channel: any, options: {
     confirmCreationRetry?: () => Promise<boolean>;
     confirmMetaDataLoss?: (columns: MetaDataLoss[]) => Promise<boolean>;
     validateScripts?: (submitted: any) => Promise<boolean | 'unavailable' | null>;
-    onEnableAccepted?: () => void;
+    onChannelWrite?: (enabledChoice: boolean | undefined, verify?: VerifyChannelWrite) => Promise<void>;
     skipUnchanged?: boolean;
 }): Promise<boolean> {
     const assertSession = captureEngineSession();
@@ -521,6 +527,7 @@ export async function saveChannelModel(channel: any, options: {
                 && matchesDisabledMetadata(current, submitted) && matchesSavedAttempt(current, expected, previous['@version'])) {
                 verifiedDisabledSave = currentFingerprint;
             } else if (currentFingerprint !== fingerprint(previous)) delete state.interruptedDisabledUpdate;
+            else if (interrupted.previousVerified) verifiedDisabledSave = currentFingerprint;
         }
         const conflict = !state.isNew && currentFingerprint !== state.baseline;
         if (conflict && !savedByUser(current, options.userId) && !await confirm(options.confirmConflict())) return false;
@@ -609,9 +616,16 @@ export async function saveChannelModel(channel: any, options: {
         let body = serialize();
         const writeChannel = async (dispatch: () => Promise<unknown>, previous?: any) => {
             let receipt: unknown;
+            let rejected = false;
+            let engineFinished = false;
             try {
                 receipt = await dispatch();
+                engineFinished = true;
                 return receipt;
+            } catch (error) {
+                rejected = error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408;
+                engineFinished = error instanceof ApiError && error.status === 500;
+                throw error;
             } finally {
                 // A dispatched invalid save may have applied the disabled
                 // payload even if its receipt was lost. Clear the old Enable
@@ -620,12 +634,27 @@ export async function saveChannelModel(channel: any, options: {
                     assertSession();
                     if (invalidScripts) disableChannel(channel);
                     if (previous) {
-                        // Track only the latest uncertain update. A checked live
-                        // draft may have been preserving an earlier remote Disable.
-                        if (isChannelDisabled(submitted) && isChannelDisabled(channel)) {
-                            state.interruptedDisabledUpdate = { submitted, previous, assertSession };
+                        // If the retry never reached the engine, the preceding verified
+                        // disabled save can still be current. Keep only this one fallback.
+                        const previousVerified = verifiedDisabledSave !== undefined && fingerprint(previous) === verifiedDisabledSave;
+                        if (previousVerified || (isChannelDisabled(submitted) && isChannelDisabled(channel))) {
+                            state.interruptedDisabledUpdate = { submitted, previous, previousVerified, assertSession };
                         } else delete state.interruptedDisabledUpdate;
                     }
+                }
+                if (options.onChannelWrite && !rejected && String(receipt) !== 'false') {
+                    assertSession();
+                    const enabledChoice = isChannelDisabled(submitted) ? false
+                        : isExplicitlyEnabled(submitted) && (isChannelDisabled(original) || verifiedDisabledSave) ? true : undefined;
+                    const verify: VerifyChannelWrite | undefined = String(receipt) === 'true' ? undefined : async () => {
+                        const { model: saved } = await readEditorChannel(channel.id).catch(() => ({ model: null }));
+                        assertSession();
+                        if (saved?.id !== submitted.id) return 'unverified';
+                        if (!previous || fingerprint(saved) !== fingerprint(previous)) return 'changed';
+                        // A transport failure can arrive while the engine is still handling the write.
+                        return engineFinished ? 'unchanged' : 'unverified';
+                    };
+                    await options.onChannelWrite(enabledChoice, verify);
                 }
             }
         };
@@ -680,9 +709,6 @@ export async function saveChannelModel(channel: any, options: {
             if (!accepted) return false;
         }
         if (String(accepted) !== 'true') throw new Error('The engine did not confirm the channel save. Your changes are still unsaved.');
-        if (isExplicitlyEnabled(submitted) && (isChannelDisabled(original) || verifiedDisabledSave)) {
-            options.onEnableAccepted?.();
-        }
         const unchangedDuringWrite = fingerprint(channel) === workingAtSubmit;
         // Creation is accepted independently of later dependency/deploy stages.
         state.isNew = false;
