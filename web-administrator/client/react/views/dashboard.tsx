@@ -9,8 +9,8 @@ import { describeTargets } from '../action-targets.js';
  * bar is <DashFilterBar> below (chips + typeahead + segmented display toggles).
  *
  * Menu/task actions take EXPLICIT channel-id lists (computed where the action
- * is offered) rather than reading selection state, so a context menu built
- * before a selection change can never act on a stale closure.
+ * is offered). Delayed menu actions intersect those IDs with the latest
+ * filtered rows before acting.
  * 'dashboard:selection' is re-emitted via store.emit on every user selection
  * change (polls prune a dead selection silently, matching the classic board).
  */
@@ -83,7 +83,7 @@ export function DashboardHost() {
 // effects that depend on `statuses` from re-running on every render).
 const EMPTY_MAP = new Map();
 const EMPTY_LIST: any[] = [];
-const EMPTY_SET = new Set();
+const EMPTY_SET = new Set<string>();
 
 // Default widths for the dashboard's resizable data columns (after the twisty).
 const DASH_COL_WIDTHS = {
@@ -381,6 +381,46 @@ function DashFilterBar({
 }
 
 
+function filterStatuses<T extends { channelId?: string; name?: string }>(members: T[], filterText: string, chips: any[], tags: any[]): T[] {
+    const text = filterText.trim();
+    if (!chips.length && !text) return members;
+
+    // Explicit picks (exact, no wildcard): channels carrying any selected
+    // tag, or matching any selected channel name. Multiple picks are OR'd.
+    const chipChannelIds = new Set();
+    const chipChannelNames = new Set();
+    for (const chip of chips) {
+        if (chip.kind === 'tag') {
+            for (const tag of tags) {
+                if (String(tag.name) === chip.value) {
+                    api.asList(tag.channelIds, 'string').forEach(id => chipChannelIds.add(id));
+                }
+            }
+        } else {
+            chipChannelNames.add(String(chip.value).toLowerCase());
+        }
+    }
+
+    // Free-typed text → substring (wildcard) across name + tag names.
+    const needle = text.toLowerCase();
+    let textTagged: any = null;
+    if (needle) {
+        textTagged = new Set();
+        for (const tag of tags) {
+            if (String(tag.name || '').toLowerCase().includes(needle)) {
+                api.asList(tag.channelIds, 'string').forEach(id => textTagged.add(id));
+            }
+        }
+    }
+
+    return members.filter((s: any) => {
+        if (chipChannelIds.has(s.channelId)) return true;
+        if (chipChannelNames.has(String(s.name || '').toLowerCase())) return true;
+        if (needle && (String(s.name || '').toLowerCase().includes(needle) || textTagged.has(s.channelId))) return true;
+        return false;
+    });
+}
+
 function DashboardView({ onToggleView }: any) {
     const [columns] = useState(() => createColumnManager('dashboard', DASH_COL_WIDTHS, DASH_DEFAULT_HIDDEN));
     const [, refreshColumnVisibility] = useReducer((revision: number) => revision + 1, 0);
@@ -407,18 +447,16 @@ function DashboardView({ onToggleView }: any) {
     const statusesFresh = loaded && statusesQ.dataUpdatedAt >= mountedAt;
 
     /* ---- UI state ---- */
-    const [rememberedSelected, setSelected] = useListState('dashboard:selected', () => new Set());          // channelIds
+    const [rememberedSelected, setSelected] = useListState('dashboard:selected', () => new Set<string>());          // channelIds
     const [rememberedConnector, setSelectedConnector] = useListState<any>('dashboard:connector', () => null);   // { channelId, metaDataId }
-    const selected = statusesFresh ? rememberedSelected : EMPTY_SET;
-    const selectedConnector = statusesFresh ? rememberedConnector : null;
     // Clicks build on choices made in this mount; the first one replaces the remembered selection.
     const [chose, setChose] = useState(false);
-    const chosenSelected = statusesFresh || chose ? rememberedSelected : EMPTY_SET;
     const lastClickedRef = useRef<any>(null);              // anchor for shift-range selection (interaction-only)
     const [expandedChannels, setExpandedChannels] = useListState('dashboard:expanded', () => new Set());   // channels showing connector rows
     const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());     // groups default to expanded
     const [filterText, setFilterText] = useListState('dashboard:filter', () => '');
     const [chips, setChips] = useListState<any[]>('dashboard:chips', () => []);           // explicit picks: [{ value, kind: 'tag' | 'channel' }]
+    const [filterEdited, setFilterEdited] = useState(false);
     const [lifetime, setLifetime] = useState(false);
     // View + Tags are shared with the Channels board (one preference, as in Swing).
     const [viewMode, setViewModeState] = useState(loadViewMode);
@@ -426,29 +464,50 @@ function DashboardView({ onToggleView }: any) {
     const [showStats, setShowStatsState] = useState(() => lsGet('oie-dash-stats', 'on') !== 'off');   // KPI stat cards
     const [activeTabId, setActiveTabId] = useState<any>(null);               // plugin dock tab (id || label)
 
+    const updateFilterText = (text: string) => { setFilterEdited(true); setFilterText(text); };
+    const updateFilterChips = (nextChips: any[]) => { setFilterEdited(true); setChips(nextChips); };
     const setViewMode = (v: any) => { setViewModeState(v); saveViewMode(v); };
     const setTagMode = (v: any) => { setTagModeState(v); saveTagMode(v); };
     const setShowStats = (v: any) => { setShowStatsState(v); lsSet('oie-dash-stats', v ? 'on' : 'off'); };
 
-    /* When a poll drops channels the selection referenced, prune silently — no
-       'dashboard:selection' emit, matching the classic board (only USER actions
-       announce a selection change). */
+    const visibleStatuses = useMemo(() => filterStatuses(statuses, filterText, chips, tags)
+        .filter((status): status is typeof status & { channelId: string } => !!status.channelId), [statuses, filterText, chips, tags]);
+    const visibleIds = new Set(visibleStatuses.map(s => s.channelId));
+    const matchingSelection = new Set([...rememberedSelected].filter(id => visibleIds.has(id)));
+    const selected = statusesFresh ? matchingSelection : EMPTY_SET;
+    const chosenSelected = statusesFresh || chose ? matchingSelection : EMPTY_SET;
+    const connectorChannel = statusesFresh && rememberedConnector
+        ? visibleStatuses.find(s => s.channelId === rememberedConnector.channelId) : undefined;
+    const selectedChild = connectorChannel && childrenOf(connectorChannel)
+        .find((child: any) => child.metaDataId === rememberedConnector.metaDataId);
+    const selectedConnector = selectedChild ? rememberedConnector : null;
+
+    // A restored text or tag filter may still reveal remembered rows when tags arrive.
+    const awaitingRestoredFilterTags = !filterEdited && tagsQ.isPending
+        && (filterText.trim() !== '' || chips.some(chip => chip.kind === 'tag'));
+    // Restore only matching rows after a filter or poll, as the Swing table does.
+    // Only direct selection actions emit the plugin event.
     useEffect(() => {
-        if (!statusesFresh) return; // Cached or loading statuses must not prune remembered selection.
-        const ids = new Set(statuses.map(s => s.channelId));
+        if (awaitingRestoredFilterTags || (!statusesFresh && !filterEdited)) return;
+        // Filter edits can hide cached rows before a fresh poll can establish removal.
+        const cachedIds = statusesFresh ? null : new Set(statuses.map(s => s.channelId));
+        const ids = new Set(visibleStatuses.map(s => s.channelId));
+        const keepChannel = (id: string) => ids.has(id) || (cachedIds !== null && !cachedIds.has(id));
         setSelected(prev => {
-            const next = new Set([...prev].filter(id => ids.has(id)));
+            const next = new Set([...prev].filter(keepChannel));
             return next.size === prev.size ? prev : next;
         });
-        setSelectedConnector((prev: any) => (prev && !statuses.some(st => st.channelId === prev.channelId
-            && childrenOf(st).some((child: any) => child.metaDataId === prev.metaDataId)) ? null : prev));
-    }, [statuses, statusesFresh, setSelected, setSelectedConnector]);
+        setSelectedConnector((prev: any) => {
+            if (!prev || !keepChannel(prev.channelId)) return null;
+            if (!statusesFresh) return prev;
+            return visibleStatuses.some(st => st.channelId === prev.channelId
+                && childrenOf(st).some((child: any) => child.metaDataId === prev.metaDataId)) ? prev : null;
+        });
+    }, [statuses, visibleStatuses, statusesFresh, filterEdited, awaitingRestoredFilterTags, setSelected, setSelectedConnector]);
 
     /* Selection handed to the dashboard tabs (Connection Log, …): the selected
        connector's scope, otherwise the selected channels. */
-    const sel = statuses.filter(s => selected.has(s.channelId));
-    const connectorChannel = selectedConnector && statuses.find(s => s.channelId === selectedConnector.channelId);
-    const selectedChild = connectorChannel && childrenOf(connectorChannel).find((child: any) => child.metaDataId === selectedConnector.metaDataId);
+    const sel = visibleStatuses.filter(s => selected.has(s.channelId));
     const selectionForTabs = selectedConnector
         ? [{ channelId: selectedConnector.channelId, metaDataId: selectedConnector.metaDataId }]
         : sel;
@@ -462,7 +521,7 @@ function DashboardView({ onToggleView }: any) {
     /* The single choke point for USER selection changes: set both halves and
        re-emit for outside listeners (plugins). Rendering (task pane, tabs)
        follows from the state change itself. */
-    function applySelection(nextSelected: any, nextConnector: any, rows = statuses) {
+    function applySelection(nextSelected: any, nextConnector: any, rows = visibleStatuses) {
         setChose(true);
         setSelected(nextSelected);
         setSelectedConnector(nextConnector);
@@ -478,10 +537,20 @@ function DashboardView({ onToggleView }: any) {
     const isHaltable = (s: any) => !['STARTED', 'STOPPED', 'PAUSED'].includes(s);
     const isHaltableNonSyncing = (s: any) => isHaltable(s) && s !== 'SYNCING';
 
-    /* Every action takes an EXPLICIT id list computed where it is offered (task
-       pane closure or context-menu builder) — no reads of selection state from
-       long-lived closures, so a menu can never act on a stale selection. */
-    async function controlChannels(action: any, label: any, ids: any) {
+    function currentTargets(ids: readonly string[]) {
+        const byId = new Map((displayedRows.current?.visibleStatuses ?? []).map(status => [status.channelId, status]));
+        return ids.flatMap(id => {
+            const status = byId.get(id);
+            return status ? [status] : [];
+        });
+    }
+
+    function navigateIfVisible(channelId: string, path: string) {
+        if (currentTargets([channelId]).length) router.navigate(path);
+    }
+
+    async function controlChannels(action: any, label: any, ids: string[]) {
+        ids = currentTargets(ids).map(s => s.channelId);
         if (!ids.length) { toast('Select a channel first', 'warn'); return; }
         try {
             if (await runLifecycle(action, ids)) refresh();
@@ -500,18 +569,16 @@ function DashboardView({ onToggleView }: any) {
     const startTask = (ids: any) => controlChannels('start', 'Start', ids);
     const pauseTask = (ids: any) => controlChannels('pause', 'Pause', ids);
     const stopTask = (ids: any) => controlChannels('stop', 'Stop', ids);
-    async function haltTask(ids: any) {
-        if (!needIds(ids)) return;
-        if (await confirmDialog('Halt channels', `Halting forcibly kills processing threads. Halt ${describeTargets('channel', ids.map((id: string) => statuses.find(status => status.channelId === id) || { channelId: id }))}?`, { danger: true, okLabel: 'Halt' })) {
-            controlChannels('halt', 'Halt', ids);
+    async function haltTask(ids: string[]) {
+        const targets = currentTargets(ids);
+        if (!needIds(targets)) return;
+        if (await confirmDialog('Halt channels', `Halting forcibly kills processing threads. Halt ${describeTargets('channel', targets)}?`, { danger: true, okLabel: 'Halt' })) {
+            controlChannels('halt', 'Halt', targets.map(s => s.channelId));
         }
     }
-    async function undeployTask(ids: any) {
-        if (!needIds(ids)) return;
-        try { if (await runLifecycle('undeploy', ids)) refresh(); }
-        catch (e: any) { toast(`Undeploy failed: ${e.message}`, 'error'); refresh(); }
-    }
-    function sendMessageTask(ids: any) {
+    const undeployTask = (ids: string[]) => controlChannels('undeploy', 'Undeploy', ids);
+    function sendMessageTask(ids: string[]) {
+        ids = currentTargets(ids).map(s => s.channelId);
         if (!needIds(ids)) return;
         if (ids.length !== 1) {
             toast('This operation can only be performed on a single channel.', 'warn');
@@ -520,18 +587,21 @@ function DashboardView({ onToggleView }: any) {
         openSendMessageDialog(platform, ids[0], () => refresh());
     }
     function viewConnectorMessages(child: any) {
-        router.navigate(`/messages/${child.channelId}?metaDataId=${child.metaDataId}`);
+        const [parent] = currentTargets([child.channelId]);
+        if (childrenOf(parent).some((c: any) => c.metaDataId === child.metaDataId)) {
+            router.navigate(`/messages/${child.channelId}?metaDataId=${child.metaDataId}`);
+        }
     }
     function viewMessagesTask() {
         if (selectedChild) return viewConnectorMessages(selectedChild);
-        const ids = [...selected];
-        if (needIds(ids)) router.navigate(`/messages/${ids[0]}`);
+        const targets = currentTargets([...selected]);
+        if (needIds(targets)) router.navigate(`/messages/${targets[0].channelId}`);
     }
-    function removeAllTask(ids: any) {
-        if (!needIds(ids)) return;
-        const byId = new Map(statuses.map(status => [status.channelId, status]));
+    function removeAllTask(ids: string[]) {
+        const targets = currentTargets(ids);
+        if (!needIds(targets)) return;
         openRemoveAllMessagesDialog({
-            channels: ids.map((id: string) => byId.get(id)).filter(Boolean),
+            channels: targets,
             onDone: () => refresh()
         });
     }
@@ -556,46 +626,6 @@ function DashboardView({ onToggleView }: any) {
             });
         }
         return rows;
-    }
-
-    function visibleMembers(members: any) {
-        const text = filterText.trim();
-        if (!chips.length && !text) return members;
-
-        // Explicit picks (exact, no wildcard): channels carrying any selected
-        // tag, or matching any selected channel name. Multiple picks are OR'd.
-        const chipChannelIds = new Set();
-        const chipChannelNames = new Set();
-        for (const chip of chips) {
-            if (chip.kind === 'tag') {
-                for (const tag of tags) {
-                    if (String(tag.name) === chip.value) {
-                        api.asList(tag.channelIds, 'string').forEach(id => chipChannelIds.add(id));
-                    }
-                }
-            } else {
-                chipChannelNames.add(String(chip.value).toLowerCase());
-            }
-        }
-
-        // Free-typed text → substring (wildcard) across name + tag names.
-        const needle = text.toLowerCase();
-        let textTagged: any = null;
-        if (needle) {
-            textTagged = new Set();
-            for (const tag of tags) {
-                if (String(tag.name || '').toLowerCase().includes(needle)) {
-                    api.asList(tag.channelIds, 'string').forEach(id => textTagged.add(id));
-                }
-            }
-        }
-
-        return members.filter((s: any) => {
-            if (chipChannelIds.has(s.channelId)) return true;
-            if (chipChannelNames.has(String(s.name || '').toLowerCase())) return true;
-            if (needle && (String(s.name || '').toLowerCase().includes(needle) || textTagged.has(s.channelId))) return true;
-            return false;
-        });
     }
 
     /* ---- columns ---- */
@@ -760,7 +790,7 @@ function DashboardView({ onToggleView }: any) {
     // active column. Single source for BOTH the tree and the shift-select order.
     function orderedGroups() {
         const rows = groupedStatuses().map(({ group, members }) => ({
-            group, members: sortChannels(visibleMembers(members))
+            group, members: sortChannels(members.filter((st: any) => visibleIds.has(st.channelId)))
         }));
         const sortKey = sort.key, sortDir = sort.dir;
         const valueOf = (r: any) => (sortKey === 'name'
@@ -786,7 +816,7 @@ function DashboardView({ onToggleView }: any) {
     // shift-range selection (mirrors the channel-row rendering order below).
     function visibleChannelIds() {
         if (viewMode === 'channel') {
-            return sortChannels(visibleMembers(statuses)).map((st: any) => st.channelId);
+            return sortChannels(visibleStatuses).map((st: any) => st.channelId);
         }
         const ids: any[] = [];
         for (const { group, members } of orderedGroups()) {
@@ -821,7 +851,7 @@ function DashboardView({ onToggleView }: any) {
     // (matching the legacy renderTable), so <TreeTable> needs no `matches` prop.
     function buildTreeData(): any[] {
         if (viewMode === 'channel') {
-            return sortChannels(visibleMembers(statuses)).map(channelNode);
+            return sortChannels(visibleStatuses).map(channelNode);
         }
         const roots: any[] = [];
         for (const { group, members: visible } of orderedGroups()) {
@@ -909,7 +939,7 @@ function DashboardView({ onToggleView }: any) {
     // channel's message browser (Swing parity); group → no-op.
     function onActivate(node: any) {
         if (node.kind === 'connector') viewConnectorMessages(node.child);
-        else if (node.kind === 'channel') router.navigate(`/messages/${node.st.channelId}`);
+        else if (node.kind === 'channel') navigateIfVisible(node.st.channelId, `/messages/${node.st.channelId}`);
     }
 
     function onRowContextMenu(node: any, e: any) {
@@ -928,7 +958,6 @@ function DashboardView({ onToggleView }: any) {
         const ids = members.map((m: any) => m.channelId);
         const initialMemberIds = new Set(ids);
         applySelection(initialMemberIds, null);
-        const first = members[0];
         const anyState = (fn: any) => members.some(fn);
         const clearStats = () => {
             const current = displayedRows.current;
@@ -944,7 +973,10 @@ function DashboardView({ onToggleView }: any) {
             { label: 'Refresh', icon: 'refresh', task: 'doRefreshStatuses', onClick: () => refresh() },
             '-',
             { label: 'Send Message', icon: 'send', task: 'doSendMessage', onClick: () => sendMessageTask(ids) },
-            { label: 'View Messages', icon: 'messages', task: 'doShowMessages', onClick: () => router.navigate(`/messages/${first.channelId}`) },
+            { label: 'View Messages', icon: 'messages', task: 'doShowMessages', onClick: () => {
+                const [first] = currentTargets(ids);
+                if (first) router.navigate(`/messages/${first.channelId}`);
+            } },
             { label: 'Remove All Messages', icon: 'trash', danger: true, task: 'doRemoveAllMessages', onClick: () => removeAllTask(ids) },
             { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: clearStats },
             '-',
@@ -985,14 +1017,14 @@ function DashboardView({ onToggleView }: any) {
         // becomes the selection — and the menu acts on exactly those ids.
         const ids = chosenSelected.has(st.channelId) ? [...chosenSelected] : [st.channelId];
         if (!chosenSelected.has(st.channelId)) applySelection(new Set([st.channelId]), null);
-        const sel = statuses.filter(x => ids.includes(x.channelId));
+        const sel = visibleStatuses.filter(x => ids.includes(x.channelId));
         const anyState = (fn: any) => sel.some(fn);
-        const clearStats = () => openClearStatisticsDialog(displayedRows.current?.statuses.filter(s => ids.includes(s.channelId)) ?? [], refresh);
+        const clearStats = () => openClearStatisticsDialog(currentTargets(ids), refresh);
         contextMenu(e.clientX, e.clientY, [
             { label: 'Refresh', icon: 'refresh', task: 'doRefreshStatuses', onClick: () => refresh() },
             '-',
             { label: 'Send Message', icon: 'send', task: 'doSendMessage', onClick: () => sendMessageTask(ids) },
-            { label: 'View Messages', icon: 'messages', task: 'doShowMessages', onClick: () => router.navigate(`/messages/${st.channelId}`) },
+            { label: 'View Messages', icon: 'messages', task: 'doShowMessages', onClick: () => navigateIfVisible(st.channelId, `/messages/${st.channelId}`) },
             { label: 'Remove All Messages', icon: 'trash', danger: true, task: 'doRemoveAllMessages', onClick: () => removeAllTask(ids) },
             { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: clearStats },
             '-',
@@ -1002,11 +1034,11 @@ function DashboardView({ onToggleView }: any) {
             { label: 'Halt', icon: 'halt', hidden: !(sel.length === 1 && isHaltable(sel[0].state)), task: 'doHalt', onClick: () => haltTask(ids) },
             { label: 'Undeploy Channel', icon: 'undeploy', hidden: anyState((x: any) => isHaltableNonSyncing(x.state)), task: 'doUndeployChannel', onClick: () => undeployTask(ids) },
             '-',
-            { label: 'Edit Channel', icon: 'edit', task: 'doEditChannel', group: 'channel', onClick: () => router.navigate(`/channels/${st.channelId}/edit`) },
+            { label: 'Edit Channel', icon: 'edit', task: 'doEditChannel', group: 'channel', onClick: () => navigateIfVisible(st.channelId, `/channels/${st.channelId}/edit`) },
             // Tagged with Swing's channelEdit constants (CHANNEL_EDIT_FILTER/_TRANSFORMER)
             // so an RBAC policy that hides filter/transformer editing applies here too.
-            { label: 'Edit Filter', icon: 'filter', task: 'doEditFilter', group: 'channelEdit', onClick: () => router.navigate(`/channels/${st.channelId}/filter/0`) },
-            { label: 'Edit Transformer', icon: 'transform', task: 'doEditTransformer', group: 'channelEdit', onClick: () => router.navigate(`/channels/${st.channelId}/transformer/0`) }
+            { label: 'Edit Filter', icon: 'filter', task: 'doEditFilter', group: 'channelEdit', onClick: () => navigateIfVisible(st.channelId, `/channels/${st.channelId}/filter/0`) },
+            { label: 'Edit Transformer', icon: 'transform', task: 'doEditTransformer', group: 'channelEdit', onClick: () => navigateIfVisible(st.channelId, `/channels/${st.channelId}/transformer/0`) }
         ], 'dashboard');
     }
 
@@ -1016,7 +1048,7 @@ function DashboardView({ onToggleView }: any) {
         e.preventDefault();
         if (selectedConnector?.channelId !== child.channelId || selectedConnector?.metaDataId !== child.metaDataId) selectConnector(child);
         const currentConnector = () => {
-            const channel = displayedRows.current?.statuses.find(s => s.channelId === child.channelId);
+            const [channel] = currentTargets([child.channelId]);
             const connector = childrenOf(channel).find((c: any) => c.metaDataId === child.metaDataId);
             return { channel, connector };
         };
@@ -1025,7 +1057,9 @@ function DashboardView({ onToggleView }: any) {
             if (channel && connector) openClearConnectorStatisticsDialog(channel, connector, refresh);
         };
         const runConnector = (method: any) => async () => {
-            try { await (api.status as any)[method](child.channelId, child.metaDataId); }
+            const { connector } = currentConnector();
+            if (!connector) return;
+            try { await (api.status as any)[method](connector.channelId, connector.metaDataId); }
             catch (err: any) { toast(err.message, 'error'); }
             refresh();
         };
@@ -1034,9 +1068,11 @@ function DashboardView({ onToggleView }: any) {
         // engine leaves it running, so warn instead of silently doing nothing
         // (queueEnabled is a boolean on the connector's DashboardStatus, which the
         // server may serialize as the string "true"/"false").
-        const queueEnabled = child.queueEnabled === true || child.queueEnabled === 'true';
         const stopConnector = async () => {
-            if (Number(child.metaDataId) !== 0 && !queueEnabled) {
+            const { connector } = currentConnector();
+            if (!connector) return;
+            const queueEnabled = connector.queueEnabled === true || connector.queueEnabled === 'true';
+            if (Number(connector.metaDataId) !== 0 && !queueEnabled) {
                 modal({
                     title: 'Connector not stopped',
                     body: h('div',
@@ -1113,8 +1149,11 @@ function DashboardView({ onToggleView }: any) {
     const showUndeploy = hasSel && !anyState((s: any) => isHaltableNonSyncing(s.state));
     const showClearStats = !lifetime && (hasSel || selectedChild);
     function clearSelectedStats() {
-        if (selectedChild) openClearConnectorStatisticsDialog(connectorChannel, selectedChild, refresh);
-        else openClearStatisticsDialog(sel, refresh);
+        if (selectedChild) {
+            const [channel] = currentTargets([selectedChild.channelId]);
+            const connector = childrenOf(channel).find((c: any) => c.metaDataId === selectedChild.metaDataId);
+            if (connector) openClearConnectorStatisticsDialog(channel, connector, refresh);
+        } else openClearStatisticsDialog(currentTargets(sel.map(status => status.channelId)), refresh);
     }
 
     /* ---- plugin dashboard tabs (Server Log, Connection Log, Global Maps, …) ---- */
@@ -1132,10 +1171,10 @@ function DashboardView({ onToggleView }: any) {
 
     /* ---- status board (<TreeTable>) data + collapse/selection state ---- */
     const treeData = loaded ? buildTreeData() : [];
-    // A context menu can stay open across polls. Resolve its row identities
-    // against the displayed dashboard when Clear Statistics opens the picker.
-    const displayedRows = useRef<{ statuses: typeof statuses; treeData: typeof treeData } | null>(null);
-    useLayoutEffect(() => { displayedRows.current = { statuses, treeData }; });
+    // Context menus outlive a render. Check their captured IDs against the
+    // latest set of rows matching the filter when a menu item is invoked.
+    const displayedRows = useRef<{ statuses: typeof statuses; visibleStatuses: typeof visibleStatuses; treeData: typeof treeData } | null>(null);
+    useLayoutEffect(() => { displayedRows.current = { statuses, visibleStatuses, treeData }; });
     useLayoutEffect(() => () => {
         // Leaving the dashboard ends the one-time "just deployed" cue.
         for (const st of displayedRows.current?.statuses ?? []) if (isJustDeployed(st)) seenDeploys.add(deployKey(st));
@@ -1242,8 +1281,8 @@ function DashboardView({ onToggleView }: any) {
                 <div className="dash-filterbar flex-none">
                     <DashFilterBar
                         statuses={statuses} tags={tags} countsText={countsText}
-                        filterText={filterText} onFilterText={setFilterText}
-                        chips={chips} onChips={setChips}
+                        filterText={filterText} onFilterText={updateFilterText}
+                        chips={chips} onChips={updateFilterChips}
                         viewMode={viewMode} onViewMode={setViewMode}
                         tagMode={tagMode} onTagMode={setTagMode}
                         showStats={showStats} onShowStats={setShowStats}
