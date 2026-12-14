@@ -183,6 +183,47 @@ assert.equal(await saveChannelModel(scriptDraft, scriptSave), true);
 assert.equal(writes.length, disabledWrites, 'retrying only Enabled on an invalid channel does not rewrite the same disabled model');
 assert.equal(scriptDraft.exportData.metadata.enabled, false, 'an unchanged invalid save clears the live Enabled selection');
 
+const getChannel = api.channels.get;
+for (const [outcome, validation, error] of [
+    ['enabled by another operator', false, /saved channel changed while preparing to save/],
+    ['enabled by another operator', 'unavailable', /saved channel changed while preparing to save/],
+    ['enabled by another operator', null, /saved channel changed while preparing to save/],
+    ['removed', false, /channel was removed/],
+    ['offline', false, /could not verify the saved channel/i],
+    ['session ended', false, /previous session/],
+    ['draft edited', false, /draft changed while preparing to save/]
+]) {
+    const enabled = validation === false;
+    scriptDraft.exportData.metadata.enabled = enabled;
+    const baseline = channelEditState(scriptDraft).workingBaseline;
+    try {
+        await assert.rejects(saveChannelModel(scriptDraft, {
+            ...scriptSave,
+            validateScripts: async () => {
+                if (outcome === 'enabled by another operator') server.exportData.metadata.enabled = true;
+                api.channels.get = async () => {
+                    if (outcome === 'removed') return null;
+                    if (outcome === 'offline') throw new Error('offline');
+                    if (outcome === 'session ended') discardEngineResponses();
+                    if (outcome === 'draft edited') scriptDraft.description = 'Edited during the final read';
+                    return getChannel();
+                };
+                return validation;
+            }
+        }), error, outcome);
+        assert.equal(writes.length, disabledWrites, 'failed verification sends no write');
+        assert.equal(scriptDraft.exportData.metadata.enabled, enabled, 'failed verification preserves the pending Enable selection');
+        assert.equal(channelEditState(scriptDraft).workingBaseline, baseline);
+        assert.equal(channelEditState(scriptDraft).savedScriptIssue, 'invalid', 'failed verification preserves the previous validation result');
+        if (outcome === 'draft edited') assert.equal(scriptDraft.description, 'Edited during the final read');
+    } finally {
+        api.channels.get = getChannel;
+        server.exportData.metadata.enabled = false;
+        scriptDraft.exportData.metadata.enabled = false;
+        delete scriptDraft.description;
+    }
+}
+
 scriptDraft.deployScript = 'return;';
 assert.equal(await saveChannelModel(scriptDraft, scriptSave), true);
 assert.equal(server.exportData.metadata.enabled, false, 'fixing the script alone does not enable the channel');
@@ -210,7 +251,6 @@ server = original();
 const readbackDisabled = await loadChannelForEdit('one');
 readbackDisabled.name = 'Saved before a concurrent disable';
 const beforeReadback = writes.length;
-const getChannel = api.channels.get;
 api.channels.get = async () => {
     if (writes.length > beforeReadback) server.exportData.metadata.enabled = false;
     return getChannel();

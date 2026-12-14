@@ -59,6 +59,45 @@ for (const surface of ['edit', 'guided'] as const) {
     });
 }
 
+test('an Enabled-only retry keeps the draft dirty when another client enables it during validation', async ({ page }) => {
+    let channel = makeChannel('scripts');
+    channel.deployScript = invalidScript;
+    let retry = false;
+    const writes: boolean[] = [];
+    await mockEngine(page, {
+        'GET /channels/scripts': () => ({ channel }),
+        'PUT /channels/scripts': (request: Request) => {
+            channel = request.postDataJSON().channel;
+            writes.push(channel.exportData.metadata.enabled);
+            return true;
+        },
+        'POST /javascript/_validate': (request: Request) => {
+            if (request.postData() !== invalidScript) return { error: null };
+            if (retry) channel.exportData.metadata.enabled = true;
+            return { error: syntaxError };
+        },
+    });
+    await page.goto('/channels/scripts/edit');
+    const save = page.getByRole('button', { name: 'Save Changes', exact: true });
+    const enabled = page.getByRole('checkbox', { name: 'Enabled', exact: true });
+    await page.locator('.view-body input').first().fill('Invalid script');
+    await save.click();
+    await expect(warning(page)).toContainText('Channel saved disabled');
+    await warning(page).getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(enabled).not.toBeChecked();
+
+    retry = true;
+    await enabled.check();
+    await save.click();
+    const error = page.getByRole('dialog', { name: 'Error', exact: true });
+    await expect(error).toContainText('The saved channel changed');
+    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(save).toBeVisible();
+    await expect(enabled).toBeChecked();
+    expect(channel.exportData.metadata.enabled).toBe(true);
+    expect(writes).toEqual([false]);
+});
+
 test('Enable checks fresh scripts, enabling only valid channels in a mixed selection', async ({ page }) => {
     const list = ['Good', 'Invalid', 'Unavailable', 'Changed'].map(name => {
         const channel = makeChannel(name.toLowerCase());

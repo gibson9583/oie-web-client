@@ -1,4 +1,5 @@
-import { channelEditState, isNewChannelDraft, loadChannelForEdit } from '../../core/channel-save.js';
+import { channelEditState, isNewChannelDraft, loadChannelForEdit, metaDataColumns } from '../../core/channel-save.js';
+import { channelScripts } from '../channel-script-validation.js';
 import { persistChannelModel, confirmLibraryOverwrite, channelSessionActive, warnIfChannelSavedAsInvalid, isChannelDisabled, warnIfChannelDisabled, deploySavedChannel } from '../channel-persistence.js';
 import { withEditorSave } from '../save-lock.js';
 import { loadErrorMessage } from '../load-error.js';
@@ -581,15 +582,14 @@ function handlingSummary(connector: any) {
 
 const STATE_LABELS = { STARTED: 'Started', PAUSED: 'Paused', STOPPED: 'Stopped' };
 const STORAGE_LABELS = { DEVELOPMENT: 'Development', PRODUCTION: 'Production', RAW: 'Raw', METADATA: 'Metadata', DISABLED: 'Disabled' };
-const SCRIPT_LABELS = { deployScript: 'Deploy', undeployScript: 'Undeploy', preprocessingScript: 'Preprocessor', postprocessingScript: 'Postprocessor' };
 
 function ReviewStep({ channel, inbound, outbound }: any) {
     const dests = oie.destinationsOf(channel);
     const label = (n: any) => (dataTypeList().find((t: any) => t.name === n) || {}).label || n;
     const p = channel.properties || {};
     const prune = (channel.exportData && channel.exportData.metadata && channel.exportData.metadata.pruningSettings) || {};
-    const scripts = Object.keys(SCRIPT_LABELS).filter((k: any) => String(channel[k] || '').trim());
-    const cols = ((p.metaDataColumns && (Array.isArray(p.metaDataColumns.metaDataColumn) ? p.metaDataColumns.metaDataColumn : (p.metaDataColumns.metaDataColumn ? [p.metaDataColumns.metaDataColumn] : []))) || []).filter((c: any) => c && c.name);
+    const scripts = channelScripts(channel).filter(script => script.text.trim()).map(script => script.label);
+    const cols = metaDataColumns(channel).map(column => column?.name).filter(Boolean);
     const encFlags = [
         p.encryptData && 'content', p.encryptAttachments && 'attachments', p.encryptCustomMetaData && 'metadata'
     ].filter(Boolean);
@@ -611,8 +611,8 @@ function ReviewStep({ channel, inbound, outbound }: any) {
                 <ReviewLine label="Pruning" value={pruningProblems.length ? <span className="text-err">{pruningProblems.join(' ')}</span> : pruneText} />
                 {attType && attType !== 'None' ? <ReviewLine label="Attachments" value={attType} /> : null}
                 {tags.length ? <ReviewLine label="Tags" value={tags.join(', ')} /> : null}
-                {cols.length ? <ReviewLine label="Metadata columns" value={cols.map((c: any) => c.name).join(', ')} /> : null}
-                <ReviewLine label="Scripts" value={scripts.length ? scripts.map((k: any) => (SCRIPT_LABELS as any)[k]).join(', ') : 'None'} />
+                {cols.length ? <ReviewLine label="Metadata columns" value={cols.join(', ')} /> : null}
+                <ReviewLine label="Scripts" value={scripts.length ? scripts.join(', ') : 'None'} />
                 <ReviewLine label="Source" value={<div><div>{channel.sourceConnector.transportName}</div><div className="hint">{dtSummary(channel.sourceConnector, label)} · {handlingSummary(channel.sourceConnector)}</div></div>} />
                 <ReviewLine label={`Destinations (${dests.length})`} value={
                     <div className="flex flex-col gap-2">

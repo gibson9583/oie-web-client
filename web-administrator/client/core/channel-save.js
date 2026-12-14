@@ -354,6 +354,20 @@ export async function saveChannelModel(channel, options) {
                 return null;
             }
         };
+        const verifySavedChannel = async (approved) => {
+            // Validation, consent and tag lookup can outlast an engine edit.
+            assertSession();
+            const { model: latest } = await readEditorChannel(channel.id).catch((cause) => {
+                assertSession();
+                throw new Error('Could not verify the saved channel. Retry saving.', { cause });
+            });
+            assertSession();
+            if (!latest || latest.id !== channel.id)
+                throw new Error('The channel was removed. Reopen the channel list before saving.');
+            if (fingerprint(latest) !== approved)
+                throw new Error('The saved channel changed while preparing to save. Save again to review the latest changes.');
+            return latest;
+        };
         const checkCreateId = state.isNew && (state.imported || !!state.creationAttempts?.length);
         if (checkCreateId) {
             current = await readCurrentIfPresent();
@@ -465,17 +479,22 @@ export async function saveChannelModel(channel, options) {
         const scriptValidation = options.validateScripts ? await options.validateScripts(submitted) : null;
         const invalidScripts = scriptValidation === false;
         const scriptIssue = invalidScripts ? 'invalid' : scriptValidation === 'unavailable' ? 'unavailable' : undefined;
-        assertSession();
-        if (options.validateScripts && fingerprint(channel) !== workingAtSubmit) {
-            throw new Error('The channel changed during script validation. Save again to validate the current draft.');
-        }
         if (invalidScripts)
             disableChannel(submitted);
         const normalized = credentialRepair || invalidScripts || preservedDisabled;
         const normalizedAtSubmit = normalized ? fingerprint(submitted) : workingAtSubmit;
-        if (!state.isNew && !conflict && options.skipUnchanged
+        const unchanged = !state.isNew && !conflict && options.skipUnchanged
             && isChannelDisabled(current) === isChannelDisabled(submitted)
-            && normalizedAtSubmit === state.workingBaseline) {
+            && normalizedAtSubmit === state.workingBaseline;
+        // A skipped write still needs to confirm that the saved channel is disabled.
+        const verifyUnchanged = unchanged && isChannelDisabled(submitted);
+        if (verifyUnchanged)
+            await verifySavedChannel(currentFingerprint);
+        assertSession();
+        if ((options.validateScripts || verifyUnchanged) && fingerprint(channel) !== workingAtSubmit) {
+            throw new Error('The draft changed while preparing to save. Save again to review the current draft.');
+        }
+        if (unchanged) {
             // A recovered create may already have persisted this repair.
             if (credentialRepair)
                 repairFileCredentials(channel);
@@ -577,16 +596,8 @@ export async function saveChannelModel(channel, options) {
             const startEdit = new Date(Math.ceil((Number.isFinite(previousTime) ? previousTime : Date.now()) / 1000) * 1000);
             let approved = currentFingerprint;
             accepted = await updateChannelWithConflict(channel.id, async (override) => {
-                // Validation, consent and tag lookup can outlast an engine edit.
-                const { model: latest } = await readEditorChannel(channel.id).catch((cause) => {
-                    assertSession();
-                    throw new Error('Could not verify the saved channel. Retry saving.', { cause });
-                });
+                const latest = await verifySavedChannel(approved);
                 assertSession();
-                if (!latest || latest.id !== channel.id)
-                    throw new Error('The channel was removed. Reopen the channel list before saving.');
-                if (fingerprint(latest) !== approved)
-                    throw new Error('The saved channel changed while preparing to save. Save again to review the latest changes.');
                 return writeChannel(() => api.channels.update(channel.id, body, override, override ? undefined : startEdit), latest);
             }, {
                 ...options, assertSession,
