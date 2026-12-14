@@ -241,6 +241,116 @@ for (const initial of ['enabled', 'disabled', 'new']) {
     assert.equal(server.exportData.metadata.enabled, true, 'a new Enable choice after the retry is preserved');
 }
 
+for (const mode of ['invalid scripts', 'manual disable', 'retained revision', 'later pruning change', 'no explicit check']) {
+    server = original();
+    const edit = await loadChannelForEdit('one');
+    const manual = mode === 'manual disable' || mode === 'retained revision';
+    if (manual) edit.exportData.metadata.enabled = false;
+    else edit.deployScript = invalidScript;
+    if (mode === 'manual disable') edit.name = 'Changed before disabling';
+    edit.exportData.metadata.pruningSettings = { pruneMetaDataDays: 30 };
+    const before = writes.length;
+    retainRevision = mode === 'retained revision';
+    loseAfterWrite = true;
+    await assert.rejects(saveChannelModel(edit, scriptSave), /lost create response/);
+    loseAfterWrite = false;
+    retainRevision = false;
+    assert.equal(edit.exportData.metadata.enabled, false);
+    server.exportData.metadata.pruningSettings.pruneErroredMessages = false;
+    if (mode === 'later pruning change') server.exportData.metadata.pruningSettings.pruneMetaDataDays = 15;
+    if (!manual) edit.deployScript = 'return;';
+    if (mode !== 'no explicit check') edit.exportData.metadata.enabled = true;
+    assert.equal(await saveChannelModel(edit, scriptSave), true);
+    const enable = mode !== 'later pruning change' && mode !== 'no explicit check';
+    assert.deepEqual(writes.slice(before).map(write => write.submitted.exportData.metadata.enabled), [false, enable], mode);
+    assert.equal(server.exportData.metadata.enabled, enable);
+    assert.equal(await saveChannelModel(edit, scriptSave), true);
+    assert.equal(writes.length, before + 2, 'the acknowledged retry is clean');
+}
+
+for (const { counter, advances, enable } of [
+    { counter: 3, advances: true, enable: true },
+    { counter: 2, advances: true, enable: false },
+    { counter: 4, advances: true, enable: false },
+    { counter: 3, advances: false, enable: false }
+]) {
+    server = { ...original(), nextMetaDataId: 2 };
+    const edit = await loadChannelForEdit('one');
+    server.nextMetaDataId = 3;
+    server.revision++;
+    server.exportData.metadata.userId = scriptSave.userId;
+    edit.deployScript = invalidScript;
+    const before = writes.length;
+    retainRevision = !advances;
+    loseAfterWrite = true;
+    await assert.rejects(saveChannelModel(edit, scriptSave), /lost create response/);
+    loseAfterWrite = false;
+    retainRevision = false;
+    assert.equal(edit.exportData.metadata.enabled, false);
+    server.nextMetaDataId = counter;
+    edit.deployScript = 'return;';
+    edit.exportData.metadata.enabled = true;
+    assert.equal(await saveChannelModel(edit, scriptSave), true);
+    const attempts = writes.slice(before);
+    assert.deepEqual(attempts.map(write => write.submitted.exportData.metadata.enabled), [false, enable]);
+    assert.deepEqual(attempts.map(write => write.submitted.nextMetaDataId), [2, 2]);
+}
+
+for (const mode of ['engine version', 'wrong root version', 'wrong nested version', 'changed script']) {
+    const edit = { ...original(), revision: 0, '@version': '4.6.0',
+        properties: { '@version': '4.6.0' }, deployScript: invalidScript, preprocessingScript: 'return "4.6.0";' };
+    beginImportedChannelEdit(edit);
+    server = { ...original(), '@version': '4.7.0' };
+    server.exportData.metadata.userId = scriptSave.userId;
+    const before = writes.length;
+    loseAfterWrite = true;
+    await assert.rejects(saveChannelModel(edit, scriptSave), /lost create response/);
+    loseAfterWrite = false;
+    server['@version'] = mode === 'wrong root version' ? '4.8.0' : '4.7.0';
+    server.properties['@version'] = mode === 'wrong nested version' ? '4.8.0' : '4.7.0';
+    if (mode === 'changed script') server.preprocessingScript = 'return "4.7.0";';
+    edit.deployScript = 'return;';
+    edit.exportData.metadata.enabled = true;
+    assert.equal(await saveChannelModel(edit, scriptSave), true);
+    const attempts = writes.slice(before);
+    assert.deepEqual(attempts.map(write => write.submitted.exportData.metadata.enabled), [false, mode === 'engine version'], mode);
+    assert.deepEqual(attempts.map(write => write.submitted['@version']), ['4.6.0', '4.6.0']);
+    assert.deepEqual(attempts.map(write => write.submitted.properties['@version']), ['4.6.0', '4.6.0']);
+}
+
+for (const mode of ['explicit check', 'script-only retry', 'later save by another user']) {
+    const imported = { ...original(), revision: 0, deployScript: invalidScript };
+    beginImportedChannelEdit(imported);
+    // Another tab saved the imported ID after this draft was opened.
+    server = original();
+    server.exportData.metadata.userId = scriptSave.userId;
+    let conflicts = 0, metadataWarnings = 0;
+    const options = { ...scriptSave,
+        confirmConflict: async () => { conflicts++; return true; },
+        confirmMetaDataLoss: async () => { metadataWarnings++; return true; }
+    };
+    const before = writes.length;
+    loseAfterWrite = true;
+    await assert.rejects(saveChannelModel(imported, options), /lost create response/);
+    loseAfterWrite = false;
+    assert.equal(channelEditState(imported).isNew, true);
+    assert.equal(imported.exportData.metadata.enabled, false);
+
+    if (mode === 'later save by another user') {
+        server.exportData.metadata.userId = 8;
+        server.properties = metadataProperties(['LATE', 'STRING']);
+        server.revision++;
+    }
+    imported.deployScript = 'return;';
+    if (mode !== 'script-only retry') imported.exportData.metadata.enabled = true;
+    assert.equal(await saveChannelModel(imported, options), true);
+    const attempted = writes.slice(before);
+    assert.ok(attempted.every(write => /\/channels\/one\?/.test(write.url)), 'an occupied ID uses PUT on both attempts');
+    assert.deepEqual(attempted.map(write => write.submitted.exportData.metadata.enabled), [false, mode === 'explicit check'], mode);
+    assert.equal(conflicts, mode === 'later save by another user' ? 1 : 0);
+    assert.equal(metadataWarnings, conflicts);
+}
+
 server = original();
 server.exportData.metadata.enabled = false;
 const unsentInvalid = await loadChannelForEdit('one');
@@ -283,6 +393,27 @@ for (const editAfterFailure of [false, true]) {
     assert.equal(attempted.length, editAfterFailure ? 2 : 1);
     assert.equal(server.name, interrupted.name);
     if (editAfterFailure) assert.deepEqual(server.properties, interrupted.properties, 'later metadata edits survive recovery');
+}
+
+for (const mode of ['explicit check', 'untouched', 'remote disable']) {
+    server = null;
+    const interrupted = { id: 'interrupted', name: 'Interrupted creation', revision: 0,
+        exportData: { metadata: { enabled: mode === 'remote disable', pruningSettings: { pruneMetaDataDays: 30 } } } };
+    channelEditState(interrupted, true);
+    const before = writes.length;
+    loseAfterWrite = true;
+    await assert.rejects(saveChannelModel(interrupted, scriptSave), /lost create response/);
+    loseAfterWrite = false;
+    server.exportData.metadata.enabled = false;
+    server.exportData.metadata.pruningSettings.pruneErroredMessages = false;
+    server.exportData.channelTags = server.exportData.dependencyIds = server.exportData.dependentIds = '';
+    if (mode === 'explicit check') interrupted.exportData.metadata.enabled = true;
+    assert.equal(await saveChannelModel(interrupted, scriptSave), true);
+    const attempts = writes.slice(before);
+    assert.equal(attempts.filter(write => write.url.endsWith('/channels')).length, 1);
+    assert.equal(attempts.length, mode === 'explicit check' ? 2 : 1);
+    assert.equal(server.exportData.metadata.enabled, mode === 'explicit check');
+    assert.equal(interrupted.exportData.metadata.enabled, server.exportData.metadata.enabled);
 }
 
 server = null;

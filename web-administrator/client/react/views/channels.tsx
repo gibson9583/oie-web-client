@@ -651,17 +651,37 @@ function firstLine(text: any) {
     return String(text || '').split('\n')[0].trim();
 }
 
+function channelEnableSnapshot(channel: any) {
+    const metadata = channel?.exportData?.metadata;
+    const pruning = metadata?.pruningSettings;
+    // Pruning-only saves can leave the revision and timestamp unchanged.
+    return {
+        enabled: isEnabled(channel),
+        configuration: JSON.stringify([
+            channel?.revision, metadata?.lastModified?.time, metadata?.userId,
+            pruning?.pruneMetaDataDays, pruning?.pruneContentDays,
+            pruning?.archiveEnabled !== false, pruning?.pruneErroredMessages === true
+        ])
+    };
+}
+
 // A request already sent to the engine can outlive this view. Wait for it
 // before sending another write for the same channel in the same session.
+// Keep acknowledgements until the view displays a list requested after them.
 const enabledWrites = new Map<string, {
     request: ReturnType<typeof api.channels.setEnabled>;
     assertSession: () => void;
+    enabled: boolean;
+    acknowledged: boolean;
 }>();
 
-function pendingEnabledWrite(id: string) {
+function localEnabledWrite(id: string) {
     const write = enabledWrites.get(id);
-    try { write?.assertSession(); } catch { return undefined; }
-    return write?.request;
+    try { write?.assertSession(); } catch {
+        enabledWrites.delete(id);
+        return undefined;
+    }
+    return write;
 }
 
 export function ChannelsView() {
@@ -765,10 +785,18 @@ export function ChannelsView() {
     const shownIds = new Set(shownChannels.map(channel => channel.id));
     const selected = new Set([...rememberedSelected].filter(id => shownIds.has(id)));
     const displayedChannels = useRef<typeof channels>([]);
+    const acknowledgedWritesByList = useRef(new WeakMap<typeof channels, typeof enabledWrites>());
     useLayoutEffect(() => {
         displayedChannels.current = shownChannels;
+        const acknowledged = acknowledgedWritesByList.current.get(channels);
+        if (acknowledged) {
+            for (const [id, write] of acknowledged) {
+                if (enabledWrites.get(id) === write) enabledWrites.delete(id);
+            }
+            acknowledgedWritesByList.current.delete(channels);
+        }
         return () => { displayedChannels.current = []; };
-    }, [shownChannels]);
+    }, [channels, shownChannels]);
     useEffect(() => {
         if (!actionsReady && !filterEdited) return;
         // Filter edits can hide cached rows before a fresh read can establish removal.
@@ -1117,6 +1145,7 @@ export function ChannelsView() {
         let assertSession: () => void;
         try { assertSession = captureEngineSession(); } catch { return; }
         const gen = ++refreshGenRef.current;
+        const acknowledged = new Map([...enabledWrites].filter(([, write]) => write.acknowledged));
         setRefreshing(true);
         const results: any[] = await Promise.allSettled([
             api.channels.list(),
@@ -1148,6 +1177,7 @@ export function ChannelsView() {
         if (channelResult.status === 'fulfilled') {
             const channelList = channelResult.value;
             const nextChannels = channelList.filter((c: any) => c && c.id);
+            acknowledgedWritesByList.current.set(nextChannels, acknowledged);
             next.channels = nextChannels;
             next.hasChannels = true;
             // Prune only when the authoritative channel request succeeded.
@@ -1494,25 +1524,38 @@ export function ChannelsView() {
         const intents = enabledIntentsRef.current;
         // Claim the entire batch before awaiting validation or engine writes.
         for (const { id } of rows) intents.set(id, intent);
+        const targets = rows.map(row => ({
+            row,
+            selected: enabled ? channelEnableSnapshot(row) : undefined,
+            priorWrite: enabled ? localEnabledWrite(row.id) : undefined
+        }));
         const canActOn = (id: string) => intents.get(id) === intent && isCurrent()
             && displayedChannels.current.some(channel => channel.id === id);
         const canceled = new Error('The channel enable action is no longer current.');
         const skipped = new Map<string, string>();
         try {
-            for (const row of rows) {
+            for (const { row, selected, priorWrite } of targets) {
                 if (!isCurrent()) return;
                 if (!canActOn(row.id)) continue;
                 try {
-                    const pending = pendingEnabledWrite(row.id);
-                    if (pending) {
-                        await pending.catch(() => {});
+                    const pending = localEnabledWrite(row.id);
+                    if (pending && !pending.acknowledged) {
+                        await pending.request.catch(() => {});
                         if (!canActOn(row.id)) continue;
                     }
-                    if (enabled) {
+                    if (selected) {
                         const { channel: fresh, invalid } = await readSavedChannel(row.id);
                         if (!canActOn(row.id)) continue;
                         if (!fresh || fresh.id !== row.id || invalid || isInvalid(fresh)) {
                             skipped.set(row.id, `${row.name}: The saved channel is unavailable or invalid.`);
+                            continue;
+                        }
+                        const freshState = channelEnableSnapshot(fresh);
+                        // An earlier local write can account for the flag change even
+                        // if it settled while this batch was working on another row.
+                        const expectedEnabled = priorWrite?.acknowledged ? priorWrite.enabled : selected.enabled;
+                        if (freshState.configuration !== selected.configuration || freshState.enabled !== expectedEnabled) {
+                            skipped.set(row.id, `${row.name}: The saved channel changed. Try enabling it again.`);
                             continue;
                         }
                         const scripts = channelScripts(fresh);
@@ -1526,27 +1569,28 @@ export function ChannelsView() {
                             continue;
                         }
                         if (!result.unsupported && scripts.some(script => script.text.trim())) {
-                            // Check for intervening saves or enabled-state changes.
-                            // Enabled-state updates do not advance the revision.
                             const { channel: latest, invalid: latestInvalid } = await readSavedChannel(row.id);
                             if (!canActOn(row.id)) continue;
                             if (latestInvalid || isInvalid(latest)) {
                                 skipped.set(row.id, `${fresh.name}: The saved channel is unavailable or invalid.`);
                                 continue;
                             }
-                            if (!latest || latest.id !== row.id || latest.revision !== fresh.revision
-                                || isEnabled(latest) !== isEnabled(fresh) || !channelScriptsMatch(latest, scripts)) {
+                            const latestState = channelEnableSnapshot(latest);
+                            if (!latest || latest.id !== row.id || latestState.configuration !== freshState.configuration
+                                || latestState.enabled !== freshState.enabled || !channelScriptsMatch(latest, scripts)) {
                                 skipped.set(row.id, `${fresh.name}: The channel changed during validation. Try enabling it again.`);
                                 continue;
                             }
                         }
                     }
-                    const write = { request: api.channels.setEnabled(row.id, enabled), assertSession };
+                    const write = { request: api.channels.setEnabled(row.id, enabled), assertSession, enabled, acknowledged: false };
                     enabledWrites.set(row.id, write);
                     try {
                         await write.request;
+                        assertSession();
+                        write.acknowledged = true;
                     } finally {
-                        if (enabledWrites.get(row.id) === write) enabledWrites.delete(row.id);
+                        if (!write.acknowledged && enabledWrites.get(row.id) === write) enabledWrites.delete(row.id);
                     }
                 } catch (e: any) {
                     if (e === canceled || !canActOn(row.id)) continue;

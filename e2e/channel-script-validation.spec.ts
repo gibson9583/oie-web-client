@@ -97,15 +97,19 @@ test('Enable checks fresh scripts, enabling only valid channels in a mixed selec
     expect(enabled).toEqual(['good']);
 });
 
-test('Enable skips saved revisions and remote disables observed after validation', async ({ page }) => {
-    const [good, revised, disabled] = ['good', 'revised', 'disabled'].map(id => makeChannel(id));
-    const list = [good, revised, disabled];
+test('Enable skips remote disables and saves observed after validation', async ({ page }) => {
+    const [good, revised, disabled, pruned] = ['good', 'revised', 'disabled', 'pruned'].map(id => makeChannel(id));
+    const list = [good, revised, disabled, pruned];
     good.exportData = { metadata: { enabled: false } };
     revised.exportData = { metadata: { enabled: false } };
     // The engine treats a missing enabled flag as enabled.
     disabled.exportData = { metadata: {} };
+    pruned.exportData = { metadata: {
+        enabled: false, lastModified: { time: 1770000000100, timezone: 'UTC' }, pruningSettings: { pruneMetaDataDays: 30 }
+    } };
     let revisedReads = 0;
     let disabledReads = 0;
+    let prunedReads = 0;
     const enabled: string[] = [];
     await mockEngine(page, {
         'GET /channels': { list: { channel: list } },
@@ -120,6 +124,10 @@ test('Enable skips saved revisions and remote disables observed after validation
         'GET /channels/disabled': () => {
             if (++disabledReads === 2) disabled.exportData.metadata.enabled = false;
             return { channel: disabled };
+        },
+        'GET /channels/pruned': () => {
+            if (++prunedReads === 2) pruned.exportData.metadata.pruningSettings.pruneMetaDataDays = 15;
+            return { channel: pruned };
         },
         'POST /channels/*/enabled/true': (request: Request) => {
             const id = new URL(request.url()).pathname.split('/')[3];
@@ -136,12 +144,58 @@ test('Enable skips saved revisions and remote disables observed after validation
     await enable.click();
     await expect(warning(page)).toContainText(`${revised.name}: The channel changed during validation`);
     await expect(warning(page)).toContainText(`${disabled.name}: The channel changed during validation`);
+    await expect(warning(page)).toContainText(`${pruned.name}: The channel changed during validation`);
     expect(enabled).toEqual(['good']);
 
     await warning(page).getByRole('button', { name: 'Close', exact: true }).last().click();
     await page.getByRole('gridcell', { name: revised.name, exact: true }).click();
     await enable.click();
     await expect.poll(() => enabled).toEqual(['good', 'revised']);
+});
+
+test('mixed Enable skips remote changes while selected channels are queued', async ({ page }) => {
+    const [first, disabled, revised, stamped] = ['first', 'disabled', 'revised', 'stamped'].map(id => makeChannel(id));
+    const list = [first, disabled, revised, stamped];
+    for (const channel of list) channel.exportData = { metadata: {
+        enabled: channel === disabled, lastModified: { time: 1770000000100, timezone: 'UTC' }
+    } };
+    first.deployScript = '// hold first channel validation';
+    let validating = false;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const writes: string[] = [];
+    await mockEngine(page, {
+        'GET /channels': () => ({ list: { channel: list } }),
+        'GET /channels/*': (request: Request) => ({ channel: list.find(c => c.id === new URL(request.url()).pathname.split('/').at(-1)) }),
+        'POST /javascript/_validate': async (request: Request) => {
+            if (request.postData() === first.deployScript) {
+                validating = true;
+                await gate;
+            }
+            return { error: null };
+        },
+        'POST /channels/*/enabled/true': (request: Request) => {
+            writes.push(new URL(request.url()).pathname.split('/')[3]);
+            return '';
+        },
+    });
+    try {
+        await page.goto('/channels');
+        for (const [index, channel] of list.entries()) {
+            await page.getByRole('gridcell', { name: channel.name, exact: true }).click({ modifiers: index ? ['ControlOrMeta'] : [] });
+        }
+        await page.getByRole('button', { name: 'Enable Channel', exact: true }).click();
+        await expect.poll(() => validating).toBe(true);
+        disabled.exportData.metadata.enabled = false;
+        revised.revision++;
+        stamped.exportData.metadata.lastModified.time++;
+        release();
+
+        for (const channel of [disabled, revised, stamped]) {
+            await expect(warning(page)).toContainText(`${channel.name}: The saved channel changed.`);
+        }
+        expect(writes).toEqual([first.id]);
+    } finally { release(); }
 });
 
 test('Enable skips stock invalid channel placeholders on both reads and enables valid peers', async ({ page }) => {
@@ -271,6 +325,67 @@ test('a newer Enable skips the same channel in a pending Disable batch', async (
         expect(writes).toEqual(['overlap=true', 'first=false', 'peer=false']);
     } finally { release(); }
 });
+
+for (const settled of [false, true]) {
+    test(`newer Enable follows a local Disable ${settled ? 'before its list refresh' : 'still in flight'}`, async ({ page }) => {
+        const [first, target, peer] = ['first', 'target', 'peer'].map(id => makeChannel(id));
+        const list = [first, target, peer];
+        for (const channel of list) channel.exportData = { metadata: { enabled: channel !== first } };
+        first.deployScript = '// hold first channel validation';
+        const heldDisable = settled ? peer : target;
+        let disabling = false, validating = false;
+        let releaseDisable!: () => void, releaseValidation!: () => void;
+        const disableGate = new Promise<void>(resolve => { releaseDisable = resolve; });
+        const validationGate = new Promise<void>(resolve => { releaseValidation = resolve; });
+        const writes: string[] = [];
+        await mockEngine(page, {
+            'GET /channels': () => ({ list: { channel: list } }),
+            'GET /channels/*': (request: Request) => ({ channel: list.find(c => c.id === new URL(request.url()).pathname.split('/').at(-1)) }),
+            'POST /javascript/_validate': async (request: Request) => {
+                if (request.postData() === first.deployScript) {
+                    validating = true;
+                    await validationGate;
+                }
+                return { error: null };
+            },
+            'POST /channels/*/enabled/*': async (request: Request) => {
+                const [id, , enabled] = new URL(request.url()).pathname.split('/').slice(-3);
+                if (id === heldDisable.id && enabled === 'false') {
+                    disabling = true;
+                    await disableGate;
+                }
+                list.find(channel => channel.id === id).exportData.metadata.enabled = enabled === 'true';
+                writes.push(`${id}=${enabled}`);
+                return '';
+            },
+        });
+        const cell = (channel: typeof first) => page.getByRole('gridcell', { name: channel.name, exact: true });
+        const targetRow = page.getByRole('row').filter({ has: cell(target) });
+        try {
+            await page.goto('/channels');
+            await cell(target).click();
+            if (settled) await cell(peer).click({ modifiers: ['ControlOrMeta'] });
+            await page.getByRole('button', { name: 'Disable Channel', exact: true }).click();
+            await expect.poll(() => disabling).toBe(true);
+
+            await cell(first).click({ modifiers: ['ControlOrMeta'] });
+            await page.getByRole('button', { name: 'Enable Channel', exact: true }).click();
+            await expect.poll(() => validating).toBe(true);
+            releaseDisable();
+            await expect(targetRow.getByText('Disabled', { exact: true })).toBeVisible();
+
+            releaseValidation();
+            await expect(targetRow.getByText('Enabled', { exact: true })).toBeVisible();
+            expect(writes).toEqual(settled
+                ? ['target=false', 'peer=false', 'first=true', 'target=true', 'peer=true']
+                : ['target=false', 'first=true', 'target=true']);
+            await expect(warning(page)).toHaveCount(0);
+        } finally {
+            releaseDisable();
+            releaseValidation();
+        }
+    });
+}
 
 for (const absent of [false, true]) {
     test(`channel save ${absent ? 'works without the optional plugin' : 'blocks enabled saves when the validator fails'}`, async ({ page }) => {
