@@ -292,14 +292,16 @@ for (const mode of ['multi', 'clear choice', 'clear memory'] as const) {
     });
 }
 
-test('text filters restore independently with selections, including no matches and clearing', async ({ page }) => {
+test('text filters restore independently and hidden selections stay cleared', async ({ page }) => {
+    let statuses = STATUSES;
     await mockEngine(page, {
-        'GET /channels/statuses': { list: { dashboardStatus: STATUSES } },
+        'GET /channels/statuses': () => ({ list: { dashboardStatus: statuses } }),
         'GET /channels': { list: { channel: CHANNELS } },
     });
     const go = (name: string) => page.getByRole('button', { name, exact: true }).click();
     const filter = page.getByPlaceholder('Enter channel tag or name');
-    const selected = (wrap: string, id: string) => page.locator(`${wrap} tr`).filter({ hasText: `Channel ${id}` });
+    const row = (wrap: string, id: string) => page.locator(`${wrap} tr`).filter({ hasText: `Channel ${id}` });
+    const stop = page.getByRole('button', { name: 'Stop', exact: true });
     await page.goto('/dashboard');
     await filter.fill('c-2');
     await page.locator(dashWrap).getByText('Channel c-20', { exact: true }).click();
@@ -310,20 +312,27 @@ test('text filters restore independently with selections, including no matches a
 
     await go('Dashboard');
     await expect(filter).toHaveValue('c-2');
-    await expect(selected(dashWrap, 'c-20')).toHaveAttribute('aria-selected', 'true');
+    await expect(row(dashWrap, 'c-20')).toHaveAttribute('aria-selected', 'true');
+    await expect(stop).toBeVisible();
     await expect(page.locator(dashWrap).getByText('Channel c-00', { exact: true })).toHaveCount(0);
     await filter.fill('no matching channel');
+    await expect(row(dashWrap, 'c-20')).toHaveCount(0);
     await go('Channels');
     await expect(filter).toHaveValue('c-3');
-    await expect(selected(channelsWrap, 'c-30')).toHaveAttribute('aria-selected', 'true');
+    await expect(row(channelsWrap, 'c-30')).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator(channelsWrap).getByText('Channel c-00', { exact: true })).toHaveCount(0);
     await filter.fill('');
 
+    // Mark the fresh response so cached rows cannot satisfy the deselection check.
+    statuses = STATUSES.map(status => status.channelId === 'c-20' ? { ...status, state: 'PAUSED' } : status);
     await go('Dashboard');
     await expect(filter).toHaveValue('no matching channel');
-    await expect(page.locator(dashWrap).getByText('Channel c-20', { exact: true })).toHaveCount(0);
+    await expect(row(dashWrap, 'c-20')).toHaveCount(0);
     await filter.fill('');
-    await expect(selected(dashWrap, 'c-20')).toHaveAttribute('aria-selected', 'true');
+    await expect(row(dashWrap, 'c-20')).toBeVisible();
+    await expect(row(dashWrap, 'c-20')).toContainText('Paused');
+    await expect(row(dashWrap, 'c-20')).toHaveAttribute('aria-selected', 'false');
+    await expect(stop).toHaveCount(0);
     await go('Channels');
     await expect(filter).toHaveValue('');
     await expect(page.locator(channelsWrap).getByText('Channel c-00', { exact: true })).toBeAttached();

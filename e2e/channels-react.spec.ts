@@ -784,8 +784,8 @@ test.describe('Channels React view', () => {
         await expect(deploy).toHaveCount(0);
 
         await filter.fill('');
-        await hidden.click();
-        await visible.click({ modifiers: ['ControlOrMeta'] });
+        await visible.click();
+        await hidden.click({ modifiers: ['ControlOrMeta'] });
         await filter.fill('Started');
         await visible.click({ button: 'right' });
         const request = page.waitForRequest(req => req.method() === 'POST' && new URL(req.url()).pathname === '/api/channels/_deploy');

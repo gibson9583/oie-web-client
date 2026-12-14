@@ -456,6 +456,7 @@ function DashboardView({ onToggleView }: any) {
     const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());     // groups default to expanded
     const [filterText, setFilterText] = useListState('dashboard:filter', () => '');
     const [chips, setChips] = useListState<any[]>('dashboard:chips', () => []);           // explicit picks: [{ value, kind: 'tag' | 'channel' }]
+    const [filterEdited, setFilterEdited] = useState(false);
     const [lifetime, setLifetime] = useState(false);
     // View + Tags are shared with the Channels board (one preference, as in Swing).
     const [viewMode, setViewModeState] = useState(loadViewMode);
@@ -463,6 +464,8 @@ function DashboardView({ onToggleView }: any) {
     const [showStats, setShowStatsState] = useState(() => lsGet('oie-dash-stats', 'on') !== 'off');   // KPI stat cards
     const [activeTabId, setActiveTabId] = useState<any>(null);               // plugin dock tab (id || label)
 
+    const updateFilterText = (text: string) => { setFilterEdited(true); setFilterText(text); };
+    const updateFilterChips = (nextChips: any[]) => { setFilterEdited(true); setChips(nextChips); };
     const setViewMode = (v: any) => { setViewModeState(v); saveViewMode(v); };
     const setTagMode = (v: any) => { setTagModeState(v); saveTagMode(v); };
     const setShowStats = (v: any) => { setShowStatsState(v); lsSet('oie-dash-stats', v ? 'on' : 'off'); };
@@ -479,10 +482,13 @@ function DashboardView({ onToggleView }: any) {
         .find((child: any) => child.metaDataId === rememberedConnector.metaDataId);
     const selectedConnector = selectedChild ? rememberedConnector : null;
 
+    // A restored text or tag filter may still reveal remembered rows when tags arrive.
+    const awaitingRestoredFilterTags = !filterEdited && tagsQ.isPending
+        && (filterText.trim() !== '' || chips.some(chip => chip.kind === 'tag'));
     // Restore only matching rows after a filter or poll, as the Swing table does.
     // Only direct selection actions emit the plugin event.
     useEffect(() => {
-        if (!statusesFresh || ((filterText.trim() || chips.length) && tagsQ.isPending)) return;
+        if (!statusesFresh || awaitingRestoredFilterTags) return;
         const ids = new Set(visibleStatuses.map(s => s.channelId));
         setSelected(prev => {
             const next = new Set([...prev].filter(id => ids.has(id)));
@@ -490,7 +496,7 @@ function DashboardView({ onToggleView }: any) {
         });
         setSelectedConnector((prev: any) => (prev && !visibleStatuses.some(st => st.channelId === prev.channelId
             && childrenOf(st).some((child: any) => child.metaDataId === prev.metaDataId)) ? null : prev));
-    }, [visibleStatuses, statusesFresh, filterText, chips, tagsQ.isPending, setSelected, setSelectedConnector]);
+    }, [visibleStatuses, statusesFresh, awaitingRestoredFilterTags, setSelected, setSelectedConnector]);
 
     /* Selection handed to the dashboard tabs (Connection Log, …): the selected
        connector's scope, otherwise the selected channels. */
@@ -1268,8 +1274,8 @@ function DashboardView({ onToggleView }: any) {
                 <div className="dash-filterbar flex-none">
                     <DashFilterBar
                         statuses={statuses} tags={tags} countsText={countsText}
-                        filterText={filterText} onFilterText={setFilterText}
-                        chips={chips} onChips={setChips}
+                        filterText={filterText} onFilterText={updateFilterText}
+                        chips={chips} onChips={updateFilterChips}
                         viewMode={viewMode} onViewMode={setViewMode}
                         tagMode={tagMode} onTagMode={setTagMode}
                         showStats={showStats} onShowStats={setShowStats}

@@ -588,8 +588,8 @@ for (const surface of ['table menu', 'cards task pane']) {
         await filter.fill('');
         await expect(stop).toHaveCount(0);
 
-        await hidden.click();
-        await visible.click({ modifiers: ['ControlOrMeta'] });
+        await visible.click();
+        await hidden.click({ modifiers: ['ControlOrMeta'] });
         const request = page.waitForRequest(req => req.method() === 'POST' && new URL(req.url()).pathname === '/api/channels/_stop');
         if (cards) {
             await filter.fill('Visible Channel');
@@ -605,5 +605,59 @@ for (const surface of ['table menu', 'cards task pane']) {
             await page.getByRole('menuitem', { name: 'Stop', exact: true }).click();
         }
         expect((await request).postData()).toBe('channelId=visible');
+    });
+}
+
+for (const mode of ['text', 'channel chip'] as const) {
+    test(`Dashboard keeps selections cleared by ${mode} filtering while tags load`, async ({ page }) => {
+        let releaseTags!: () => void;
+        const tagsReleased = new Promise<void>(resolve => { releaseTags = resolve; });
+        await mockEngine(page, {
+            'GET /channels/statuses': { list: { dashboardStatus: [
+                { channelId: 'hidden', name: 'Hidden Channel', state: 'STARTED', statistics: {} },
+                { channelId: 'visible', name: 'Visible Channel', state: 'STARTED', statistics: {} },
+            ] } },
+            'GET /server/channelTags': async () => {
+                await tagsReleased;
+                return { set: { channelTag: [] } };
+            },
+        });
+
+        try {
+            await Promise.all([
+                page.waitForRequest(req => new URL(req.url()).pathname === '/api/server/channelTags'),
+                page.goto('/dashboard', { waitUntil: 'domcontentloaded' }),
+            ]);
+            const board = page.locator('.dash-content');
+            const filter = page.getByPlaceholder('Enter channel tag or name');
+            const hidden = board.getByText('Hidden Channel', { exact: true });
+            const visible = board.getByText('Visible Channel', { exact: true });
+            await hidden.click();
+            await visible.click({ modifiers: ['ControlOrMeta'] });
+            await expect(board.getByRole('row', { selected: true })).toHaveCount(2);
+
+            if (mode === 'channel chip') {
+                await filter.fill('Channel');
+                await expect(hidden).toBeVisible();
+                await page.getByRole('option').filter({ hasText: 'Visible Channel' }).click();
+            } else {
+                await filter.fill('Visible Channel');
+            }
+            await expect(hidden).toHaveCount(0);
+
+            if (mode === 'channel chip') {
+                await page.locator('.filter-chip-host').getByTitle('Remove', { exact: true }).click();
+            } else {
+                await filter.fill('');
+            }
+            await expect(hidden).toBeVisible();
+
+            const request = page.waitForRequest(req =>
+                req.method() === 'POST' && new URL(req.url()).pathname === '/api/channels/_stop');
+            await page.getByRole('button', { name: 'Stop', exact: true }).click();
+            expect((await request).postData()).toBe('channelId=visible');
+        } finally {
+            releaseTags();
+        }
     });
 }
