@@ -1,8 +1,11 @@
 import { describeTargets } from './action-targets.js';
 import { confirmDialog, toast } from '@oie/web-ui';
+import api from '../core/api.js';
 import * as store from '../core/store.js';
-import { channelEditState, saveChannelModel } from '../core/channel-save.js';
+import { channelEditState, isChannelDisabled, saveChannelModel } from '../core/channel-save.js';
+import { isInvalidChannelPlaceholder } from '../core/channel-xml.js';
 import { captureEngineSession } from '../core/engine-fetch.js';
+import { parseMessageDocument } from '../core/message-xml.js';
 import { channelScripts, validateChannelScripts } from './channel-script-validation.js';
 import { channelDependencyState, persistLibraryAssociations, persistChannelDependencies } from '../core/channel-dependencies.js';
 
@@ -25,10 +28,7 @@ export const confirmChannelOverwrite = (channel: { id?: string; name?: string })
     `The saved ${describeTargets('channel', [channel])} has changed, or its edit timestamp could not be verified. Overwrite it with your changes?`,
     { danger: true, okLabel: 'Overwrite' });
 
-export function isChannelDisabled(channel: any): boolean {
-    const enabled = channel.exportData?.metadata?.enabled;
-    return enabled === false || enabled === 'false';
-}
+export { isChannelDisabled };
 
 export function warnIfChannelDisabled(channel: any): boolean {
     if (!isChannelDisabled(channel)) return false;
@@ -36,9 +36,37 @@ export function warnIfChannelDisabled(channel: any): boolean {
     return true;
 }
 
+/** The engine's channel GET serializes an invalid placeholder as a plain Channel. */
+export async function readSavedChannel(channelId: string) {
+    let xml: string | undefined;
+    const channel = await api.channels.get(channelId, value => { xml = value; });
+    return { channel, invalid: !!xml && isInvalidChannelPlaceholder(parseMessageDocument(xml).documentElement) };
+}
+
+/** The engine can undeploy the running instance before skipping a disabled replacement. */
+export async function deploySavedChannel(channelId: string, isCurrent: () => boolean, debugOptions?: string): Promise<boolean> {
+    if (!isCurrent()) return false;
+    const { channel: saved, invalid } = await readSavedChannel(channelId);
+    if (!isCurrent()) return false;
+    if (!saved || saved.id !== channelId) throw new Error('The saved channel is no longer available. Reopen the channel list before deploying.');
+    if (invalid) {
+        toast(`The saved channel "${saved.name}" is invalid. Verify that the required extensions are installed before deploying.`, 'warn');
+        return false;
+    }
+    if (warnIfChannelDisabled(saved)) return false;
+    // The engine treats a missing metadata record as enabled.
+    if (saved.exportData?.metadata != null && saved.exportData.metadata.enabled !== true) {
+        throw new Error('The engine did not confirm that the saved channel is enabled.');
+    }
+    if (debugOptions === undefined) await api.engine.deploy(channelId);
+    else await api.post(`/channels/${encodeURIComponent(channelId)}/_deploy`, null, { params: { returnErrors: true, debugOptions } });
+    return isCurrent();
+}
+
 export async function persistChannelModel(channel: any): Promise<boolean> {
     const assertSession = captureEngineSession();
     assertSession();
+    const wasDisabled = isChannelDisabled(channel);
     let scriptWarnings: string[] = [];
     const saved = await saveChannelModel(channel, {
         validateScripts: async submitted => {
@@ -72,6 +100,7 @@ export async function persistChannelModel(channel: any): Promise<boolean> {
     if (saved) {
         store.setState('editingChannelNew', false);
         if (scriptWarnings.length) toast(scriptWarnings.join('\n'), 'warn');
+        else if (!wasDisabled && isChannelDisabled(channel)) toast('Your changes were saved with the channel disabled.', 'info');
     }
     return saved;
 }

@@ -97,6 +97,181 @@ test('Enable checks fresh scripts, enabling only valid channels in a mixed selec
     expect(enabled).toEqual(['good']);
 });
 
+test('Enable skips saved revisions and remote disables observed after validation', async ({ page }) => {
+    const [good, revised, disabled] = ['good', 'revised', 'disabled'].map(id => makeChannel(id));
+    const list = [good, revised, disabled];
+    good.exportData = { metadata: { enabled: false } };
+    revised.exportData = { metadata: { enabled: false } };
+    // The engine treats a missing enabled flag as enabled.
+    disabled.exportData = { metadata: {} };
+    let revisedReads = 0;
+    let disabledReads = 0;
+    const enabled: string[] = [];
+    await mockEngine(page, {
+        'GET /channels': { list: { channel: list } },
+        'GET /channels/good': { channel: good },
+        'GET /channels/revised': () => {
+            if (++revisedReads === 2) {
+                revised.revision++;
+                revised.destinationConnectors.connector[0].properties.channelId = good.id;
+            }
+            return { channel: revised };
+        },
+        'GET /channels/disabled': () => {
+            if (++disabledReads === 2) disabled.exportData.metadata.enabled = false;
+            return { channel: disabled };
+        },
+        'POST /channels/*/enabled/true': (request: Request) => {
+            const id = new URL(request.url()).pathname.split('/')[3];
+            list.find(channel => channel.id === id).exportData.metadata.enabled = true;
+            enabled.push(id);
+            return '';
+        },
+    });
+    await page.goto('/channels');
+    for (const [index, channel] of list.entries()) {
+        await page.getByRole('gridcell', { name: channel.name, exact: true }).click({ modifiers: index ? ['ControlOrMeta'] : [] });
+    }
+    const enable = page.getByRole('button', { name: 'Enable Channel', exact: true });
+    await enable.click();
+    await expect(warning(page)).toContainText(`${revised.name}: The channel changed during validation`);
+    await expect(warning(page)).toContainText(`${disabled.name}: The channel changed during validation`);
+    expect(enabled).toEqual(['good']);
+
+    await warning(page).getByRole('button', { name: 'Close', exact: true }).last().click();
+    await page.getByRole('gridcell', { name: revised.name, exact: true }).click();
+    await enable.click();
+    await expect.poll(() => enabled).toEqual(['good', 'revised']);
+});
+
+test('Enable skips stock invalid channel placeholders on both reads and enables valid peers', async ({ page }) => {
+    const list = ['Good', 'Missing', 'Changed'].map(name => {
+        const channel = makeChannel(name.toLowerCase());
+        channel.name = name;
+        channel.exportData = { metadata: { enabled: false } };
+        return channel;
+    });
+    const placeholder = (id: string, name: string) => `<channel version="4.6.0"><id>${id}</id><name>${name}</name>`
+        + '<revision>3</revision><nextMetaDataId>1</nextMetaDataId>'
+        + '<description>This channel is invalid. Verify all required extensions are loaded correctly.</description>'
+        + '<sourceConnector><filter/><transformer/></sourceConnector><destinationConnectors/>'
+        + '<exportData><metadata><enabled>false</enabled></metadata></exportData></channel>';
+    let changedReads = 0;
+    const enabled: string[] = [];
+    await mockEngine(page, {
+        'GET /channels': { list: { channel: list } },
+        'GET /channels/good': { channel: list[0] },
+        'GET /channels/missing': placeholder('missing', 'Missing'),
+        'GET /channels/changed': () => ++changedReads === 1 ? { channel: list[2] } : placeholder('changed', 'Changed'),
+        'POST /channels/*/enabled/true': (req: Request) => {
+            enabled.push(new URL(req.url()).pathname.split('/')[3]);
+            return '';
+        },
+    });
+    await page.goto('/channels');
+    for (const [index, channel] of list.entries()) {
+        await page.getByRole('gridcell', { name: channel.name, exact: true }).click({ modifiers: index ? ['ControlOrMeta'] : [] });
+    }
+    await page.getByRole('button', { name: 'Enable Channel', exact: true }).click();
+    await expect(warning(page)).toContainText('Missing: The saved channel is unavailable or invalid.');
+    await expect(warning(page)).toContainText('Changed: The saved channel is unavailable or invalid.');
+    expect(enabled).toEqual(['good']);
+});
+
+for (const validationError of [null, syntaxError]) {
+    test(`a newer Disable supersedes an Enable batch with ${validationError ? 'failed' : 'successful'} pending validation`, async ({ page }) => {
+        const [first, overlap, peer] = ['first', 'overlap', 'peer'].map(id => makeChannel(id));
+        const list = [first, overlap, peer];
+        for (const channel of list) channel.exportData = { metadata: { enabled: channel === first } };
+        first.deployScript = '// held validation';
+        let validating = false;
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const writes: string[] = [];
+        await mockEngine(page, {
+            'GET /channels': () => ({ list: { channel: list } }),
+            'GET /channels/*': (request: Request) => ({ channel: list.find(c => c.id === new URL(request.url()).pathname.split('/').at(-1)) }),
+            'POST /javascript/_validate': async (request: Request) => {
+                if (request.postData() !== first.deployScript) return { error: null };
+                validating = true;
+                await gate;
+                return { error: validationError };
+            },
+            'POST /channels/*/enabled/*': (request: Request) => {
+                const [id, , enabled] = new URL(request.url()).pathname.split('/').slice(-3);
+                list.find(c => c.id === id).exportData.metadata.enabled = enabled === 'true';
+                writes.push(`${id}=${enabled}`);
+                return '';
+            },
+        });
+        const cell = (channel: typeof first) => page.getByRole('gridcell', { name: channel.name, exact: true });
+        const row = (channel: typeof first) => page.getByRole('row').filter({ has: cell(channel) });
+        try {
+            await page.goto('/channels');
+            await cell(first).click();
+            await cell(peer).click({ modifiers: ['ControlOrMeta'] });
+            await cell(overlap).click({ modifiers: ['ControlOrMeta'] });
+            await page.getByRole('button', { name: 'Enable Channel', exact: true }).click();
+            await expect.poll(() => validating).toBe(true);
+
+            await cell(peer).click({ modifiers: ['ControlOrMeta'] });
+            await cell(first).click({ button: 'right' });
+            await page.getByRole('menuitem', { name: 'Disable Channel', exact: true }).click();
+            await expect(row(first).getByText('Disabled', { exact: true })).toBeVisible();
+            expect(writes).toEqual(['first=false', 'overlap=false']);
+
+            release();
+            await expect(row(peer).getByText('Enabled', { exact: true })).toBeVisible();
+            expect(writes).toEqual(['first=false', 'overlap=false', 'peer=true']);
+            await expect(warning(page)).toHaveCount(0);
+        } finally { release(); }
+    });
+}
+
+test('a newer Enable skips the same channel in a pending Disable batch', async ({ page }) => {
+    const [first, overlap, peer] = ['first', 'overlap', 'peer'].map(id => makeChannel(id));
+    const list = [first, overlap, peer];
+    for (const channel of list) channel.exportData = { metadata: { enabled: channel !== overlap } };
+    let disabling = false;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const writes: string[] = [];
+    await mockEngine(page, {
+        'GET /channels': () => ({ list: { channel: list } }),
+        'GET /channels/*': (request: Request) => ({ channel: list.find(c => c.id === new URL(request.url()).pathname.split('/').at(-1)) }),
+        'POST /channels/*/enabled/*': async (request: Request) => {
+            const [id, , enabled] = new URL(request.url()).pathname.split('/').slice(-3);
+            if (id === first.id) {
+                disabling = true;
+                await gate;
+            }
+            list.find(c => c.id === id).exportData.metadata.enabled = enabled === 'true';
+            writes.push(`${id}=${enabled}`);
+            return '';
+        },
+    });
+    const cell = (channel: typeof first) => page.getByRole('gridcell', { name: channel.name, exact: true });
+    const row = (channel: typeof first) => page.getByRole('row').filter({ has: cell(channel) });
+    try {
+        await page.goto('/channels');
+        await cell(first).click();
+        await cell(overlap).click({ modifiers: ['ControlOrMeta'] });
+        await cell(peer).click({ modifiers: ['ControlOrMeta'] });
+        await page.getByRole('button', { name: 'Disable Channel', exact: true }).click();
+        await expect.poll(() => disabling).toBe(true);
+
+        await cell(overlap).click();
+        await cell(overlap).click({ button: 'right' });
+        await page.getByRole('menuitem', { name: 'Enable Channel', exact: true }).click();
+        await expect(row(overlap).getByText('Enabled', { exact: true })).toBeVisible();
+        expect(writes).toEqual(['overlap=true']);
+
+        release();
+        await expect(row(peer).getByText('Disabled', { exact: true })).toBeVisible();
+        expect(writes).toEqual(['overlap=true', 'first=false', 'peer=false']);
+    } finally { release(); }
+});
+
 for (const absent of [false, true]) {
     test(`channel save ${absent ? 'works without the optional plugin' : 'blocks enabled saves when the validator fails'}`, async ({ page }) => {
         const channel = makeChannel('optional-validator');
@@ -170,6 +345,52 @@ test('an explicitly disabled draft saves during a validator outage and deploy re
     await confirmation.getByRole('button', { name: 'Save and Deploy', exact: true }).click();
     await expect.poll(() => deploys).toBe(1);
     expect(enabledFlags).toEqual([false, true]);
+});
+
+test('fixing scripts after a lost invalid-save receipt requires a new Enable choice before deployment', async ({ page }) => {
+    let channel = makeChannel('lost-invalid-save');
+    channel.exportData = { metadata: { enabled: false } };
+    channel.deployScript = invalidScript;
+    const enabledFlags: boolean[] = [];
+    let deploys = 0;
+    await mockEngine(page, {
+        'GET /channels/lost-invalid-save': () => ({ channel }),
+        'PUT /channels/lost-invalid-save': (request: Request) => {
+            channel = request.postDataJSON().channel;
+            enabledFlags.push(channel.exportData.metadata.enabled);
+            return enabledFlags.length === 1 ? { __status: 502, body: { error: 'Save receipt lost' } } : true;
+        },
+        'POST /javascript/_validate': (request: Request) => ({ error: request.postData() === invalidScript ? syntaxError : null }),
+        'POST /channels/lost-invalid-save/_deploy': () => { deploys++; return ''; },
+    });
+    await page.route('**/vendor/monaco/**', route => route.abort());
+    await page.goto('/channels/lost-invalid-save/edit');
+    const enabled = page.getByRole('checkbox', { name: 'Enabled', exact: true });
+    await enabled.check();
+    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    const error = page.getByRole('dialog', { name: 'Error', exact: true });
+    await expect(error).toContainText('Save receipt lost');
+    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(enabled).not.toBeChecked();
+
+    await page.getByRole('tab', { name: 'Scripts', exact: true }).click();
+    await page.locator('textarea.ce-area').fill('return;');
+    const deploy = page.getByRole('button', { name: 'Deploy Channel', exact: true });
+    const confirm = page.getByRole('dialog', { name: 'Deploy Channel', exact: true })
+        .getByRole('button', { name: 'Save and Deploy', exact: true });
+    await deploy.click();
+    await confirm.click();
+    await expect(warning(page)).toContainText('Enable and save the channel before deploying.');
+    expect(enabledFlags).toEqual([false, false]);
+    expect(deploys).toBe(0);
+
+    await warning(page).getByRole('button', { name: 'Close', exact: true }).last().click();
+    await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+    await enabled.check();
+    await deploy.click();
+    await confirm.click();
+    await expect.poll(() => deploys).toBe(1);
+    expect(enabledFlags).toEqual([false, false, true]);
 });
 
 test('guided deployment retry cannot deploy after the channel is saved disabled', async ({ page }) => {
@@ -259,4 +480,113 @@ test('Debug Deploy keeps the checked options after saving a valid channel', asyn
         request.method() === 'POST' && new URL(request.url()).pathname === '/api/channels/debug-scripts/_deploy');
     await dialog.getByRole('button', { name: 'Debug Deploy', exact: true }).click();
     expect(new URL((await deploy).url()).searchParams.get('debugOptions')).toBe('f,f,t,f,f,f,t');
+});
+
+for (const unavailable of ['disabled', 'invalid', 'missing', 'lookup failed'] as const) {
+    test(`classic deployment rechecks a saved channel that became ${unavailable} while confirming`, async ({ page }) => {
+        const channel = makeChannel('fresh-deploy');
+        let changed = false, deploys = 0;
+        await mockEngine(page, {
+            'GET /channels/fresh-deploy': () => {
+                if (!changed) return { channel };
+                if (unavailable === 'disabled') return { channel: { ...channel, exportData: { metadata: { enabled: false } } } };
+                if (unavailable === 'invalid') return { channel: {
+                    ...channel, description: 'This channel is invalid. Verify all required extensions are loaded correctly.',
+                    nextMetaDataId: 1, sourceConnector: { filter: {}, transformer: {} }, destinationConnectors: null,
+                    exportData: { metadata: { enabled: true } }
+                } };
+                if (unavailable === 'missing') return { channel: null };
+                return { __status: 503, body: { error: 'Channel lookup unavailable' } };
+            },
+            'POST /channels/fresh-deploy/_deploy': () => { deploys++; return ''; },
+        });
+        await page.goto('/channels/fresh-deploy/edit');
+        await page.getByRole('button', { name: 'Deploy Channel', exact: true }).click();
+        const confirmation = page.getByRole('dialog', { name: 'Deploy Channel', exact: true });
+        await expect(confirmation).toBeVisible();
+        changed = true;
+        await confirmation.getByRole('button', { name: 'Deploy', exact: true }).click();
+        const failure = page.getByRole('dialog', { name: 'Channel Deployment Failed', exact: true });
+        if (unavailable === 'disabled') await expect(warning(page)).toContainText('Enable and save the channel before deploying.');
+        if (unavailable === 'invalid') await expect(warning(page)).toContainText('is invalid');
+        if (unavailable === 'missing') await expect(failure).toContainText('The saved channel is no longer available');
+        if (unavailable === 'lookup failed') await expect(failure).toContainText('Channel lookup unavailable');
+        expect(deploys).toBe(0);
+        await expect(page).toHaveURL(/\/channels\/fresh-deploy\/edit$/);
+    });
+}
+
+test('guided Save & Deploy checks the enabled state after persisting dependencies', async ({ page }) => {
+    let channel = makeChannel('dependency-deploy');
+    let graph: unknown[] = [];
+    let saves = 0, graphWrites = 0, deploys = 0;
+    await mockEngine(page, {
+        'GET /channels/dependency-deploy': () => ({ channel }),
+        'GET /channels/idsAndNames': { map: { entry: [{ string: ['root', 'Prerequisite'] }] } },
+        'PUT /channels/dependency-deploy': (request: Request) => { saves++; channel = request.postDataJSON().channel; return true; },
+        'GET /server/channelDependencies': () => ({ set: { channelDependency: graph } }),
+        'PUT /server/channelDependencies': (request: Request) => {
+            graphWrites++;
+            graph = request.postDataJSON().set.channelDependency;
+            channel = { ...channel, exportData: { metadata: { ...channel.exportData?.metadata, enabled: false } } };
+            return '';
+        },
+        'POST /channels/dependency-deploy/_deploy': () => { deploys++; return ''; },
+    });
+    await page.goto('/channels/dependency-deploy/guided');
+    await page.locator('.view-body input').first().fill('Saved dependencies');
+    await page.getByRole('button', { name: 'Next', exact: true }).click();
+    await page.getByRole('tab', { name: 'Deploy/Start Dependencies', exact: true }).click();
+    await page.getByRole('button', { name: 'Add channel', exact: true }).first().click();
+    await page.locator('.modal').getByText('Prerequisite', { exact: true }).click();
+    await page.locator('.modal').getByRole('button', { name: /^Add/ }).click();
+    await page.getByRole('button', { name: 'Save & Deploy', exact: true }).click();
+    await expect(warning(page)).toContainText('Enable and save the channel before deploying.');
+    await expect(page).toHaveURL(/\/channels\/dependency-deploy\/guided$/);
+    expect({ saves, graphWrites, deploys }).toEqual({ saves: 1, graphWrites: 1, deploys: 0 });
+});
+
+test('guided Retry Deploy rechecks the saved enabled flag without saving again', async ({ page }) => {
+    const channel = makeChannel('fresh-retry');
+    let saves = 0, deploys = 0;
+    await mockEngine(page, {
+        'GET /channels/fresh-retry': () => ({ channel }),
+        'PUT /channels/fresh-retry': () => { saves++; return true; },
+        'POST /channels/fresh-retry/_deploy': () => ++deploys === 1 ? { __status: 503, body: { error: 'Deploy unavailable' } } : '',
+    });
+    await page.goto('/channels/fresh-retry/guided');
+    await page.getByRole('button', { name: 'Deploy', exact: true }).click();
+    const failure = page.getByRole('dialog', { name: 'Channel Deployment Failed', exact: true });
+    await expect(failure).toContainText('Deploy unavailable');
+    await failure.getByRole('button', { name: 'Close', exact: true }).last().click();
+    const retry = page.getByRole('button', { name: 'Retry Deploy', exact: true });
+    channel.exportData = { metadata: { enabled: false } };
+    await retry.click();
+    await expect(warning(page)).toContainText('Enable and save the channel before deploying.');
+    expect(deploys).toBe(1);
+    await warning(page).getByRole('button', { name: 'Close', exact: true }).last().click();
+    channel.exportData.metadata.enabled = true;
+    await retry.click();
+    await expect(page).toHaveURL(/\/dashboard$/);
+    expect({ saves, deploys }).toEqual({ saves: 0, deploys: 2 });
+});
+
+test('Debug Deploy rechecks the channel after its save is acknowledged', async ({ page }) => {
+    let channel = makeChannel('fresh-debug');
+    let saves = 0, deploys = 0;
+    await mockEngine(page, {
+        'GET /channels/fresh-debug': () => {
+            const response = channel;
+            if (saves) channel = { ...channel, exportData: { metadata: { ...channel.exportData.metadata, enabled: false } } };
+            return { channel: response };
+        },
+        'PUT /channels/fresh-debug': (request: Request) => { saves++; channel = request.postDataJSON().channel; return true; },
+        'POST /channels/fresh-debug/_deploy': () => { deploys++; return ''; },
+    });
+    await page.goto('/channels/fresh-debug/edit');
+    await page.locator('.view-body input').first().fill('Debug draft');
+    await page.getByRole('button', { name: 'Debug Channel', exact: true }).click();
+    await page.getByRole('button', { name: 'Debug Deploy', exact: true }).click();
+    await expect(warning(page)).toContainText('Enable and save the channel before deploying.');
+    expect({ saves, deploys }).toEqual({ saves: 1, deploys: 0 });
 });

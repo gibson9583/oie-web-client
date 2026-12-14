@@ -1,5 +1,5 @@
 import { channelEditState, isNewChannelDraft, loadChannelForEdit } from '../../core/channel-save.js';
-import { persistChannelModel, confirmLibraryOverwrite, channelSessionActive, warnIfChannelSavedAsInvalid, isChannelDisabled, warnIfChannelDisabled } from '../channel-persistence.js';
+import { persistChannelModel, confirmLibraryOverwrite, channelSessionActive, warnIfChannelSavedAsInvalid, isChannelDisabled, warnIfChannelDisabled, deploySavedChannel } from '../channel-persistence.js';
 import { withEditorSave } from '../save-lock.js';
 import { loadErrorMessage } from '../load-error.js';
 import { channelDependencyState, persistLibraryAssociations, persistChannelDependencies } from '../../core/channel-dependencies.js';
@@ -676,6 +676,9 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
     const [saving, setSaving] = useState(false);
     const [deploying, setDeploying] = useState(false);
     const actionRef = useRef(false);
+    const mountedRef = useRef(true);
+    useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+    const isEditorActive = () => mountedRef.current && store.getState('editingChannel') === channel;
     const [stageFailure, setStageFailure] = useState<{ stage: string; message: string } | null>(null);
     const pendingDependencies = channelDependencyState(channel);
     const libStateRef = pendingDependencies.libraries;
@@ -823,7 +826,8 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
     function saveChannel(deploy: any) { return withEditorSave(() => saveChannelUnlocked(deploy)); }
 
     async function saveChannelUnlocked(deploy: any) {
-        const isCurrent = channelSessionActive();
+        const sessionActive = channelSessionActive();
+        const isCurrent = () => sessionActive() && isEditorActive();
         if (!isCurrent()) return false;
         const probs = allProblems();
         if (probs.length) {
@@ -851,8 +855,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
             if (warnIfChannelSavedAsInvalid(channel)) return true;
             if (deploy && !editState.savedScriptIssue && !warnIfChannelDisabled(channel)) {
                 stage = 'deployment';
-                await api.engine.deploy(channel.id);
-                if (!isCurrent()) return false;
+                if (!await deploySavedChannel(channel.id, isCurrent)) return false;
             }
             return true;
         } catch (e: any) {
@@ -875,7 +878,8 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
     const busy = saving || deploying;
     const deployLabel = stageFailure?.stage === 'deployment' ? 'Retry Deploy' : 'Deploy';
     async function finish(deploy: any) {
-        const isCurrent = channelSessionActive();
+        const sessionActive = channelSessionActive();
+        const isCurrent = () => sessionActive() && isEditorActive();
         if (!isCurrent()) return;
         if (actionRef.current || store.getState('editorSave')) return;
         actionRef.current = true;
@@ -900,7 +904,8 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
 
     // Retrying a failed deployment must not repeat accepted persistence stages.
     async function deployOnly() {
-        const isCurrent = channelSessionActive();
+        const sessionActive = channelSessionActive();
+        const isCurrent = () => sessionActive() && isEditorActive();
         if (!isCurrent()) return;
         if (actionRef.current || store.getState('editorSave')) return;
         actionRef.current = true;
@@ -908,8 +913,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
         try {
             const ok = await withEditorSave(async () => {
                 if (!isCurrent() || warnIfChannelSavedAsInvalid(channel) || warnIfChannelDisabled(channel)) return false;
-                await api.engine.deploy(channel.id);
-                return isCurrent();
+                return deploySavedChannel(channel.id, isCurrent);
             }, 'Deploying channel…');
             if (!isCurrent() || !ok) return;
             setStageFailure(null);

@@ -34,7 +34,7 @@ import { isInvalidChannelPlaceholder } from '../../core/channel-xml.js';
 import { decodeChannelTemplates } from '../../core/oie.js';
 import { beginImportedChannelEdit, channelEditState, readOriginalInvalidChannels, updateChannelWithConflict } from '../../core/channel-save.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
-import { confirmChannelOverwrite } from '../channel-persistence.js';
+import { confirmChannelOverwrite, readSavedChannel } from '../channel-persistence.js';
 import { channelScripts, channelScriptsMatch, validateChannelScripts } from '../channel-script-validation.js';
 import * as router from '../../core/router.js';
 import { getPref, setPrefs } from '../../core/prefs.js';
@@ -651,6 +651,19 @@ function firstLine(text: any) {
     return String(text || '').split('\n')[0].trim();
 }
 
+// A request already sent to the engine can outlive this view. Wait for it
+// before sending another write for the same channel in the same session.
+const enabledWrites = new Map<string, {
+    request: ReturnType<typeof api.channels.setEnabled>;
+    assertSession: () => void;
+}>();
+
+function pendingEnabledWrite(id: string) {
+    const write = enabledWrites.get(id);
+    try { write?.assertSession(); } catch { return undefined; }
+    return write?.request;
+}
+
 export function ChannelsView() {
     /* Server data + UI state — React state driving the declarative <TreeTable>,
        the task panes, and the filter bar. Loaded by refresh() (an explicit
@@ -672,6 +685,7 @@ export function ChannelsView() {
     // mounted view establish full models; refresh progress does not revoke them.
     const liveModelsRef = useRef({ channels: false, groups: false });
     const mountedRef = useRef(false);
+    const enabledIntentsRef = useRef(new Map<string, symbol>());
     const importBusyRef = useRef(false);
     const pendingImportRef = useRef<{ content: string; ids: Map<string, string> } | null>(null);
     function importIdsFor(content: string) {
@@ -1475,49 +1489,80 @@ export function ChannelsView() {
             return mountedRef.current && actionsReadyRef.current
                 && platform.checkTask('channel', enabled ? 'doEnableChannel' : 'doDisableChannel');
         };
-        const skipped: string[] = [];
-        for (const row of rows) {
-            if (!isCurrent()) return;
-            const ids = new Set<string>([row.id]);
-            if (!currentTargets(ids).length) continue;
-            try {
-                if (enabled) {
-                    const fresh = await api.channels.get(row.id);
-                    if (!isCurrent()) return;
-                    if (!fresh || fresh.id !== row.id || isInvalid(fresh)) {
-                        skipped.push(`${row.name}: The saved channel is unavailable or invalid.`);
-                        continue;
+        if (!isCurrent()) return;
+        const intent = Symbol();
+        const intents = enabledIntentsRef.current;
+        // Claim the entire batch before awaiting validation or engine writes.
+        for (const { id } of rows) intents.set(id, intent);
+        const canActOn = (id: string) => intents.get(id) === intent && isCurrent()
+            && displayedChannels.current.some(channel => channel.id === id);
+        const canceled = new Error('The channel enable action is no longer current.');
+        const skipped = new Map<string, string>();
+        try {
+            for (const row of rows) {
+                if (!isCurrent()) return;
+                if (!canActOn(row.id)) continue;
+                try {
+                    const pending = pendingEnabledWrite(row.id);
+                    if (pending) {
+                        await pending.catch(() => {});
+                        if (!canActOn(row.id)) continue;
                     }
-                    const scripts = channelScripts(fresh);
-                    const result = await validateChannelScripts(scripts, assertSession);
-                    if (!isCurrent()) return;
-                    const problems = [...result.errors, ...result.unavailable];
-                    if (problems.length) {
-                        skipped.push(`${fresh.name}: ${problems.join(' ')}`);
-                        continue;
-                    }
-                    if (!result.unsupported && scripts.some(script => script.text.trim())) {
-                        // The compile request returns no channel version. Check
-                        // that the saved scripts still match before enabling.
-                        const latest = await api.channels.get(row.id);
-                        if (!isCurrent()) return;
-                        if (!latest || latest.id !== row.id || isInvalid(latest) || !channelScriptsMatch(latest, scripts)) {
-                            skipped.push(`${fresh.name}: The channel changed during validation. Try enabling it again.`);
+                    if (enabled) {
+                        const { channel: fresh, invalid } = await readSavedChannel(row.id);
+                        if (!canActOn(row.id)) continue;
+                        if (!fresh || fresh.id !== row.id || invalid || isInvalid(fresh)) {
+                            skipped.set(row.id, `${row.name}: The saved channel is unavailable or invalid.`);
                             continue;
                         }
+                        const scripts = channelScripts(fresh);
+                        const result = await validateChannelScripts(scripts, () => {
+                            if (!canActOn(row.id)) throw canceled;
+                        });
+                        if (!canActOn(row.id)) continue;
+                        const problems = [...result.errors, ...result.unavailable];
+                        if (problems.length) {
+                            skipped.set(row.id, `${fresh.name}: ${problems.join(' ')}`);
+                            continue;
+                        }
+                        if (!result.unsupported && scripts.some(script => script.text.trim())) {
+                            // Check for intervening saves or enabled-state changes.
+                            // Enabled-state updates do not advance the revision.
+                            const { channel: latest, invalid: latestInvalid } = await readSavedChannel(row.id);
+                            if (!canActOn(row.id)) continue;
+                            if (latestInvalid || isInvalid(latest)) {
+                                skipped.set(row.id, `${fresh.name}: The saved channel is unavailable or invalid.`);
+                                continue;
+                            }
+                            if (!latest || latest.id !== row.id || latest.revision !== fresh.revision
+                                || isEnabled(latest) !== isEnabled(fresh) || !channelScriptsMatch(latest, scripts)) {
+                                skipped.set(row.id, `${fresh.name}: The channel changed during validation. Try enabling it again.`);
+                                continue;
+                            }
+                        }
                     }
+                    const write = { request: api.channels.setEnabled(row.id, enabled), assertSession };
+                    enabledWrites.set(row.id, write);
+                    try {
+                        await write.request;
+                    } finally {
+                        if (enabledWrites.get(row.id) === write) enabledWrites.delete(row.id);
+                    }
+                } catch (e: any) {
+                    if (e === canceled || !canActOn(row.id)) continue;
+                    if (enabled) skipped.set(row.id, `${row.name}: ${e.message}`);
+                    else toast(e.message, 'error');
                 }
-                if (!currentTargets(ids).length) continue;
-                await api.channels.setEnabled(row.id, enabled);
-            } catch (e: any) {
-                if (!isCurrent()) return;
-                if (enabled) skipped.push(`${row.name}: ${e.message}`);
-                else toast(e.message, 'error');
+            }
+            if (!isCurrent()) return;
+            const problems = [...skipped].filter(([id]) => canActOn(id)).map(([, message]) => message);
+            if (problems.length) toast(`Could not enable these channels.\n${problems.join('\n')}`, 'warn');
+            refresh();
+        } finally {
+            for (const { id } of rows) {
+                if (intents.get(id) === intent) intents.delete(id);
             }
         }
-        if (!isCurrent()) return;
-        if (skipped.length) toast(`Could not enable these channels.\n${skipped.join('\n')}`, 'warn');
-        refresh();
     }
 
     async function deployTask(rows: any) {

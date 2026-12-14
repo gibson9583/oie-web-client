@@ -143,9 +143,9 @@ export function savedMetaDataColumns(channel: object): MetaDataColumn[] {
 
 type MetaDataLoss = { name: string; previousType?: string; newType?: string };
 
-function changedMetaDataColumns(channel: object, submitted: any): MetaDataLoss[] {
+function changedMetaDataColumns(savedColumns: MetaDataColumn[], submitted: any): MetaDataLoss[] {
     const next = new Map(metaDataColumns(submitted).map(column => [column.name, column]));
-    return savedMetaDataColumns(channel).flatMap(column => {
+    return savedColumns.flatMap(column => {
         const replacement = next.get(column.name);
         if (!column.name || (replacement && replacement.type === column.type)) return [];
         return [{ name: column.name, previousType: column.type, newType: replacement?.type }];
@@ -213,23 +213,40 @@ function savedByUser(channel: any, userId?: string | number): boolean {
     return userId != null && saver != null && String(userId) === String(saver);
 }
 
+export function isChannelDisabled(channel: any): boolean {
+    const enabled = channel?.exportData?.metadata?.enabled;
+    return enabled === false || enabled === 'false';
+}
+
+function disableChannel(channel: any) {
+    const exportData = channel.exportData ||= {};
+    (exportData.metadata ||= {}).enabled = false;
+}
+
 /** Swing's conflict choice is shared by imports and editor saves. Retry only
  * the channel write, using the latest saver rather than a cached channel list. */
 export async function updateChannelWithConflict(channelId: string, update: (override: boolean) => Promise<unknown>, options: {
     userId?: string | number;
     confirmConflict: () => Promise<boolean>;
     assertSession: () => void;
+    readLatest?: () => Promise<any>;
+    confirmOverride?: (latest: any) => Promise<boolean>;
 }): Promise<boolean> {
     const { assertSession } = options;
     assertSession();
     let accepted = await update(false);
     assertSession();
     if (String(accepted) === 'false') {
-        const latest = await api.channels.get(channelId);
+        const latest = options.readLatest ? await options.readLatest() : await api.channels.get(channelId);
         assertSession();
         if (!latest || latest.id !== channelId) throw new Error('The channel was removed. Reopen the channel list before saving.');
         if (!savedByUser(latest, options.userId)) {
             const confirmed = await options.confirmConflict();
+            assertSession();
+            if (!confirmed) return false;
+        }
+        if (options.confirmOverride) {
+            const confirmed = await options.confirmOverride(latest);
             assertSession();
             if (!confirmed) return false;
         }
@@ -307,16 +324,22 @@ export async function saveChannelModel(channel: any, options: {
             currentXml = result.xml;
             return result.model;
         };
-        if (state.isNew && state.imported && !state.creationAttempts?.length) {
-            try { current = await readCurrent(); }
-            catch (error: any) { if (error.status !== 404) throw error; }
+        const readCurrentIfPresent = async () => {
+            try { return await readCurrent(); }
+            catch (error: any) {
+                if (error?.status !== 404) throw error;
+                return null;
+            }
+        };
+        const checkCreateId = state.isNew && (state.imported || !!state.creationAttempts?.length);
+        if (checkCreateId) {
+            current = await readCurrentIfPresent();
             assertSession();
+        }
+        if (state.isNew && state.imported && !state.creationAttempts?.length) {
             if (current && !savedByUser(current, options.userId) && !await confirm(options.confirmConflict())) return false;
         }
         if (state.isNew && state.creationAttempts?.length) {
-            try { current = await readCurrent(); }
-            catch (e: any) { if (e.status !== 404) throw e; }
-            assertSession();
             if (current) {
                 const attempt = state.creationAttempts.find(candidate => current.id === channel.id
                     && modifiedTime(current) === modifiedTime(candidate) && channelContent(current) === channelContent(candidate));
@@ -329,11 +352,15 @@ export async function saveChannelModel(channel: any, options: {
                 state.savedSnapshot = currentXml ?? clone(current);
                 const acknowledged = clone(attempt);
                 acknowledged.revision = current.revision;
-                state.workingBaseline = fingerprint(acknowledged);
                 channel.revision = current.revision;
                 const metadata = (channel.exportData = channel.exportData || {}).metadata || {};
                 channel.exportData.metadata = { ...attempt.exportData.metadata, ...metadata,
                     lastModified: attempt.exportData.metadata.lastModified, userId: attempt.exportData.metadata.userId };
+                if (isChannelDisabled(current)) {
+                    disableChannel(acknowledged);
+                    disableChannel(channel);
+                }
+                state.workingBaseline = fingerprint(acknowledged);
                 state.creationAttempts = undefined;
             } else if (!options.confirmCreationRetry || !await confirm(options.confirmCreationRetry())) return false;
         }
@@ -346,11 +373,24 @@ export async function saveChannelModel(channel: any, options: {
             conflict = fingerprint(current) !== state.baseline;
             if (conflict && !savedByUser(current, options.userId) && !await confirm(options.confirmConflict())) return false;
         }
+        const original = state.baseline ? JSON.parse(state.baseline) : null;
         const submitted = clone(channel);
+        const columnNames = new Set<string>();
+        for (const column of metaDataColumns(submitted)) {
+            const name = column?.name;
+            if (!name) continue;
+            if (columnNames.has(name)) throw new Error(`Custom metadata column names must be unique. Rename or remove the duplicate "${name}".`);
+            columnNames.add(name);
+        }
         const workingAtSubmit = fingerprint(channel);
         const credentialRepair = repairFileCredentials(submitted);
-        // Validate the exact copied scripts that will be submitted. Disable only
-        // this payload and update the live enabled flag on acknowledged save.
+        // Only a draft that started disabled can intentionally turn Enabled on.
+        const mustKeepDisabled = (saved: any) => isChannelDisabled(saved)
+            && !isChannelDisabled(original) && !isChannelDisabled(submitted);
+        let preservedDisabled = mustKeepDisabled(current);
+        if (preservedDisabled) disableChannel(submitted);
+        // Validate the exact copied scripts that will be submitted. Prepare the
+        // disabled payload before any confirmations without changing the draft.
         const scriptValidation = options.validateScripts ? await options.validateScripts(submitted) : null;
         const invalidScripts = scriptValidation === false;
         const scriptIssue = invalidScripts ? 'invalid' : scriptValidation === 'unavailable' ? 'unavailable' : undefined;
@@ -358,33 +398,37 @@ export async function saveChannelModel(channel: any, options: {
         if (options.validateScripts && fingerprint(channel) !== workingAtSubmit) {
             throw new Error('The channel changed during script validation. Save again to validate the current draft.');
         }
-        if (invalidScripts) {
-            const exportData = submitted.exportData = submitted.exportData || {};
-            const metadata = exportData.metadata = exportData.metadata || {};
-            metadata.enabled = false;
-        }
-        const normalized = credentialRepair || invalidScripts;
+        if (invalidScripts) disableChannel(submitted);
+        const normalized = credentialRepair || invalidScripts || preservedDisabled;
         const normalizedAtSubmit = normalized ? fingerprint(submitted) : workingAtSubmit;
         if (!state.isNew && !conflict && options.skipUnchanged
             && normalizedAtSubmit === state.workingBaseline) {
             // A recovered create may already have persisted this repair.
             if (credentialRepair) repairFileCredentials(channel);
-            if (invalidScripts) {
-                const exportData = channel.exportData = channel.exportData || {};
-                (exportData.metadata = exportData.metadata || {}).enabled = false;
-            }
+            if (invalidScripts || preservedDisabled) disableChannel(channel);
             if (scriptValidation !== null) state.savedScriptIssue = scriptIssue;
             return true;
         }
-        if (!state.isNew) {
-            const affected = changedMetaDataColumns(channel, submitted);
-            if (affected.length) {
-                if (!options.confirmMetaDataLoss) throw new Error('Saving these custom metadata changes requires data-loss confirmation.');
-                if (!await confirm(options.confirmMetaDataLoss(affected))) return false;
+        const confirmedLosses = new Set<string>();
+        const confirmMetaDataLoss = async (savedColumns: MetaDataColumn[]) => {
+            const affected = new Map<string, MetaDataLoss>();
+            for (const loss of changedMetaDataColumns(savedColumns, submitted)) {
+                const key = JSON.stringify(loss);
+                if (!confirmedLosses.has(key)) affected.set(key, loss);
             }
+            if (!affected.size) return true;
+            if (!options.confirmMetaDataLoss) throw new Error('Saving these custom metadata changes requires data-loss confirmation.');
+            if (!await confirm(options.confirmMetaDataLoss([...affected.values()]))) return false;
+            for (const key of affected.keys()) confirmedLosses.add(key);
+            return true;
+        };
+        // Either saved schema may have been deployed while the editor was open.
+        if (current && !await confirmMetaDataLoss([
+            ...(state.isNew ? [] : savedMetaDataColumns(channel)), ...metaDataColumns(current)
+        ])) {
+            return false;
         }
         normalizeChannelDataTypeArrays(submitted);
-        const original = state.baseline ? JSON.parse(state.baseline) : null;
         const originalTagIds = new Set<string>(api.asList(original?.exportData?.channelTags, 'channelTag')
             .map(tag => String(tag?.id)));
         const currentTags = api.asList<ChannelTag>(current?.exportData?.channelTags, 'channelTag');
@@ -399,19 +443,70 @@ export async function saveChannelModel(channel: any, options: {
         if (options.userId !== undefined && options.userId !== null) metadata.userId = Number(options.userId);
         const creating = state.isNew && !current;
         submitted.revision = creating ? (Number(channel.revision) || 0) : (Number(current.revision) || 0) + 1;
-        const body = state.serialize ? state.serialize(submitted) : submitted;
+        const serialize = () => state.serialize ? state.serialize(submitted) : submitted;
+        let body = serialize();
+        const writeChannel = async (dispatch: () => Promise<unknown>) => {
+            let receipt: unknown;
+            try {
+                receipt = await dispatch();
+                return receipt;
+            } finally {
+                // A dispatched invalid save may have applied the disabled
+                // payload even if its receipt was lost. Clear the old Enable
+                // choice so a script-only retry cannot re-enable the channel.
+                if (invalidScripts && !['true', 'false'].includes(String(receipt))) {
+                    assertSession();
+                    disableChannel(channel);
+                }
+            }
+        };
         let accepted: any;
         if (creating) {
+            // The engine's POST can update an existing ID. Recheck the
+            // earlier absence after validation and any creation retry consent.
+            if (checkCreateId) {
+                const latest = await readCurrentIfPresent().catch((cause: unknown) => {
+                    assertSession();
+                    throw new Error('Could not verify that the channel ID is still available. Retry saving.', { cause });
+                });
+                assertSession();
+                if (latest) throw new Error('A channel with this ID appeared while preparing to save. Check it in Channels before retrying.');
+            }
             state.creationAttempts = [...(state.creationAttempts || []), submitted];
-            accepted = await api.channels.create(body);
+            accepted = await writeChannel(() => api.channels.create(body));
             assertSession();
             if (String(accepted) === 'false') state.creationAttempts = state.creationAttempts.filter(attempt => attempt !== submitted);
         }
         else {
             const startEdit = new Date(Math.ceil((Number.isFinite(previousTime) ? previousTime : Date.now()) / 1000) * 1000);
+            let approved = fingerprint(current);
             accepted = await updateChannelWithConflict(channel.id,
-                override => api.channels.update(channel.id, body, override, override ? undefined : startEdit),
-                { ...options, assertSession });
+                async override => {
+                    // Validation, consent and tag lookup can outlast an engine edit.
+                    const { model: latest } = await readEditorChannel(channel.id).catch((cause: unknown) => {
+                        assertSession();
+                        throw new Error('Could not verify the saved channel. Retry saving.', { cause });
+                    });
+                    assertSession();
+                    if (!latest || latest.id !== channel.id) throw new Error('The channel was removed. Reopen the channel list before saving.');
+                    if (fingerprint(latest) !== approved) throw new Error('The saved channel changed while preparing to save. Save again to review the latest changes.');
+                    return writeChannel(() => api.channels.update(channel.id, body, override, override ? undefined : startEdit));
+                },
+                {
+                    ...options, assertSession,
+                    readLatest: async () => (await readEditorChannel(channel.id)).model,
+                    confirmOverride: async latest => {
+                        approved = fingerprint(latest);
+                        if (!await confirmMetaDataLoss(metaDataColumns(latest))) return false;
+                        assertSession();
+                        if (mustKeepDisabled(latest)) {
+                            disableChannel(submitted);
+                            preservedDisabled = true;
+                            body = serialize();
+                        }
+                        return true;
+                    }
+                });
             if (!accepted) return false;
         }
         if (String(accepted) !== 'true') throw new Error('The engine did not confirm the channel save. Your changes are still unsaved.');
@@ -451,6 +546,11 @@ export async function saveChannelModel(channel: any, options: {
             } else if (sameChannel && modifiedTime(persisted) === stamp
                 && (persisted.revision === channel.revision || persisted.revision === current?.revision)) {
                 channel.revision = persisted.revision;
+                // A separate Disable action can leave this save's stamp and revision intact.
+                if (isChannelDisabled(persisted) && !isChannelDisabled(channel)) {
+                    disableChannel(channel);
+                    preservedDisabled = true;
+                }
                 state.baseline = fingerprint(persisted);
                 state.savedSnapshot = currentXml ?? clone(persisted);
             }
@@ -461,7 +561,7 @@ export async function saveChannelModel(channel: any, options: {
             assertSession();
         }
         // An edit made during a normalizing save must remain unsaved.
-        state.workingBaseline = normalized && !unchangedDuringWrite
+        state.workingBaseline = (normalized || preservedDisabled) && !unchangedDuringWrite
             ? workingAtSubmit : fingerprint(channel);
         return true;
     } finally {
