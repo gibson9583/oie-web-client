@@ -228,6 +228,54 @@ readbackDisabled.description = 'Only the description changed';
 assert.equal(await saveChannelModel(readbackDisabled, allow), true);
 assert.equal(writes.at(-1).submitted.exportData.metadata.enabled, false);
 
+const savedEnabled = /accepted a disabled channel save and now reports the channel enabled/;
+for (const mode of ['normal write', 'retained revision', 'edit during write', 'edit during readback']) {
+    server = original();
+    if (mode === 'retained revision') server.deployScript = invalidScript;
+    const edit = await loadChannelForEdit('one');
+    edit.deployScript = invalidScript;
+    const before = writes.length;
+    const fetchChannel = globalThis.fetch;
+    retainRevision = mode === 'retained revision';
+    globalThis.fetch = async (...args) => {
+        const response = await fetchChannel(...args);
+        if (mode === 'edit during write') edit.description = 'Edited during write';
+        return response;
+    };
+    api.channels.get = async () => {
+        if (writes.length > before) {
+            server.exportData.metadata.enabled = true;
+            if (mode === 'edit during readback') {
+                edit.deployScript = 'return;';
+                edit.exportData.metadata.enabled = true;
+            }
+        }
+        return getChannel();
+    };
+    try {
+        await assert.rejects(saveChannelModel(edit, scriptSave), savedEnabled);
+    } finally {
+        retainRevision = false;
+        globalThis.fetch = fetchChannel;
+        api.channels.get = getChannel;
+    }
+    assert.equal(writes.length, before + 1, 'readback must not automatically overwrite a concurrent Enable');
+    assert.equal(writes.at(-1).submitted.exportData.metadata.enabled, false);
+    assert.equal(edit.revision, server.revision, 'the accepted write retains the actual saved revision');
+    assert.deepEqual(channelEditState(edit).savedSnapshot, server, 'the saved snapshot reflects the observed Enable');
+    assert.equal(server.exportData.metadata.enabled, true);
+    assert.equal(edit.exportData.metadata.enabled, mode === 'edit during readback');
+    // Validation can normalize the retry back to the previous working baseline.
+    edit.exportData.metadata.enabled = true;
+    assert.equal(await saveChannelModel(edit, scriptSave), true);
+    assert.equal(writes.length, before + 2);
+    assert.equal(server.exportData.metadata.enabled, mode === 'edit during readback');
+    assert.equal(server.deployScript, edit.deployScript);
+    if (mode === 'edit during write') assert.equal(server.description, 'Edited during write');
+    assert.equal(await saveChannelModel(edit, scriptSave), true);
+    assert.equal(writes.length, before + 2, 'a confirmed retry can resume later stages without more writes');
+}
+
 for (const initial of ['enabled', 'disabled', 'new']) {
     server = original();
     const isNew = initial === 'new';
@@ -432,6 +480,38 @@ for (const mode of ['explicit check', 'untouched', 'remote disable']) {
     assert.equal(attempts.length, mode === 'explicit check' ? 2 : 1);
     assert.equal(server.exportData.metadata.enabled, mode === 'explicit check');
     assert.equal(interrupted.exportData.metadata.enabled, server.exportData.metadata.enabled);
+}
+
+for (const lostReceipt of [false, true]) {
+    server = null;
+    const draft = { id: 'created-disabled', name: 'Created Disabled', revision: 0, deployScript: invalidScript };
+    channelEditState(draft, true);
+    const before = writes.length;
+    loseAfterWrite = lostReceipt;
+    api.channels.get = async () => {
+        if (server) server.exportData.metadata.enabled = true;
+        return getChannel();
+    };
+    try {
+        if (lostReceipt) {
+            await assert.rejects(saveChannelModel(draft, scriptSave), /lost create response/);
+            loseAfterWrite = false;
+            assert.equal(channelEditState(draft).isNew, true);
+        }
+        await assert.rejects(saveChannelModel(draft, scriptSave), savedEnabled);
+    } finally {
+        loseAfterWrite = false;
+        api.channels.get = getChannel;
+    }
+    assert.equal(channelEditState(draft).isNew, false, 'the enabled readback still verifies creation');
+    assert.equal(writes.length, before + 1, 'creation recovery sends no write before surfacing the conflict');
+    assert.match(writes.at(-1).url, /\/channels$/);
+    assert.equal(server.exportData.metadata.enabled, true);
+    assert.equal(draft.exportData.metadata.enabled, false);
+    assert.equal(await saveChannelModel(draft, scriptSave), true);
+    assert.equal(writes.length, before + 2);
+    assert.match(writes.at(-1).url, /\/channels\/created-disabled\?/);
+    assert.equal(server.exportData.metadata.enabled, false);
 }
 
 server = null;

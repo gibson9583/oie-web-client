@@ -1,7 +1,7 @@
 import { describeTargets } from '../action-targets.js';
 import { pruningAgeDraft } from '../pruning-age-draft.js';
 import { loadErrorMessage } from '../load-error.js';
-import { channelEditState, loadChannelForEdit, savedChannelXml, savedMetaDataColumns } from '../../core/channel-save.js';
+import { channelEditState, loadChannelForEdit, metaDataColumns, savedChannelXml, savedMetaDataColumns } from '../../core/channel-save.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
 import { channelEditorOrigin } from '../channel-editor-return.js';
 import { persistChannelEdits, notifyChannelSaved, warnIfChannelSavedAsInvalid, confirmLibraryOverwrite, channelSessionActive, warnIfChannelDisabled, deploySavedChannel } from '../channel-persistence.js';
@@ -49,7 +49,7 @@ import { captureEngineSession } from '../../core/engine-fetch.js';
 import * as router from '../../core/router.js';
 import { routeUrl } from '../../core/deployment.js';
 import { registerUnsavedCheck } from '../../core/unsaved.js';
-import { channelScripts, channelScriptsMatch, validateChannelScripts as checkChannelScripts } from '../channel-script-validation.js';
+import { CHANNEL_SCRIPTS, channelScripts, channelScriptsMatch, validateChannelScripts as checkChannelScripts } from '../channel-script-validation.js';
 import { channelResponseVariables, loadCustomResponseVariables } from '../../core/channel-response.js';
 import { setActiveScope, clearActiveScope } from '../../core/script-completions.js';
 import { getPref } from '../../core/prefs.js';
@@ -1576,7 +1576,7 @@ function MetaDataColumnsPanel({ channel, markDirty }: any) {
     const [, bump] = useReducer((x: any) => x + 1, 0);
     const props = channel.properties;
     const columnsRef = useRef<any[] | null>(null);
-    if (!columnsRef.current) columnsRef.current = api.asList(props.metaDataColumns, 'metaDataColumn');
+    if (!columnsRef.current) columnsRef.current = metaDataColumns(channel);
     const columns = columnsRef.current;
 
     const commit = () => {
@@ -2485,13 +2485,6 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
 }
 
 /* ---- Scripts tab -------------------------------------------------------------- */
-
-const CHANNEL_SCRIPTS = [
-    { key: 'deployScript', label: 'Deploy', hint: 'Runs once when the channel is deployed', context: 'CHANNEL_DEPLOY' },
-    { key: 'undeployScript', label: 'Undeploy', hint: 'Runs once when the channel is undeployed', context: 'CHANNEL_UNDEPLOY' },
-    { key: 'preprocessingScript', label: 'Preprocessor', hint: 'Runs before every message is processed', context: 'CHANNEL_PREPROCESSOR' },
-    { key: 'postprocessingScript', label: 'Postprocessor', hint: 'Runs after every message is processed', context: 'CHANNEL_POSTPROCESSOR' }
-];
 
 function ScriptsTab({ channel, markDirty }: any) {
     const [current, setCurrent] = useState(CHANNEL_SCRIPTS[0]);

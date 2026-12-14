@@ -154,11 +154,13 @@ test('Enable skips remote disables and saves observed after validation', async (
 });
 
 test('mixed Enable skips remote changes while selected channels are queued', async ({ page }) => {
-    const [first, disabled, revised, stamped] = ['first', 'disabled', 'revised', 'stamped'].map(id => makeChannel(id));
-    const list = [first, disabled, revised, stamped];
+    const list = ['first', 'disabled', 'revised', 'stamped', 'tagged', 'dependent'].map(id => makeChannel(id));
+    const [first, disabled, revised, stamped, tagged, dependent] = list;
     for (const channel of list) channel.exportData = { metadata: {
         enabled: channel === disabled, lastModified: { time: 1770000000100, timezone: 'UTC' }
     } };
+    first.exportData.dependencyIds = { string: [revised.id, stamped.id] };
+    tagged.exportData.channelTags = { channelTag: { id: 'approved', name: 'Approved' } };
     first.deployScript = '// hold first channel validation';
     let validating = false;
     let release!: () => void;
@@ -189,9 +191,12 @@ test('mixed Enable skips remote changes while selected channels are queued', asy
         disabled.exportData.metadata.enabled = false;
         revised.revision++;
         stamped.exportData.metadata.lastModified.time++;
+        first.exportData.dependencyIds.string.reverse();
+        tagged.exportData.channelTags = null;
+        dependent.exportData.dependencyIds = { string: revised.id };
         release();
 
-        for (const channel of [disabled, revised, stamped]) {
+        for (const channel of [disabled, revised, stamped, tagged, dependent]) {
             await expect(warning(page)).toContainText(`${channel.name}: The saved channel changed.`);
         }
         expect(writes).toEqual([first.id]);
@@ -231,6 +236,61 @@ test('Enable skips stock invalid channel placeholders on both reads and enables 
     await expect(warning(page)).toContainText('Changed: The saved channel is unavailable or invalid.');
     expect(enabled).toEqual(['good']);
 });
+
+for (const enabled of [true, false]) {
+    for (const surface of ['task pane', 'row menu']) {
+        const action = enabled ? 'Enable Channel' : 'Disable Channel';
+        test(`${action} from the ${surface} keeps its targets and reports failures after filtering`, async ({ page }) => {
+            const list = ['batch-first', 'batch-second', 'excluded'].map(id => makeChannel(id));
+            const [first, second, excluded] = list;
+            for (const channel of list) channel.exportData = { metadata: { enabled: !enabled } };
+            const message = 'Could not reach the Open Integration Engine. Check the web administrator logs for details.';
+            let listReads = 0;
+            let release!: () => void;
+            const gate = new Promise<void>(resolve => { release = resolve; });
+            const writes: string[] = [];
+            await mockEngine(page, {
+                'GET /channels': () => { listReads++; return { list: { channel: list } }; },
+                'GET /channels/*': (request: Request) => ({ channel: list.find(c => c.id === new URL(request.url()).pathname.split('/').at(-1)) }),
+                'POST /javascript/_validate': { error: null },
+                'POST /channels/*/enabled/*': async (request: Request) => {
+                    const [id, , flag] = new URL(request.url()).pathname.split('/').slice(-3);
+                    writes.push(`${id}=${flag}`);
+                    if (id === first.id) {
+                        await gate;
+                        return { __status: 502, body: { error: 'ENGINE_UNREACHABLE', message } };
+                    }
+                    list.find(channel => channel.id === id).exportData.metadata.enabled = flag === 'true';
+                    return '';
+                },
+            });
+            const cell = (channel: typeof first) => page.getByRole('gridcell', { name: channel.name, exact: true });
+            const filter = page.getByPlaceholder('Enter channel tag or name');
+            try {
+                await page.goto('/channels');
+                await cell(first).click();
+                await cell(second).click({ modifiers: ['ControlOrMeta'] });
+                await cell(excluded).click({ modifiers: ['ControlOrMeta'] });
+                await filter.fill('batch-');
+                await expect(cell(excluded)).toHaveCount(0);
+                if (surface === 'row menu') await cell(first).click({ button: 'right' });
+                await page.getByRole(surface === 'row menu' ? 'menuitem' : 'button', { name: action, exact: true }).click();
+                await expect.poll(() => writes).toEqual([`${first.id}=${enabled}`]);
+
+                await filter.fill('no matching channels');
+                await expect(cell(first)).toHaveCount(0);
+                await expect(cell(second)).toHaveCount(0);
+                const readsBeforeRelease = listReads;
+                release();
+
+                await expect.poll(() => listReads).toBeGreaterThan(readsBeforeRelease);
+                expect(writes).toEqual([`${first.id}=${enabled}`, `${second.id}=${enabled}`]);
+                const feedback = page.getByRole('dialog', { name: enabled ? 'Warning' : 'Error', exact: true });
+                await expect(feedback).toContainText(enabled ? `${first.name}: ${message}` : message);
+            } finally { release(); }
+        });
+    }
+}
 
 for (const validationError of [null, syntaxError]) {
     test(`a newer Disable supersedes an Enable batch with ${validationError ? 'failed' : 'successful'} pending validation`, async ({ page }) => {

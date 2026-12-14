@@ -21,9 +21,11 @@ import { mountReact } from '../mount.jsx';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
 import { CodeEditor } from '../ui.jsx';
 import { loadErrorMessage } from '../load-error.js';
+import { CHANNEL_SCRIPTS } from '../channel-script-validation.js';
 import { pruningAgeDraft } from '../pruning-age-draft.js';
 import { Icon } from '../bridges.jsx';
 import { openRadixDialog } from '../dialog-host.jsx';
+import { metaDataColumns } from '../../core/channel-save.js';
 import { setActiveScope, clearActiveScope } from '../../core/script-completions.js';
 import { dependencySelection, librarySelection, refreshLibraryChoices, refreshDependencyChoices } from '../../core/channel-dependencies.js';
 import { dataTypeDef, dataTypeList } from '../../datatypes/index.js';
@@ -527,17 +529,10 @@ export function QueueSettings({ connector, onChange }: any) {
 
 /* ---- channel scripts ---------------------------------------------------------- */
 
-const SCRIPTS = [
-    { key: 'deployScript', label: 'Deploy', hint: 'Runs once when the channel is deployed.', context: 'CHANNEL_DEPLOY' },
-    { key: 'undeployScript', label: 'Undeploy', hint: 'Runs once when the channel is undeployed.', context: 'CHANNEL_UNDEPLOY' },
-    { key: 'preprocessingScript', label: 'Preprocessor', hint: 'Runs before every message is processed.', context: 'CHANNEL_PREPROCESSOR' },
-    { key: 'postprocessingScript', label: 'Postprocessor', hint: 'Runs after every message is processed.', context: 'CHANNEL_POSTPROCESSOR' }
-];
-
 export function ChannelScripts({ channel, onChange }: any) {
     const [which, setWhich] = useState('deployScript');
-    const spec = SCRIPTS.find((s: any) => s.key === which);
-    const context = spec!.context;
+    const spec = CHANNEL_SCRIPTS.find(s => s.key === which) ?? CHANNEL_SCRIPTS[0];
+    const context = spec.context;
     // Scope Monaco's variable/code-template completions to the selected script,
     // the same way the classic Scripts tab does (best-effort on an unsaved channel).
     useEffect(() => {
@@ -549,11 +544,11 @@ export function ChannelScripts({ channel, onChange }: any) {
             <div className="panel-header flex items-center gap-3">
                 <span>Scripts</span>
                 <select className="ml-auto" value={which} onChange={(e: any) => setWhich(e.target.value)}>
-                    {SCRIPTS.map((s: any) => <option key={s.key} value={s.key}>{s.label}</option>)}
+                    {CHANNEL_SCRIPTS.map(s => <option key={s.key} value={s.key}>{s.label}</option>)}
                 </select>
             </div>
             <div className="panel-body flex flex-col gap-2">
-                <div className="hint">{spec!.hint!}</div>
+                <div className="hint">{spec.hint}.</div>
                 <CodeEditor key={which} language="javascript" defaultValue={channel[which] || ''}
                     onChange={(v: any) => { channel[which] = v; if (onChange) onChange(); }} style={{ minHeight: '260px' }} />
             </div>
@@ -806,11 +801,11 @@ export function ChannelSettings({ channel, version, onChange }: any) {
     const queueProblems = oie.validateChannelStorageQueues(channel);
     const nothingPruned = prune.pruneMetaDataDays == null && prune.pruneContentDays == null;
 
-    const cols = () => {
-        const mc = p.metaDataColumns = p.metaDataColumns || {};
-        return Array.isArray(mc.metaDataColumn) ? mc.metaDataColumn : (mc.metaDataColumn ? [mc.metaDataColumn] : []);
+    const columns = metaDataColumns(channel);
+    const setCols = (list: typeof columns) => {
+        p.metaDataColumns = { metaDataColumn: list };
+        tick();
     };
-    const setCols = (list: any) => { p.metaDataColumns = { metaDataColumn: list }; tick(); };
 
     const chk = (obj: any, k: any, label: any, opts = {}) => (
         <label className={`flex items-center gap-2 ${(opts as any).disabled ? 'opacity-50' : ''}`}>
@@ -819,7 +814,6 @@ export function ChannelSettings({ channel, version, onChange }: any) {
         </label>
     );
 
-    const columns = cols();
     return (
         <div className="flex flex-col gap-4">
             <div className="panel !mt-0">

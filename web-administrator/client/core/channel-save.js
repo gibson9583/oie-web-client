@@ -120,8 +120,12 @@ export function beginImportedChannelEdit(channel, serialize) {
     state.imported = true;
     state.serialize = serialize;
 }
-function metaDataColumns(channel) {
-    return api.asList(channel?.properties?.metaDataColumns, 'metaDataColumn');
+export function metaDataColumns(channel) {
+    const columns = channel?.properties?.metaDataColumns;
+    // An empty XStream collection can be {} in a draft and null after readback.
+    if (columns && Object.keys(columns).length === 0)
+        return [];
+    return api.asList(columns, 'metaDataColumn');
 }
 /** Read a detached copy so edits and tab remounts cannot move the saved baseline. */
 export function savedMetaDataColumns(channel) {
@@ -215,6 +219,9 @@ function isExplicitlyEnabled(channel) {
 function disableChannel(channel) {
     const exportData = channel.exportData ||= {};
     (exportData.metadata ||= {}).enabled = false;
+}
+function enabledAfterDisabledSave() {
+    return new Error('The engine accepted a disabled channel save and now reports the channel enabled. Review Enabled and save again.');
 }
 /** Swing's conflict choice is shared by imports and editor saves. Retry only
  * the channel write, using the latest saver rather than a cached channel list. */
@@ -383,6 +390,8 @@ export async function saveChannelModel(channel, options) {
                 }
                 state.workingBaseline = fingerprint(acknowledged);
                 state.creationAttempts = undefined;
+                if (isChannelDisabled(attempt) && isExplicitlyEnabled(current))
+                    throw enabledAfterDisabledSave();
             }
             else if (!options.confirmCreationRetry || !await confirm(options.confirmCreationRetry()))
                 return false;
@@ -465,6 +474,7 @@ export async function saveChannelModel(channel, options) {
         const normalized = credentialRepair || invalidScripts || preservedDisabled;
         const normalizedAtSubmit = normalized ? fingerprint(submitted) : workingAtSubmit;
         if (!state.isNew && !conflict && options.skipUnchanged
+            && isChannelDisabled(current) === isChannelDisabled(submitted)
             && normalizedAtSubmit === state.workingBaseline) {
             // A recovered create may already have persisted this repair.
             if (credentialRepair)
@@ -494,10 +504,11 @@ export async function saveChannelModel(channel, options) {
             return true;
         };
         // Either saved schema may have been deployed while the editor was open.
-        if (current && !await confirmMetaDataLoss([
-            ...(state.isNew ? [] : savedMetaDataColumns(channel)), ...metaDataColumns(current)
-        ])) {
-            return false;
+        if (current) {
+            // Invalid placeholders keep the real schema only in the submitted snapshot.
+            const previous = state.savedAsInvalid ? savedMetaDataColumns(channel) : metaDataColumns(original);
+            if (!await confirmMetaDataLoss([...previous, ...metaDataColumns(current)]))
+                return false;
         }
         normalizeChannelDataTypeArrays(submitted);
         const originalTagIds = new Set(api.asList(original?.exportData?.channelTags, 'channelTag')
@@ -605,7 +616,7 @@ export async function saveChannelModel(channel, options) {
         delete state.interruptedDisabledUpdate;
         state.creationAttempts = undefined;
         channel.revision = submitted.revision || 1;
-        (channel.exportData = channel.exportData || {}).metadata = metadata;
+        (channel.exportData = channel.exportData || {}).metadata = clone(metadata);
         if (credentialRepair && unchangedDuringWrite)
             repairFileCredentials(channel);
         state.baseline = fingerprint({ ...submitted, revision: channel.revision });
@@ -614,6 +625,8 @@ export async function saveChannelModel(channel, options) {
             state.savedScriptIssue = scriptIssue;
         // Only this write's readback can confirm that this save was invalid.
         state.savedAsInvalid = false;
+        const acknowledged = clone(channel);
+        let readbackEnabled = false;
         // The engine can retain the old revision for a metadata-only save and
         // normalize model fields. Rebase only a receipt carrying our save stamp;
         // a newer writer's model must never become this draft's clean baseline.
@@ -629,22 +642,26 @@ export async function saveChannelModel(channel, options) {
                 const ownSave = await matchesInvalidSave(readback, stamp, metadata.userId, assertSession);
                 assertSession();
                 if (ownSave) {
-                    channel.revision = persisted.revision;
+                    channel.revision = acknowledged.revision = persisted.revision;
                     state.baseline = fingerprint(persisted);
                     state.savedAsInvalid = true;
                     // Keep the submitted snapshot for export and recovery.
                 }
             }
-            else if (sameChannel && modifiedTime(persisted) === stamp
-                && (persisted.revision === channel.revision || persisted.revision === current?.revision)) {
-                channel.revision = persisted.revision;
-                // A separate Disable action can leave this save's stamp and revision intact.
-                if (isChannelDisabled(persisted) && !isChannelDisabled(channel)) {
-                    disableChannel(channel);
-                    preservedDisabled = true;
+            else if (sameChannel) {
+                // Enable and Disable can leave this save's stamp and revision intact.
+                readbackEnabled = isChannelDisabled(submitted) && isExplicitlyEnabled(persisted);
+                if (modifiedTime(persisted) === stamp
+                    && (persisted.revision === acknowledged.revision || persisted.revision === current?.revision)) {
+                    channel.revision = acknowledged.revision = persisted.revision;
+                    if (isChannelDisabled(persisted) && !isChannelDisabled(submitted)) {
+                        disableChannel(channel);
+                        disableChannel(acknowledged);
+                        preservedDisabled = true;
+                    }
+                    state.baseline = fingerprint(persisted);
+                    state.savedSnapshot = currentXml ?? clone(persisted);
                 }
-                state.baseline = fingerprint(persisted);
-                state.savedSnapshot = currentXml ?? clone(persisted);
             }
         }
         catch {
@@ -655,7 +672,9 @@ export async function saveChannelModel(channel, options) {
         }
         // An edit made during a normalizing save must remain unsaved.
         state.workingBaseline = (normalized || preservedDisabled) && !unchangedDuringWrite
-            ? workingAtSubmit : fingerprint(channel);
+            ? workingAtSubmit : fingerprint(acknowledged);
+        if (readbackEnabled)
+            throw enabledAfterDisabledSave();
         return true;
     }
     finally {

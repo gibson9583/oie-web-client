@@ -652,15 +652,24 @@ function firstLine(text: any) {
 }
 
 function channelEnableSnapshot(channel: any) {
-    const metadata = channel?.exportData?.metadata;
+    const data = channel?.exportData;
+    const metadata = data?.metadata;
     const pruning = metadata?.pruningSettings;
-    // Pruning-only saves can leave the revision and timestamp unchanged.
+    // Pruning, tags and dependencies can change without advancing the revision.
+    // Compare this channel's relationships independent of set iteration order.
+    const tags = api.asList(data?.channelTags, 'channelTag');
+    const ids = (value: unknown) => api.asList(value, 'string').map(String).sort();
     return {
         enabled: isEnabled(channel),
+        // A list can refer to a tag serialized on another channel. In that
+        // case compare tags between the two individual reads instead.
+        tags: tags.some(tag => tag['@reference']) ? undefined
+            : JSON.stringify(tags.map(tag => [tag.id, tag.name]).sort()),
         configuration: JSON.stringify([
             channel?.revision, metadata?.lastModified?.time, metadata?.userId,
             pruning?.pruneMetaDataDays, pruning?.pruneContentDays,
-            pruning?.archiveEnabled !== false, pruning?.pruneErroredMessages === true
+            pruning?.archiveEnabled !== false, pruning?.pruneErroredMessages === true,
+            ids(data?.dependencyIds), ids(data?.dependentIds)
         ])
     };
 }
@@ -682,6 +691,46 @@ function localEnabledWrite(id: string) {
         return undefined;
     }
     return write;
+}
+
+type EnableSnapshot = ReturnType<typeof channelEnableSnapshot>;
+
+function sameEnableConfiguration(before: EnableSnapshot, after: EnableSnapshot) {
+    return before.configuration === after.configuration
+        && (before.tags === undefined || before.tags === after.tags);
+}
+
+async function validateChannelForEnable(id: string, selected: EnableSnapshot,
+    priorWrite: ReturnType<typeof localEnabledWrite>, assertCurrent: () => void) {
+    const read = async () => {
+        const { channel, invalid } = await readSavedChannel(id);
+        assertCurrent();
+        if (!channel || channel.id !== id || invalid || isInvalid(channel)) {
+            throw new Error('The saved channel is unavailable or invalid.');
+        }
+        return channel;
+    };
+    const fresh = await read();
+    const freshState = channelEnableSnapshot(fresh);
+    // An earlier local write can settle while the batch is on another row.
+    const expectedEnabled = priorWrite?.acknowledged ? priorWrite.enabled : selected.enabled;
+    if (!sameEnableConfiguration(selected, freshState) || freshState.enabled !== expectedEnabled) {
+        throw new Error('The saved channel changed. Try enabling it again.');
+    }
+    const scripts = channelScripts(fresh);
+    const result = await validateChannelScripts(scripts, assertCurrent);
+    const problems = [...result.errors, ...result.unavailable];
+    if (problems.length) throw new Error(problems.join(' '));
+    if (result.unsupported || !scripts.some(script => script.text.trim())) return;
+
+    // The validator does not return a channel version. Verify what it checked.
+    assertCurrent();
+    const latest = await read();
+    const latestState = channelEnableSnapshot(latest);
+    if (!sameEnableConfiguration(freshState, latestState) || latestState.enabled !== freshState.enabled
+        || !channelScriptsMatch(latest, scripts)) {
+        throw new Error('The channel changed during validation. Try enabling it again.');
+    }
 }
 
 export function ChannelsView() {
@@ -1529,8 +1578,9 @@ export function ChannelsView() {
             selected: enabled ? channelEnableSnapshot(row) : undefined,
             priorWrite: enabled ? localEnabledWrite(row.id) : undefined
         }));
+        // The invocation resolves the filtered selection. Check the latest channel list for removals.
         const canActOn = (id: string) => intents.get(id) === intent && isCurrent()
-            && displayedChannels.current.some(channel => channel.id === id);
+            && dataRef.current.channels.some(channel => channel.id === id);
         const canceled = new Error('The channel enable action is no longer current.');
         const skipped = new Map<string, string>();
         try {
@@ -1544,44 +1594,10 @@ export function ChannelsView() {
                         if (!canActOn(row.id)) continue;
                     }
                     if (selected) {
-                        const { channel: fresh, invalid } = await readSavedChannel(row.id);
-                        if (!canActOn(row.id)) continue;
-                        if (!fresh || fresh.id !== row.id || invalid || isInvalid(fresh)) {
-                            skipped.set(row.id, `${row.name}: The saved channel is unavailable or invalid.`);
-                            continue;
-                        }
-                        const freshState = channelEnableSnapshot(fresh);
-                        // An earlier local write can account for the flag change even
-                        // if it settled while this batch was working on another row.
-                        const expectedEnabled = priorWrite?.acknowledged ? priorWrite.enabled : selected.enabled;
-                        if (freshState.configuration !== selected.configuration || freshState.enabled !== expectedEnabled) {
-                            skipped.set(row.id, `${row.name}: The saved channel changed. Try enabling it again.`);
-                            continue;
-                        }
-                        const scripts = channelScripts(fresh);
-                        const result = await validateChannelScripts(scripts, () => {
+                        await validateChannelForEnable(row.id, selected, priorWrite, () => {
                             if (!canActOn(row.id)) throw canceled;
                         });
                         if (!canActOn(row.id)) continue;
-                        const problems = [...result.errors, ...result.unavailable];
-                        if (problems.length) {
-                            skipped.set(row.id, `${fresh.name}: ${problems.join(' ')}`);
-                            continue;
-                        }
-                        if (!result.unsupported && scripts.some(script => script.text.trim())) {
-                            const { channel: latest, invalid: latestInvalid } = await readSavedChannel(row.id);
-                            if (!canActOn(row.id)) continue;
-                            if (latestInvalid || isInvalid(latest)) {
-                                skipped.set(row.id, `${fresh.name}: The saved channel is unavailable or invalid.`);
-                                continue;
-                            }
-                            const latestState = channelEnableSnapshot(latest);
-                            if (!latest || latest.id !== row.id || latestState.configuration !== freshState.configuration
-                                || latestState.enabled !== freshState.enabled || !channelScriptsMatch(latest, scripts)) {
-                                skipped.set(row.id, `${fresh.name}: The channel changed during validation. Try enabling it again.`);
-                                continue;
-                            }
-                        }
                     }
                     const write = { request: api.channels.setEnabled(row.id, enabled), assertSession, enabled, acknowledged: false };
                     enabledWrites.set(row.id, write);

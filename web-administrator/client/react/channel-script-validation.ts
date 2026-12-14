@@ -2,15 +2,15 @@ import type { OieObject } from '../core/wire-types.js';
 import { validateScript } from '../core/serialize.js';
 import { webSupportBase } from '../core/websupport.js';
 
-const SCRIPT_FIELDS = [
-    ['deployScript', 'Deploy'],
-    ['undeployScript', 'Undeploy'],
-    ['preprocessingScript', 'Preprocessor'],
-    ['postprocessingScript', 'Postprocessor']
-] as const;
+export const CHANNEL_SCRIPTS = [
+    { key: 'deployScript', label: 'Deploy', hint: 'Runs once when the channel is deployed', context: 'CHANNEL_DEPLOY' },
+    { key: 'undeployScript', label: 'Undeploy', hint: 'Runs once when the channel is undeployed', context: 'CHANNEL_UNDEPLOY' },
+    { key: 'preprocessingScript', label: 'Preprocessor', hint: 'Runs before every message is processed', context: 'CHANNEL_PREPROCESSOR' },
+    { key: 'postprocessingScript', label: 'Postprocessor', hint: 'Runs after every message is processed', context: 'CHANNEL_POSTPROCESSOR' }
+];
 
 export function channelScripts(channel: OieObject) {
-    return SCRIPT_FIELDS.map(([key, label]) => ({ key, label, text: String(channel[key] ?? '') }));
+    return CHANNEL_SCRIPTS.map(({ key, label }) => ({ key, label, text: String(channel[key] ?? '') }));
 }
 
 export function channelScriptsMatch(channel: OieObject, scripts: ReturnType<typeof channelScripts>): boolean {

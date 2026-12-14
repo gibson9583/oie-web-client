@@ -84,6 +84,31 @@ test('custom metadata warns for removed and retyped columns but Revert restores 
         .getByRole('combobox').first()).toHaveValue('STRING');
 });
 
+test('empty metadata stays empty across guided handoff, failed readback and Revert', async ({ page }) => {
+    const channel = makeChannel('empty');
+    channel.properties.metaDataColumns = null;
+    let writes = 0;
+    await mockEngine(page, {
+        'GET /channels/empty': () => writes ? { __status: 503 } : { channel },
+        'PUT /channels/empty': () => { writes++; return true; },
+    });
+    await page.goto('/channels/empty/guided');
+    await page.locator('.wiz-step', { hasText: 'Channel Options' }).click();
+    await expect(page.getByText(/No custom columns/)).toBeVisible();
+    await page.getByRole('button', { name: 'Classic editor', exact: true }).click();
+    const empty = page.getByText('No custom metadata columns', { exact: true });
+    await expect(empty).toBeVisible();
+    await page.locator('.view-body input').first().fill('Updated name');
+    await save(page).click();
+    await expect.poll(() => writes).toBe(1);
+    await expect(save(page)).toBeHidden();
+    const panel = page.locator('.panel').filter({ has: page.getByRole('button', { name: 'Revert', exact: true }) });
+    await panel.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(page.getByTitle('Remove column', { exact: true })).toBeVisible();
+    await revert(page);
+    await expect(empty).toBeVisible();
+});
+
 test('Revert restores the initial metadata columns and mappings on a new channel', async ({ page }) => {
     await mockEngine(page);
     await page.goto('/channels');
