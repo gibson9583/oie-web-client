@@ -33,7 +33,11 @@ test('F05: failed search retains the displayed filter and its original message b
     await expect(page.getByText('12345', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Remove Results', exact: true }).click();
     const confirm = page.getByRole('dialog', { name: 'Remove Results', exact: true });
-    await confirm.locator('input').fill('REMOVE');
+    await expect(confirm).toContainText('displayed-filter');
+    await confirm.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(confirm.locator('input')).toBeVisible();
+    expect(removed).toBeUndefined();
+    await confirm.locator('input').fill('REMOVEALL');
     await confirm.getByRole('button', { name: 'OK', exact: true }).click();
     await expect.poll(() => removed?.get('textSearch')).toBe('displayed-filter');
     expect(removed?.get('maxMessageId')).toBe('12345');
@@ -93,25 +97,152 @@ test('F05: an in-flight replacement blocks operations and a superseded response 
     await expect(page.getByText(/Current Search:.*empty/)).toBeVisible();
 });
 
-test('F05: changing the search after confirmation opens cancels removal', async ({ page }) => {
-    let writes = 0;
+for (const typed of [false, true]) {
+    test(`F05: changing the search during the ${typed ? 'typed challenge' : 'initial confirmation'} cancels removal`, async ({ page }) => {
+        let writes = 0;
+        await mockEngine(page, {
+            'GET /channels/c-started/messages': (req: any) => rows([new URL(req.url()).searchParams.has('textSearch') ? 999 : 12345]),
+            'DELETE /channels/c-started/messages': () => { writes++; return ''; },
+        });
+        await page.goto('/messages/c-started');
+        await expect(page.getByText('12345', { exact: true })).toBeVisible();
+        await page.getByPlaceholder('Search message content…').fill('replacement');
+        await page.getByRole('button', { name: 'Remove Results', exact: true }).click();
+        const confirm = page.getByRole('dialog', { name: 'Remove Results', exact: true });
+        await expect(confirm).toBeVisible();
+        if (typed) {
+            await confirm.getByRole('button', { name: 'Remove', exact: true }).click();
+            await confirm.locator('input').fill('REMOVEALL');
+        }
+        // A refresh can also be triggered programmatically while a modal is open.
+        await page.getByRole('button', { name: 'Search', exact: true, includeHidden: true }).evaluate(button => (button as HTMLButtonElement).click());
+        await expect(page.getByRole('cell', { name: '999', exact: true, includeHidden: true })).toHaveCount(1);
+        await confirm.getByRole('button', { name: typed ? 'OK' : 'Remove', exact: true }).click();
+        await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText('Search changed');
+        expect(writes).toBe(0);
+    });
+}
+
+test('Remove Results still requires confirmation with the typed challenge disabled', async ({ page }) => {
+    const deleted: URLSearchParams[] = [];
     await mockEngine(page, {
-        'GET /channels/c-started/messages': (req: any) => rows([new URL(req.url()).searchParams.has('textSearch') ? 999 : 12345]),
-        'DELETE /channels/c-started/messages': () => { writes++; return ''; },
+        'GET /channels/idsAndNames': { map: { entry: { string: ['c-started', 'Demo Started'] } } },
+        'GET /channels/c-started/messages/maxMessageId': { long: 120 },
+        'GET /channels/c-started/messages': rows(Array.from({ length: 21 }, (_, i) => 100 + i)),
+        'GET /channels/c-started/messages/count': { long: 21 },
+        'DELETE /channels/c-started/messages': (req: any) => { deleted.push(new URL(req.url()).searchParams); return ''; },
     });
     await page.goto('/messages/c-started');
-    await expect(page.getByText('12345', { exact: true })).toBeVisible();
-    await page.getByPlaceholder('Search message content…').fill('replacement');
-    await page.getByRole('button', { name: 'Remove Results', exact: true }).click();
+    await expect(page.getByRole('cell', { name: '100', exact: true })).toBeVisible();
+    await page.evaluate(async () => {
+        const prefs = await import(String('/core/prefs.js'));
+        prefs.setPrefs({ confirmReprocessRemove: false });
+    });
+    const action = page.getByRole('button', { name: 'Remove Results', exact: true });
     const confirm = page.getByRole('dialog', { name: 'Remove Results', exact: true });
+
+    await action.click();
+    await expect(confirm).toContainText('all 21 message(s)');
+    await expect(confirm).toContainText('Demo Started');
+    await expect(confirm).toContainText('queued messages and results on other pages');
+    await expect(confirm).toContainText('Removing a Source message also removes all its destinations');
+    await expect(confirm).toContainText('channel must be stopped to remove unfinished messages');
+    await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(confirm).toHaveCount(0);
+    expect(deleted).toHaveLength(0);
+
+    await action.click();
     await expect(confirm).toBeVisible();
-    // A refresh can also be triggered programmatically while a modal is open.
-    await page.getByRole('button', { name: 'Search', exact: true, includeHidden: true }).evaluate(button => (button as HTMLButtonElement).click());
-    await expect(page.getByRole('cell', { name: '999', exact: true, includeHidden: true })).toHaveCount(1);
-    await confirm.locator('input').fill('REMOVE');
-    await confirm.getByRole('button', { name: 'OK', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText('Search changed');
-    expect(writes).toBe(0);
+    expect(deleted).toHaveLength(0);
+    await confirm.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect.poll(() => deleted.length).toBe(1);
+    expect(deleted[0].get('maxMessageId')).toBe('120');
+    await expect(confirm).toHaveCount(0);
+});
+
+test('an empty connector search commits zero, audits the filter and prevents bulk operations', async ({ page }) => {
+    let boundaryReads = 0, searches = 0;
+    const bulkRequests: string[] = [];
+    page.on('request', request => {
+        const path = new URL(request.url()).pathname;
+        if (path === '/api/channels/c-started/messages/count'
+            || (path === '/api/channels/c-started/messages' && request.method() === 'DELETE')
+            || ['/api/channels/c-started/messages/_reprocess', '/api/channels/c-started/messages/_export'].includes(path)) {
+            bulkRequests.push(path);
+        }
+    });
+    await mockEngine(page, {
+        'GET /channels/c-started/messages/maxMessageId': () => ++boundaryReads === 1 ? { long: 120 } : { __status: 503 },
+        'GET /channels/c-started/messages': () => { searches++; return rows([120]); },
+        'GET /channels/c-started/metaDataColumns': { list: { metaDataColumn: { name: 'PATIENT_ID', type: 'STRING' } } },
+    });
+    await page.goto('/messages/c-started');
+    const row = page.getByRole('cell', { name: '120', exact: true });
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    await expect(row).toBeVisible();
+
+    await button('Advanced…').click();
+    const advanced = page.getByRole('dialog', { name: 'Advanced Search Filter' });
+    await advanced.getByText('Deselect All', { exact: true }).click();
+    await advanced.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(row).toBeVisible();
+    await expect(button('Remove Results')).toBeEnabled();
+
+    const audit = page.waitForRequest(request => new URL(request.url()).pathname === '/api/channels/_auditQueriedPHIMessage');
+    await button('Search').click();
+    expect((await audit).postData()).toContain('"includedMetaDataId":[]');
+    await expect(page.getByText(/Current Search:.*Connectors: \(none\)/)).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Message results' })).toContainText('No messages found');
+    await expect(row).toHaveCount(0);
+    for (const action of ['Count', 'Remove Results', 'Reprocess Results', 'Export Results']) {
+        await expect(button(action)).toBeDisabled();
+    }
+    expect(boundaryReads).toBe(1);
+
+    // A reset only changes the draft. A failed refresh cannot replace the
+    // empty result with the earlier nonempty snapshot or reenable its actions.
+    await button('Reset').click();
+    await button('Refresh').click();
+    await closeError(page);
+    await expect(page.getByText(/Current Search:.*Connectors: \(none\)/)).toBeVisible();
+    await expect(button('Remove Results')).toBeDisabled();
+    await expect(row).toHaveCount(0);
+    expect(boundaryReads).toBe(2);
+    expect(searches).toBe(1);
+    expect(bulkRequests).toEqual([]);
+});
+
+test('deleted-only and source-only connector filters retain their query scope and Reset clears it', async ({ page }) => {
+    const queries: URLSearchParams[] = [];
+    await mockEngine(page, {
+        'GET /channels/c-started/connectorNames': { map: { entry: [{ int: 0, string: 'Source' }, { int: 7, string: 'Archive' }] } },
+        'GET /channels/c-started/messages': (req: any) => {
+            queries.push(new URL(req.url()).searchParams);
+            return rows([120]);
+        },
+    });
+    await page.goto('/messages/c-started');
+    await expect(page.getByRole('cell', { name: '120', exact: true })).toBeVisible();
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const advanced = page.getByRole('dialog', { name: 'Advanced Search Filter' });
+
+    for (const connector of ['Deleted Connectors', 'Source']) {
+        await button('Advanced…').click();
+        await advanced.getByText('Deselect All', { exact: true }).click();
+        await advanced.getByRole('row').filter({ hasText: connector }).getByRole('checkbox').check();
+        await advanced.getByRole('button', { name: 'OK', exact: true }).click();
+        await button('Search').click();
+        await expect.poll(() => queries.length).toBe(connector === 'Deleted Connectors' ? 2 : 3);
+        expect(queries.at(-1)?.getAll('includedMetaDataId')).toEqual(connector === 'Source' ? ['0'] : []);
+        expect(queries.at(-1)?.getAll('excludedMetaDataId')).toEqual(connector === 'Deleted Connectors' ? ['0', '7'] : []);
+        await expect(button('Search')).toHaveAttribute('aria-busy', 'false');
+    }
+
+    await button('Reset').click();
+    await button('Search').click();
+    await expect.poll(() => queries.length).toBe(4);
+    expect(queries.at(-1)?.has('includedMetaDataId')).toBe(false);
+    expect(queries.at(-1)?.has('excludedMetaDataId')).toBe(false);
 });
 
 test('F05: failed paging retains its cursor and a failed boundary lookup does not issue an unbounded search', async ({ page }) => {

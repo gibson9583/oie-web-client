@@ -340,7 +340,8 @@ test('result operations use the normal channel filter and cannot navigate after 
         await page.getByRole('button', { name: 'Remove Results', exact: true }).click();
         const confirm = page.getByRole('dialog', { name: 'Remove Results', exact: true });
         await expect(confirm).toContainText('all 2 message(s)');
-        await confirm.locator('input').fill('REMOVE');
+        await confirm.getByRole('button', { name: 'Remove', exact: true }).click();
+        await confirm.locator('input').fill('REMOVEALL');
         await confirm.getByRole('button', { name: 'OK', exact: true }).click();
         await expect.poll(() => !!deletion).toBe(true);
         const params = new URL(deletion!.url()).searchParams;
