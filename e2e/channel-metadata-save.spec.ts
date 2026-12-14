@@ -26,13 +26,13 @@ function invalidMetadataSummary(...names: string[]) {
         + fixtureXml('channel', original) + '</channelStatus></channelSummary></list>';
 }
 
-test('a reopened invalid channel warns before losing its original metadata and Revert restores the mapping', async ({ page }) => {
+test('an invalid channel with an old blank column can be repaired without losing named metadata', async ({ page }) => {
     const replacement = makeChannel('metadata');
     let persisted = invalidMetadataPlaceholder;
     let reads = 0, writes = 0, deploys = 0;
     await mockEngine(page, {
         'GET /channels/metadata': () => persisted,
-        'POST /channels/_getSummary?ignoreNewChannels=true': () => { reads++; return invalidMetadataSummary('SOURCE'); },
+        'POST /channels/_getSummary?ignoreNewChannels=true': () => { reads++; return invalidMetadataSummary('SOURCE', ''); },
         'PUT /channels/metadata': (request: Request) => {
             writes++;
             const channel = request.postDataJSON().channel;
@@ -65,12 +65,18 @@ test('a reopened invalid channel warns before losing its original metadata and R
     await expect(metadata.locator('input[value=SOURCE]')).toBeVisible();
     await expect(metadata.locator('input[value=mirth_source]')).toBeVisible();
     await save(page).click();
+    const error = page.getByRole('dialog', { name: 'Error', exact: true });
+    await expect(error).toContainText('Custom metadata column names cannot be blank');
+    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    expect(writes).toBe(0);
+    await metadata.getByTitle('Remove column', { exact: true }).last().click();
+    await save(page).click();
     await expect.poll(() => writes).toBe(1);
     expect(reads).toBe(4);
     await expect(warning).toHaveCount(0);
 });
 
-for (const scenario of ['missing schema', 'forbidden summary', 'session lost'] as const) {
+for (const scenario of ['missing schema', 'missing name', 'forbidden summary', 'session lost'] as const) {
     test(`an imported replacement of an invalid channel stops on ${scenario}`, async ({ page }) => {
         let reads = 0, writes = 0;
         await mockEngine(page, {
@@ -79,6 +85,7 @@ for (const scenario of ['missing schema', 'forbidden summary', 'session lost'] a
                 reads++;
                 if (scenario === 'forbidden summary') return { __status: 403 };
                 if (scenario === 'missing schema') return invalidMetadataSummary().replace('<metaDataColumns/>', '');
+                if (scenario === 'missing name') return invalidMetadataSummary('ARCHIVE').replace('<name>ARCHIVE</name>', '');
                 return invalidMetadataSummary('ARCHIVE');
             },
             'PUT /channels/metadata': () => { writes++; return true; },

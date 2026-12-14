@@ -4,7 +4,7 @@ import { channelDraftFromXml } from './channel-draft-xml.js';
 import { channelScalar, isInvalidChannelPlaceholder } from './channel-xml.js';
 import { parseMessageDocument, readXStreamElement } from './message-xml.js';
 import { toXStreamXml } from './xstream-xml.js';
-import { encodeChannelTemplates, validateChannelStorageQueues } from './oie.js';
+import { destinationsOf, encodeChannelTemplates, validateChannelStorageQueues } from './oie.js';
 import { captureEngineSession } from './engine-fetch.js';
 import { compareVersions } from './import-guard.js';
 import { normalizeChannelDataTypeArrays } from './datatype-arrays.js';
@@ -217,7 +217,8 @@ async function readInvalidMetaDataColumns(placeholder, assertSession) {
         }
         return Array.from(schema.children, element => {
             const column = readXStreamElement(element, channelScalar);
-            if (element.tagName !== 'metaDataColumn' || typeof column?.name !== 'string' || !column.name.trim()
+            // Older drafts could store <name/>. Keep that row editable, but reject a missing field.
+            if (element.tagName !== 'metaDataColumn' || typeof column?.name !== 'string'
                 || !['STRING', 'NUMBER', 'BOOLEAN', 'TIMESTAMP'].includes(column.type ?? '')
                 || (column.mappingName !== undefined && typeof column.mappingName !== 'string')) {
                 throw new Error('Unreadable metadata column.');
@@ -295,9 +296,36 @@ export async function updateChannelWithConflict(channelId, update, options) {
         throw new Error('The engine did not confirm the channel save. Your changes are still unsaved.');
     return true;
 }
+// XStream omits the redundant ArrayList class for these declared list fields.
+// Keep the contents, order, and all other attributes in the comparison.
+const connectorListFields = new Map([
+    ['com.mirth.connect.connectors.vm.VmDispatcherProperties', ['mapVariables']],
+    ['com.mirth.connect.connectors.http.HttpReceiverProperties', ['staticResources']],
+    ['com.mirth.connect.connectors.smtp.SmtpDispatcherProperties', ['attachments']],
+    ['com.mirth.connect.connectors.ws.WebServiceDispatcherProperties', ['attachmentNames', 'attachmentContents', 'attachmentTypes']]
+]);
+function normalizeConnectorDefaults(channel, engineVersion) {
+    for (const connector of [channel.sourceConnector, ...destinationsOf(channel)]) {
+        const properties = connector?.properties;
+        if (!properties)
+            continue;
+        const type = properties['@class'];
+        for (const field of connectorListFields.get(type) ?? []) {
+            const list = properties[field];
+            if (list?.['@class'] === 'java.util.ArrayList')
+                delete list['@class'];
+        }
+        // HTTP Sender gained this primitive in 4.7. Older drafts omit it.
+        if (type === 'com.mirth.connect.connectors.http.HttpDispatcherProperties'
+            && engineVersion && compareVersions(engineVersion, '4.7.0') >= 0 && !Object.hasOwn(properties, 'overrideLocalBinding')) {
+            properties.overrideLocalBinding = false;
+        }
+    }
+}
 function channelContent(channel, engineVersion) {
     // Compare templates in their wire form too.
     const content = encodeChannelTemplates(clone(channel));
+    normalizeConnectorDefaults(content, engineVersion ?? content['@version']);
     delete content.exportData;
     delete content.revision;
     delete content.lastModified;
@@ -502,8 +530,8 @@ export async function saveChannelModel(channel, options) {
         const columnNames = new Set();
         for (const column of metaDataColumns(submitted)) {
             const name = column?.name;
-            if (!name)
-                continue;
+            if (typeof name !== 'string' || !name.trim())
+                throw new Error('Custom metadata column names cannot be blank. Name or remove the empty column.');
             if (columnNames.has(name))
                 throw new Error(`Custom metadata column names must be unique. Rename or remove the duplicate "${name}".`);
             columnNames.add(name);
@@ -676,6 +704,9 @@ export async function saveChannelModel(channel, options) {
         }
         if (String(accepted) !== 'true')
             throw new Error('The engine did not confirm the channel save. Your changes are still unsaved.');
+        if (isExplicitlyEnabled(submitted) && (isChannelDisabled(original) || verifiedDisabledSave)) {
+            options.onEnableAccepted?.();
+        }
         const unchangedDuringWrite = fingerprint(channel) === workingAtSubmit;
         // Creation is accepted independently of later dependency/deploy stages.
         state.isNew = false;

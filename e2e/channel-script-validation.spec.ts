@@ -474,6 +474,75 @@ test('a newer Enable skips the same channel in a pending Disable batch across na
     } finally { release(); }
 });
 
+for (const change of ['enable', 'rename', 'invalid scripts'] as const) {
+    test(`a pending Disable respects the accepted editor ${change} while readback is pending`, async ({ page }) => {
+        const [first, overlap, peer] = ['first', 'overlap', 'peer'].map(id => makeChannel(id));
+        const list = [first, overlap, peer];
+        for (const channel of list) channel.exportData = { metadata: { enabled: channel !== overlap } };
+        if (change === 'invalid scripts') overlap.deployScript = invalidScript;
+        let releaseBatch!: () => void, releaseReadback!: () => void;
+        const batch = new Promise<void>(resolve => { releaseBatch = resolve; });
+        const readback = new Promise<void>(resolve => { releaseReadback = resolve; });
+        const writes: string[] = [];
+        let accepted = false, readingBack = false;
+        await mockEngine(page, {
+            'GET /channels': () => ({ list: { channel: list } }),
+            'GET /channels/overlap': async () => {
+                if (accepted) {
+                    readingBack = true;
+                    await readback;
+                }
+                return { channel: overlap };
+            },
+            'PUT /channels/overlap': (request: Request) => {
+                Object.assign(overlap, request.postDataJSON().channel);
+                writes.push(`save=${overlap.exportData.metadata.enabled}`);
+                accepted = true;
+                return true;
+            },
+            'POST /javascript/_validate': (request: Request) => ({ error: request.postData() === invalidScript ? syntaxError : null }),
+            'POST /channels/*/enabled/false': async (request: Request) => {
+                const id = new URL(request.url()).pathname.split('/').at(-3);
+                list.find(channel => channel.id === id).exportData.metadata.enabled = false;
+                writes.push(`disable=${id}`);
+                if (id === first.id) await batch;
+                return '';
+            },
+        });
+        const cell = (channel: typeof first) => page.getByRole('gridcell', { name: channel.name, exact: true });
+        try {
+            await page.goto('/channels');
+            await cell(first).click();
+            await cell(overlap).click({ modifiers: ['ControlOrMeta'] });
+            await cell(peer).click({ modifiers: ['ControlOrMeta'] });
+            await page.getByRole('button', { name: 'Disable Channel', exact: true }).click();
+            await expect.poll(() => writes).toEqual(['disable=first']);
+
+            await cell(first).click({ modifiers: ['ControlOrMeta'] });
+            await cell(peer).click({ modifiers: ['ControlOrMeta'] });
+            await page.getByRole('button', { name: 'Edit Channel', exact: true }).click();
+            if (change === 'rename') await page.locator('.view-body input').first().fill('Renamed overlap');
+            else await page.getByRole('checkbox', { name: 'Enabled', exact: true }).check();
+            await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+            await expect.poll(() => readingBack).toBe(true);
+
+            releaseBatch();
+            await expect.poll(() => writes.at(-1)).toBe('disable=peer');
+            if (change === 'enable') {
+                await expect(warning(page)).toContainText(`${overlap.name}: The saved channel changed.`);
+                expect(writes).toEqual(['disable=first', 'save=true', 'disable=peer']);
+                expect(overlap.exportData.metadata.enabled).toBe(true);
+            } else {
+                expect(writes).toEqual(['disable=first', 'save=false', 'disable=overlap', 'disable=peer']);
+                await expect(warning(page)).toHaveCount(0);
+            }
+        } finally {
+            releaseReadback();
+            releaseBatch();
+        }
+    });
+}
+
 for (const settled of [false, true]) {
     test(`newer Enable follows a local Disable ${settled ? 'before its list refresh' : 'still in flight'}`, async ({ page }) => {
         const [first, target, peer] = ['first', 'target', 'peer'].map(id => makeChannel(id));

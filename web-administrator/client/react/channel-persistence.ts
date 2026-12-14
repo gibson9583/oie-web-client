@@ -9,6 +9,16 @@ import { parseMessageDocument } from '../core/message-xml.js';
 import { channelScripts, validateChannelScripts } from './channel-script-validation.js';
 import { channelDependencyState, persistLibraryAssociations, persistChannelDependencies } from '../core/channel-dependencies.js';
 
+export type ChannelEnabledIntent = {
+    batch: symbol;
+    enabled: boolean;
+    state: 'queued' | 'dispatched' | 'superseded-by-save';
+};
+
+// Batches can outlive their list view. A newer action can replace an intent
+// for one channel, and an accepted editor Enable can supersede a queued Disable.
+export const channelEnabledIntents = new Map<string, ChannelEnabledIntent>();
+
 /** UI continuations must stop quietly when their initiating session has ended. */
 export function channelSessionActive(): () => boolean {
     let assertSession: () => void;
@@ -67,8 +77,15 @@ export async function persistChannelModel(channel: any): Promise<boolean> {
     const assertSession = captureEngineSession();
     assertSession();
     const wasDisabled = isChannelDisabled(channel);
+    const pendingDisable = channelEnabledIntents.get(channel.id);
     let scriptWarnings: string[] = [];
     const saved = await saveChannelModel(channel, {
+        onEnableAccepted: () => {
+            // Use the intent seen when Save began so a newer list action still wins.
+            if (pendingDisable?.enabled === false && pendingDisable.state === 'queued') {
+                pendingDisable.state = 'superseded-by-save';
+            }
+        },
         validateScripts: async submitted => {
             const result = await validateChannelScripts(channelScripts(submitted), assertSession);
             if (result.errors.length) {

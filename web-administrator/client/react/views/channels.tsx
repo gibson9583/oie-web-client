@@ -34,7 +34,7 @@ import { isInvalidChannelPlaceholder } from '../../core/channel-xml.js';
 import { decodeChannelTemplates } from '../../core/oie.js';
 import { beginImportedChannelEdit, channelEditState, readOriginalInvalidChannels, updateChannelWithConflict } from '../../core/channel-save.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
-import { confirmChannelOverwrite, readSavedChannel } from '../channel-persistence.js';
+import { channelEnabledIntents, confirmChannelOverwrite, readSavedChannel, type ChannelEnabledIntent } from '../channel-persistence.js';
 import { channelScripts, channelScriptsMatch, validateChannelScripts } from '../channel-script-validation.js';
 import * as router from '../../core/router.js';
 import { getPref, setPrefs } from '../../core/prefs.js';
@@ -691,10 +691,6 @@ function channelEnableSnapshot(channel: any, sharedTags?: () => ReturnType<typeo
     };
 }
 
-// A batch can outlive the view that started it. A later action or an
-// authoritative list refresh can revoke its intent for an individual channel.
-const enabledIntents = new Map<string, symbol>();
-
 // Wait for a request already sent to the engine before sending another write
 // for the same channel in the same session.
 // Keep acknowledgements until the view displays a list requested after them.
@@ -1228,7 +1224,7 @@ export function ChannelsView() {
         const next = { ...dataRef.current };
         const denied = (result: any) => result.status === 'rejected' && [401, 403].includes(result.reason?.status);
         if (denied(channelResult)) {
-            enabledIntents.clear();
+            channelEnabledIntents.clear();
             next.channels = [];
             next.hasChannels = false;
             setSelected(new Set());
@@ -1256,8 +1252,8 @@ export function ChannelsView() {
             next.hasChannels = true;
             // Prune only when the authoritative channel request succeeded.
             const ids = new Set(nextChannels.map((c: any) => c.id));
-            for (const id of enabledIntents.keys()) {
-                if (!ids.has(id)) enabledIntents.delete(id);
+            for (const id of channelEnabledIntents.keys()) {
+                if (!ids.has(id)) channelEnabledIntents.delete(id);
             }
             setSelected(prev => {
                 const next = new Set([...prev].filter((id: any) => ids.has(id)));
@@ -1600,19 +1596,23 @@ export function ChannelsView() {
         const currentIds = new Set(dataRef.current.channels.map(channel => channel.id));
         let sharedTags: ReturnType<typeof sharedChannelTags> | undefined;
         const resolveTags = () => sharedTags ??= sharedChannelTags(dataRef.current.channels);
-        const targets = rows.filter(row => currentIds.has(row.id)).map(row => ({
-            row,
-            selected: enabled ? channelEnableSnapshot(row, resolveTags) : undefined,
-            priorWrite: enabled ? localEnabledWrite(row.id) : undefined
-        }));
-        const intent = Symbol();
+        const batch = Symbol();
+        const targets = rows.filter(row => currentIds.has(row.id)).map(row => {
+            const intent: ChannelEnabledIntent = { batch, enabled, state: 'queued' };
+            return {
+                row,
+                intent,
+                selected: enabled ? channelEnableSnapshot(row, resolveTags) : undefined,
+                priorWrite: enabled ? localEnabledWrite(row.id) : undefined
+            };
+        });
         // Claim the entire batch before awaiting validation or engine writes.
-        for (const { row } of targets) enabledIntents.set(row.id, intent);
-        const canActOn = (id: string) => enabledIntents.get(id) === intent && isCurrent();
+        for (const { row, intent } of targets) channelEnabledIntents.set(row.id, intent);
+        const canActOn = (id: string) => channelEnabledIntents.get(id)?.batch === batch && isCurrent();
         const canceled = new Error('The channel enable action is no longer current.');
         const skipped = new Map<string, string>();
         try {
-            for (const { row, selected, priorWrite } of targets) {
+            for (const { row, intent, selected, priorWrite } of targets) {
                 if (!isCurrent()) return;
                 if (!canActOn(row.id)) continue;
                 try {
@@ -1627,6 +1627,11 @@ export function ChannelsView() {
                         });
                         if (!canActOn(row.id)) continue;
                     }
+                    if (intent.state === 'superseded-by-save') {
+                        skipped.set(row.id, `${row.name}: The saved channel changed. Try disabling it again.`);
+                        continue;
+                    }
+                    intent.state = 'dispatched';
                     const write = { request: api.channels.setEnabled(row.id, enabled), assertSession, enabled, acknowledged: false };
                     enabledWrites.set(row.id, write);
                     try {
@@ -1644,11 +1649,11 @@ export function ChannelsView() {
             }
             if (!isCurrent()) return;
             const problems = [...skipped].filter(([id]) => canActOn(id)).map(([, message]) => message);
-            if (problems.length) toast(`Could not enable these channels.\n${problems.join('\n')}`, 'warn');
+            if (problems.length) toast(`Could not ${enabled ? 'enable' : 'disable'} these channels.\n${problems.join('\n')}`, 'warn');
             platform.events.emit('channels:changed');
         } finally {
             for (const { row } of targets) {
-                if (enabledIntents.get(row.id) === intent) enabledIntents.delete(row.id);
+                if (channelEnabledIntents.get(row.id)?.batch === batch) channelEnabledIntents.delete(row.id);
             }
         }
     }

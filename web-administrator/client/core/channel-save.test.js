@@ -129,9 +129,14 @@ for (const isNew of [false, true]) {
     server = isNew ? null : { ...original(), properties: metadataProperties(['TYPE', 'STRING']) };
     const edit = isNew ? { id: 'new-metadata', name: 'New metadata', revision: 0 } : await loadChannelForEdit('one');
     if (isNew) channelEditState(edit, true);
-    edit.properties = metadataProperties(['TYPE', 'NUMBER'], ['TYPE', 'STRING']);
     const before = writes.length;
-    const options = { ...allow, confirmMetaDataLoss: async () => assert.fail('duplicate columns cannot be confirmed') };
+    const options = { ...allow, confirmMetaDataLoss: async () => assert.fail('invalid columns cannot be confirmed') };
+    for (const name of ['', '   ']) {
+        edit.properties = metadataProperties(['TYPE', 'STRING'], [name, 'STRING']);
+        await assert.rejects(saveChannelModel(edit, options), /metadata column names cannot be blank/);
+        assert.equal(writes.length, before, 'blank names must prevent both updates and creates');
+    }
+    edit.properties = metadataProperties(['TYPE', 'NUMBER'], ['TYPE', 'STRING']);
     await assert.rejects(saveChannelModel(edit, options), /Rename or remove the duplicate "TYPE"/);
     assert.equal(writes.length, before, 'duplicate metadata columns must prevent both updates and creates');
     edit.properties = metadataProperties(['OTHER', 'NUMBER'], ['TYPE', 'STRING']);
@@ -428,6 +433,47 @@ for (const mode of ['engine version', 'older connector', 'wrong root version', '
     assert.deepEqual(attempts.map(write => write.submitted.sourceConnector.properties['@version']), ['4.6.0', '4.6.0']);
 }
 
+// Compare the submitted connector with the form persisted by the release serializers.
+const list = { '@class': 'java.util.ArrayList' };
+const variables = { mapVariables: { ...list, string: ['a', 'b'] } };
+const writer = 'vm.VmDispatcherProperties';
+const sender = 'http.HttpDispatcherProperties';
+for (const [type, submitted, persisted, enable, version = '4.7.0'] of [
+    [writer, variables, { mapVariables: { string: ['a', 'b'] } }, true, '4.6.0'],
+    ['http.HttpReceiverProperties', { staticResources: list }, { staticResources: '' }, true],
+    ['smtp.SmtpDispatcherProperties', { attachments: list }, { attachments: '' }, true],
+    ['ws.WebServiceDispatcherProperties', { attachmentNames: list, attachmentContents: list, attachmentTypes: list },
+        { attachmentNames: '', attachmentContents: '', attachmentTypes: '' }, true],
+    [sender, {}, { overrideLocalBinding: false }, true],
+    [sender, {}, { overrideLocalBinding: false }, false, '4.6.0'],
+    [sender, {}, { overrideLocalBinding: true }, false],
+    [sender, {}, { overrideLocalBinding: false, localAddress: '127.0.0.1' }, false],
+    [writer, variables, { mapVariables: { string: ['b', 'a'] } }, false],
+    [writer, { mapVariables: list }, {}, false],
+    [writer, { mapVariables: { '@class': 'java.util.LinkedList' } }, { mapVariables: '' }, false],
+    [writer, { other: list }, { other: '' }, false],
+    ['other.Properties', { mapVariables: list }, { mapVariables: '' }, false]
+]) {
+    server = { ...original(), '@version': version };
+    const edit = await loadChannelForEdit('one');
+    const properties = { '@class': 'com.mirth.connect.connectors.' + type, ...submitted };
+    const source = type === 'http.HttpReceiverProperties';
+    const connector = channel => source ? channel.sourceConnector : channel.destinationConnectors.connector;
+    if (source) edit.sourceConnector = { properties };
+    else edit.destinationConnectors = { connector: { properties } };
+    edit.exportData.metadata.enabled = false;
+    const before = writes.length;
+    loseAfterWrite = true;
+    await assert.rejects(saveChannelModel(edit, scriptSave), /lost create response/);
+    loseAfterWrite = false;
+    connector(server).properties = { '@class': properties['@class'], ...persisted };
+    edit.exportData.metadata.enabled = true;
+    assert.equal(await saveChannelModel(edit, scriptSave), true);
+    const attempts = writes.slice(before).map(write => write.submitted);
+    assert.deepEqual(attempts.map(channel => channel.exportData.metadata.enabled), [false, enable], type + ' ' + version);
+    assert.deepEqual(connector(attempts[1]).properties, connector(attempts[0]).properties, 'comparison must not change the payload');
+}
+
 for (const mode of ['explicit check', 'script-only retry', 'later save by another user']) {
     const imported = { ...original(), revision: 0, deployScript: invalidScript };
     beginImportedChannelEdit(imported);
@@ -505,15 +551,23 @@ for (const editAfterFailure of [false, true]) {
     if (editAfterFailure) assert.deepEqual(server.properties, interrupted.properties, 'later metadata edits survive recovery');
 }
 
-for (const mode of ['explicit check', 'untouched', 'remote disable']) {
+for (const mode of ['explicit check', 'untouched', 'remote disable', 'different list']) {
     server = null;
-    const interrupted = { id: 'interrupted', name: 'Interrupted creation', revision: 0,
+    const interrupted = { id: 'interrupted', name: 'Interrupted creation', revision: 0, '@version': '4.7.0',
+        destinationConnectors: { connector: { properties: { '@class': 'com.mirth.connect.connectors.vm.VmDispatcherProperties', ...variables } } },
         exportData: { metadata: { enabled: mode === 'remote disable', pruningSettings: { pruneMetaDataDays: 30 } } } };
     channelEditState(interrupted, true);
     const before = writes.length;
     loseAfterWrite = true;
     await assert.rejects(saveChannelModel(interrupted, scriptSave), /lost create response/);
     loseAfterWrite = false;
+    server.destinationConnectors.connector.properties.mapVariables = { string: mode === 'different list' ? ['a'] : ['a', 'b'] };
+    if (mode === 'different list') {
+        interrupted.exportData.metadata.enabled = true;
+        await assert.rejects(saveChannelModel(interrupted, scriptSave), /interrupted creation could not be verified/);
+        assert.equal(writes.length, before + 1);
+        continue;
+    }
     server.exportData.metadata.enabled = false;
     server.exportData.metadata.pruningSettings.pruneErroredMessages = false;
     server.exportData.channelTags = server.exportData.dependencyIds = server.exportData.dependentIds = '';
