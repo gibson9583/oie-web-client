@@ -2016,6 +2016,18 @@ function openAdvancedSearch({ channelId, connectors, metaDataColumns, adv, onApp
 
 type ReprocessTarget = { messageId: string | number; metaDataId: number } | { total: number; params: QueryParams };
 
+async function loadReprocessDestinations(channelId: string, assertCurrent: () => void) {
+    try {
+        return await loadDeployedConnectors(channelId);
+    } catch (e) {
+        assertCurrent();
+        if (!(e instanceof ApiError) || e.status !== 403) throw e;
+        // Dashboard access is independent of reprocessing permission.
+        // Only trust a saved definition that matches the deployment.
+        return permittedDeploymentDestinations(channelId);
+    }
+}
+
 /* Shared "Reprocessing Options" dialog (Swing ReprocessMessagesDialog) — used
    for both a single message and the whole result set. Overwrite checkbox +
    a "reprocess through the following destinations" table with Select All /
@@ -2081,6 +2093,7 @@ function reprocessDialog({ channelId, target, connectors, notice, originalOnly, 
                     const checked = destRows.filter(r => r.input.checked).map(r => r.metaDataId);
                     const filterDestinations = checked.length !== destRows.length || (selectedMetaDataId > 0 && !explicitlySelectedAll);
                     const metaDataIds = filterDestinations ? checked : [];
+                    const replace = overwrite.input.checked;
                     // The REPROCESSALL confirmation is gated on the
                     // "Reprocess/remove messages confirmation" preference.
                     if (isResults && getPref('confirmReprocessRemove') !== false) {
@@ -2096,17 +2109,25 @@ function reprocessDialog({ channelId, target, connectors, notice, originalOnly, 
                     try {
                         assertSession();
                         assertCurrent();
+                        if (replace && metaDataIds.length) {
+                            // The engine deletes history for every explicit ID, even if the destination has been undeployed.
+                            const deployed = await loadReprocessDestinations(channelId, assertCurrent);
+                            assertCurrent();
+                            if (!metaDataIds.every(id => deployed?.some(c => c.metaDataId === id))) {
+                                throw new Error('The selected destinations could not be verified. Reopen Reprocessing Options to refresh the destination list.');
+                            }
+                        }
                         if (isResults) {
                             // Reprocessing a whole result set runs as long as the
                             // engine needs — no client ceiling (timeoutMs: null).
                             await api.post(`/channels/${channelId}/messages/_reprocess`, null, {
-                                params: { ...target.params, replace: overwrite.input.checked, filterDestinations, metaDataId: metaDataIds },
+                                params: { ...target.params, replace, filterDestinations, metaDataId: metaDataIds },
                                 timeoutMs: null
                             });
                             assertSession();
                             toast('Reprocess task submitted');
                         } else {
-                            await api.messages.reprocess(channelId, target.messageId, overwrite.input.checked, filterDestinations, metaDataIds);
+                            await api.messages.reprocess(channelId, target.messageId, replace, filterDestinations, metaDataIds);
                             assertSession();
                             toast('Reprocess task sent');
                         }
@@ -3382,22 +3403,12 @@ export function MessagesView({ params, query }: any) {
                 target = { total: await ensureTotal(snapshot), params: snapshot.result.params };
                 assertResult = snapshot.assertCurrent;
             }
-            if (!current()) return;
-
-            let deployed;
-            try {
-                deployed = await loadDeployedConnectors(channelId);
-            } catch (e) {
-                if (!current()) return;
-                if (!(e instanceof ApiError) || e.status !== 403) throw e;
-                // Dashboard access is independent of reprocessing permission.
-                // Only trust a saved definition that matches the deployment.
-                deployed = await permittedDeploymentDestinations(channelId);
-            }
             const assertCurrent = () => {
                 if (!current()) throw new Error('Message selection changed. Reopen Reprocessing Options.');
                 assertResult?.();
             };
+            assertCurrent();
+            let deployed = await loadReprocessDestinations(channelId, assertCurrent);
             assertCurrent();
             const originalOnly = !deployed && selectedMetaDataId > 0;
             let notice;

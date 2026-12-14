@@ -6,6 +6,7 @@ const channelId = 'c-started';
 const messageId = '12345';
 const messagesPath = `/channels/${channelId}/messages`;
 const reprocessPath = `${messagesPath}/${messageId}/_reprocess`;
+const overwriteLabel = 'Overwrite existing messages and update statistics';
 const entries = [
     { int: 0, string: 'Source' },
     { int: 2, string: 'Succeeded Sender' },
@@ -27,15 +28,17 @@ function status(connectors = entries) {
 }
 
 async function browse(page: Page, saved = entries, deployment: unknown = status(), summary: unknown = { __status: 403 }) {
+    let writes = 0;
     await mockEngine(page, {
         [`GET ${messagesPath}`]: { list: { message } },
         [`GET ${messagesPath}/${messageId}`]: message,
         [`GET /channels/${channelId}/connectorNames`]: { map: { entry: saved } },
         [`GET /channels/${channelId}/status`]: deployment,
         'POST /channels/_getSummary': summary,
-        [`POST ${reprocessPath}`]: '',
+        [`POST ${reprocessPath}`]: () => { writes++; return ''; },
     });
     await page.goto(`/messages/${channelId}`);
+    return () => writes;
 }
 
 async function reprocess(page: Page, action = 'destination task') {
@@ -50,11 +53,12 @@ async function reprocess(page: Page, action = 'destination task') {
     return page.getByRole('dialog', { name: 'Reprocessing Options' });
 }
 
-async function expectReplay(page: Page, ids: string[] | 'all') {
+async function expectReplay(page: Page, ids: string[] | 'all', replace = false) {
     const request = page.waitForRequest(req =>
         req.method() === 'POST' && new URL(req.url()).pathname === `/api${reprocessPath}`);
     await page.getByRole('dialog', { name: 'Reprocessing Options' }).getByRole('button', { name: 'OK', exact: true }).click();
     const params = new URL((await request).url()).searchParams;
+    expect(params.get('replace')).toBe(String(replace));
     expect(params.get('filterDestinations')).toBe(String(ids !== 'all'));
     expect(params.getAll('metaDataId')).toEqual(ids === 'all' ? [] : ids);
 }
@@ -69,7 +73,9 @@ for (const action of ['destination task', 'destination row menu', 'source task',
         await expect(dialog.getByRole('row', { name: 'Succeeded Sender' }).getByRole('checkbox')).toBeChecked({ checked: source });
         const selectAll = action === 'destination task with Select All';
         if (selectAll) await dialog.getByText('Select All', { exact: true }).click();
-        await expectReplay(page, source || selectAll ? 'all' : ['7']);
+        const all = source || selectAll;
+        if (all) await dialog.getByRole('checkbox', { name: overwriteLabel }).check();
+        await expectReplay(page, all ? 'all' : ['7'], all);
     });
 }
 
@@ -95,10 +101,13 @@ test('without dashboard access a matching channel revision supplies the destinat
             <connector><metaDataId>2</metaDataId><name>Succeeded Sender</name><enabled>true</enabled></connector>
             <connector><metaDataId>7</metaDataId><name>Failed Sender</name><enabled>true</enabled></connector>
         </destinationConnectors></channel></channelStatus></channelSummary></list>`;
-    await browse(page, entries, { __status: 403 }, summary);
+    let summaryReads = 0;
+    await browse(page, entries, { __status: 403 }, () => { summaryReads++; return summary; });
     const dialog = await reprocess(page);
     await expect(dialog.getByRole('row', { name: 'Succeeded Sender' }).getByRole('checkbox')).not.toBeChecked();
-    await expectReplay(page, ['7']);
+    await dialog.getByRole('checkbox', { name: overwriteLabel }).check();
+    await expectReplay(page, ['7'], true);
+    expect(summaryReads).toBe(2);
 });
 
 test('an undeployed destination starts with no destinations selected', async ({ page }) => {
@@ -106,15 +115,70 @@ test('an undeployed destination starts with no destinations selected', async ({ 
     const dialog = await reprocess(page);
     await expect(dialog).toContainText('no longer deployed');
     await expect(dialog.getByRole('row', { name: 'Succeeded Sender' }).getByRole('checkbox')).not.toBeChecked();
-    await expectReplay(page, []);
+    await dialog.getByRole('checkbox', { name: overwriteLabel }).check();
+    await expectReplay(page, [], true);
 });
 
-test('replay without dashboard or channel access stays scoped to the original ID', async ({ page }) => {
-    await browse(page, entries.filter(row => row.int !== 7), { __status: 403 });
+test('without deployment access only a non-overwriting replay may use the original ID', async ({ page }) => {
+    // RBAC denies dashboard status and the channel summary endpoint returns an empty list.
+    const replayCount = await browse(page, entries.filter(row => row.int !== 7), { __status: 403 }, '<list/>');
     const dialog = await reprocess(page);
     await expect(dialog).toContainText('Deployment status is unavailable');
     await expect(dialog.getByText('Select All', { exact: true })).toHaveCount(0);
+    const overwrite = dialog.getByRole('checkbox', { name: overwriteLabel });
+    await overwrite.check();
+    await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+    const error = page.getByRole('dialog', { name: 'Error', exact: true });
+    await expect(error).toContainText('The selected destinations could not be verified');
+    expect(replayCount()).toBe(0);
+    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await overwrite.uncheck();
     await expectReplay(page, ['7']);
+});
+
+for (const statusUnavailable of [false, true]) {
+    test(`overwrite stops when ${statusUnavailable ? 'the status lookup fails' : 'the destination is removed'} after the dialog opens`, async ({ page }) => {
+        const remaining = status(entries.filter(row => row.int !== 7));
+        let deployment: unknown = status();
+        const replayCount = await browse(page, entries, () => deployment);
+        const dialog = await reprocess(page);
+        const removed = dialog.getByRole('row', { name: 'Failed Sender' }).getByRole('checkbox');
+        await expect(removed).toBeChecked();
+        await dialog.getByRole('checkbox', { name: overwriteLabel }).check();
+        deployment = statusUnavailable ? { __status: 503 } : remaining;
+        await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+        const error = page.getByRole('dialog', { name: 'Error', exact: true });
+        await expect(error).toContainText('Reprocess failed');
+        expect(replayCount()).toBe(0);
+        await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+
+        deployment = remaining;
+        await removed.uncheck();
+        await dialog.getByRole('row', { name: 'Succeeded Sender' }).getByRole('checkbox').check();
+        await expectReplay(page, ['2'], true);
+    });
+}
+
+test('selection changes during overwrite validation prevent submission', async ({ page }) => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let reads = 0;
+    const replayCount = await browse(page, entries, async () => {
+        if (++reads === 2) await gate;
+        return status();
+    });
+    try {
+        const dialog = await reprocess(page);
+        await dialog.getByRole('checkbox', { name: overwriteLabel }).check();
+        await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+        await expect.poll(() => reads).toBe(2);
+        await page.getByRole('cell', { name: messageId, exact: true, includeHidden: true }).evaluate(cell => (cell as HTMLElement).click());
+        release();
+        await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText('Message selection changed');
+        expect(replayCount()).toBe(0);
+    } finally {
+        release();
+    }
 });
 
 test('failed deployment lookup stops replay and a retry loads fresh destinations', async ({ page }) => {
