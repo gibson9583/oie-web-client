@@ -3,7 +3,7 @@ import { channelDraftFromXml } from './channel-draft-xml.js';
 import { isInvalidChannelPlaceholder } from './channel-xml.js';
 import { parseMessageDocument } from './message-xml.js';
 import { toXStreamXml } from './xstream-xml.js';
-import { encodeChannelTemplates } from './oie.js';
+import { encodeChannelTemplates, validateChannelStorageQueues } from './oie.js';
 import { captureEngineSession } from './engine-fetch.js';
 import { compareVersions } from './import-guard.js';
 import { normalizeChannelDataTypeArrays } from './datatype-arrays.js';
@@ -435,6 +435,8 @@ export async function saveChannelModel(channel: any, options: {
         if (conflict && !savedByUser(current, options.userId) && !await confirm(options.confirmConflict())) return false;
         const original = state.baseline ? JSON.parse(state.baseline) : null;
         const submitted = clone(channel);
+        const queueProblems = validateChannelStorageQueues(submitted);
+        if (queueProblems.length) throw new Error(queueProblems.join('\n'));
         const columnNames = new Set<string>();
         for (const column of metaDataColumns(submitted)) {
             const name = column?.name;

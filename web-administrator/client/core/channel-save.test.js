@@ -103,6 +103,24 @@ const checkpointWrites = writes.length;
 await saveChannelModel(draft, { ...allow, skipUnchanged: true });
 assert.equal(writes.length, checkpointWrites, 'retrying a later stage must not save the accepted channel again');
 
+for (const creating of [false, true]) {
+    const queued = { ...original(), properties: { messageStorageMode: 'DISABLED' },
+        sourceConnector: { properties: { sourceConnectorProperties: { respondAfterProcessing: false } } },
+        destinationConnectors: { connector: { name: 'Archive', enabled: false,
+            properties: { destinationConnectorProperties: { queueEnabled: true } } } }
+    };
+    server = creating ? null : queued;
+    const edit = creating ? queued : await loadChannelForEdit(queued.id);
+    if (creating) channelEditState(edit, true);
+    const before = writes.length;
+    await assert.rejects(saveChannelModel(edit, { ...allow, skipUnchanged: true }),
+        /Disable source connector queueing[\s\S]*Disable destination queueing/);
+    assert.equal(writes.length, before, 'even an unchanged invalid model cannot report a successful save');
+    edit.properties.messageStorageMode = 'DEVELOPMENT';
+    assert.equal(await saveChannelModel(edit, allow), true);
+    assert.equal(writes.length, before + 1);
+}
+
 const metadataProperties = (...columns) => ({ metaDataColumns: {
     metaDataColumn: columns.map(([name, type]) => ({ name, type, mappingName: name.toLowerCase() }))
 } });

@@ -2150,10 +2150,8 @@ function MappingsRail({ onInsert, dragRef, mappings }: any) {
     );
 }
 
-function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef, destTasksRef, onTasksChange, gotoElements, initialDestinationId }: any) {
-    const mountedRef = useRef(true);
-    const importingRef = useRef(false);
-    useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef, destTasksRef, onTasksChange,
+    gotoElements, initialDestinationId, runConnectorImport }: any) {
     // Selection lives in the ref (execution-time reads); the state twin only
     // drives re-renders.
     const [, setSelectedIdState] = useState<any>(initialDestinationId ?? null);
@@ -2237,26 +2235,13 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
         refresh();
     }
 
-    async function importConnector() {
-        if (importingRef.current) return;
-        const isCurrent = channelSessionActive();
-        const active = () => isCurrent() && mountedRef.current && store.getState('editingChannel') === channel;
-        if (!active()) return;
-        importingRef.current = true;
-        try {
-            const file = await pickFile('.xml,.json');
-            if (!file || !active()) return;
-            const imported = await prepareConnectorImport(file.content, 'DESTINATION', version);
-            if (!active()) return;
+    function importConnector() {
+        return runConnectorImport('DESTINATION', (imported: any) => {
             const metaDataId = appendImportedDestination(channel, imported, type => importDataTypeDefaults(type, version));
             setSelectedId(metaDataId);
             markDirty();
             refresh();
-        } catch (error: any) {
-            if (active()) toast(`Import failed: ${error.message}`, 'error');
-        } finally {
-            importingRef.current = false;
-        }
+        });
     }
 
     async function exportConnector() {
@@ -2610,12 +2595,16 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     const [activeTab, setActiveTabState] = useState<string>(setup.origin?.tab ?? 'Summary');
     const activeTabRef = useRef(activeTab);
     const mountedRef = useRef(true);
-    const sourceImportingRef = useRef(false);
-    useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+    const connectorImportRef = useRef<(() => boolean) | null>(null);
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => { mountedRef.current = false; connectorImportRef.current = null; };
+    }, []);
     const isEditorActive = () => mountedRef.current && store.getState('editingChannel') === channel;
     const [sourceImportRevision, bumpSourceImportRevision] = useReducer((revision: number) => revision + 1, 0);
     const setActiveTab = (label: string) => {
         setup.origin = undefined;
+        if (label !== activeTabRef.current) connectorImportRef.current = null;
         activeTabRef.current = label;
         setActiveTabState(label);
         onTasksChange();
@@ -2671,28 +2660,34 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         return engineTypesPromiseRef.current;
     }, []);
 
-    async function importSourceConnector() {
-        if (sourceImportingRef.current) return;
-        const isCurrent = channelSessionActive();
-        const active = () => isCurrent() && mountedRef.current && activeTabRef.current === 'Source' && store.getState('editingChannel') === channel;
-        if (!active()) return;
-        sourceImportingRef.current = true;
+    async function runConnectorImport(mode: 'SOURCE' | 'DESTINATION', apply: (imported: any) => void) {
+        const sessionActive = channelSessionActive();
+        const tab = mode === 'SOURCE' ? 'Source' : 'Destinations';
+        const isCurrent = () => sessionActive() && isEditorActive() && activeTabRef.current === tab;
+        if (!isCurrent() || connectorImportRef.current?.() || store.getState('editorSave')) return;
+        const active = (): boolean => connectorImportRef.current === active && isCurrent();
+        connectorImportRef.current = active;
         try {
             const file = await pickFile('.xml,.json');
             if (!file || !active()) return;
-            const imported = await prepareConnectorImport(file.content, 'SOURCE', version);
-            if (!active()) return;
+            const imported = await prepareConnectorImport(file.content, mode, version);
+            if (active()) apply(imported);
+        } catch (error: any) {
+            if (active()) toast(`Import failed: ${error.message}`, 'error');
+        } finally {
+            if (connectorImportRef.current === active) connectorImportRef.current = null;
+        }
+    }
+
+    function importSourceConnector() {
+        return runConnectorImport('SOURCE', imported => {
             imported.metaDataId = 0;
             alignDestinationTypes(channel, imported.transformer.outboundDataType, type => importDataTypeDefaults(type, version));
             channel.sourceConnector = imported;
             updateImportedAttachmentHandler(channel, imported.transformer.inboundDataType);
             bumpSourceImportRevision();
             markDirty();
-        } catch (error: any) {
-            if (active()) toast(`Import failed: ${error.message}`, 'error');
-        } finally {
-            sourceImportingRef.current = false;
-        }
+        });
     }
 
     /* ---- validation + save flow ---- */
@@ -2762,7 +2757,16 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         }
     }
 
-    function save() { return withEditorSave(saveUnlocked); }
+    function warnIfImportPending() {
+        if (!connectorImportRef.current?.()) return false;
+        toast('Wait for the connector import to finish, then try again.', 'warn');
+        return true;
+    }
+
+    async function save() {
+        if (!isEditorActive() || warnIfImportPending()) return false;
+        return withEditorSave(saveUnlocked);
+    }
 
     async function saveUnlocked() {
         const isCurrent = channelSessionActive();
@@ -2811,7 +2815,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     async function deploy() {
         const sessionActive = channelSessionActive();
         const isCurrent = () => sessionActive() && isEditorActive();
-        if (!isCurrent()) return;
+        if (!isCurrent() || warnIfImportPending()) return;
         // Match the Swing channel-view deploy (Frame.doDeployFromChannelView):
         // unsaved changes prompt to save-and-deploy; otherwise a plain confirm.
         if (isDirty()) {
@@ -2828,7 +2832,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
             const confirmed = await confirmDialog('Deploy Channel', `Deploy ${describeTargets('channel', [channel])}?`, { okLabel: 'Deploy' });
             if (!isCurrent() || !confirmed) return;
         }
-        if (!isCurrent() || warnIfChannelDisabled(channel)) return;
+        if (!isCurrent() || warnIfImportPending() || warnIfChannelDisabled(channel)) return;
         try {
             const deployed = await withEditorSave(() => deploySavedChannel(channel.id, isCurrent), 'Deploying channel…');
             if (!deployed || !isCurrent()) return;
@@ -2955,7 +2959,9 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
 
     /* ---- task surface ---- */
 
-    const debugDeploy = () => openDebugDeployModal(channel, save, isEditorActive);
+    const debugDeploy = () => {
+        if (!warnIfImportPending()) openDebugDeployModal(channel, save, isEditorActive);
+    };
     actionsRef.current = { save, validateConnector, validateChannelScripts, deploy, openDebugDeployModal: debugDeploy, exportChannel };
     apiRef.current = {
         taskState: () => ({
@@ -2996,7 +3002,8 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     } else if (activeTab === 'Destinations') {
         body = <DestinationsTab key="Destinations" channel={channel} version={version} engineTypes={engineTypes}
             markDirty={markDirty} actionsRef={actionsRef} destTasksRef={destTasksRef}
-            onTasksChange={onTasksChange} gotoElements={gotoElements} initialDestinationId={setup.origin?.destinationId} />;
+            onTasksChange={onTasksChange} gotoElements={gotoElements} initialDestinationId={setup.origin?.destinationId}
+            runConnectorImport={runConnectorImport} />;
     } else if (activeTab === 'Scripts') {
         body = <ScriptsTab key="Scripts" channel={channel} markDirty={markDirty} />;
     } else {
