@@ -1,7 +1,7 @@
 import api from './api.js';
 import { channelDraftFromXml } from './channel-draft-xml.js';
-import { isInvalidChannelPlaceholder } from './channel-xml.js';
-import { parseMessageDocument } from './message-xml.js';
+import { channelScalar, isInvalidChannelPlaceholder } from './channel-xml.js';
+import { parseMessageDocument, readXStreamElement } from './message-xml.js';
 import { toXStreamXml } from './xstream-xml.js';
 import { encodeChannelTemplates, validateChannelStorageQueues } from './oie.js';
 import { captureEngineSession } from './engine-fetch.js';
@@ -13,6 +13,7 @@ type EditState = {
     isNew: boolean; baseline: string | null; workingBaseline: string | null; saving: boolean; creationAttempts?: any[];
     imported?: boolean; serialize?: (submitted: any) => string; savedSnapshot?: string | object; savedAsInvalid?: boolean;
     initialMetaDataColumns?: MetaDataColumn[];
+    invalidMetaDataColumns?: MetaDataColumn[];
     savedScriptIssue?: 'invalid' | 'unavailable';
     interruptedDisabledUpdate?: { submitted: any; previous: any; assertSession: () => void };
 };
@@ -94,18 +95,24 @@ function fingerprint(channel: any): string {
 async function readEditorChannel(id: string) {
     let xml: string | undefined;
     const model = await api.channels.get(id, value => { xml = value; });
-    if (model && xml && /\sreference\s*=/.test(xml)) {
+    if (model && xml && (model.nextMetaDataId === 1 || /\sreference\s*=/.test(xml))) {
         const element = parseMessageDocument(xml).documentElement;
-        if (element.querySelector('[reference]')) return { ...channelDraftFromXml(element), xml };
+        if (isInvalidChannelPlaceholder(element)) return { model, xml, placeholder: element, serialize: undefined };
+        if (element.querySelector('[reference]')) return { ...channelDraftFromXml(element), xml, placeholder: undefined };
     }
-    return { model, xml, serialize: undefined };
+    return { model, xml, placeholder: undefined, serialize: undefined };
 }
 
 export async function loadChannelForEdit(id: string): Promise<any> {
-    const { model: channel, xml, serialize } = await readEditorChannel(id);
+    const assertSession = captureEngineSession();
+    const { model: channel, xml, placeholder, serialize } = await readEditorChannel(id);
+    assertSession();
     if (!channel || channel.id !== id) throw new Error(`Channel ${id} was not found.`);
+    const invalidMetaDataColumns = placeholder ? await readInvalidMetaDataColumns(placeholder, assertSession) : undefined;
+    assertSession();
     const baseline = fingerprint(channel);
-    sessions.set(channel, { isNew: false, baseline, workingBaseline: baseline, saving: false, serialize, savedSnapshot: xml ?? clone(channel) });
+    sessions.set(channel, { isNew: false, baseline, workingBaseline: baseline, saving: false, serialize,
+        invalidMetaDataColumns, savedSnapshot: xml ?? clone(channel) });
     return channel;
 }
 
@@ -137,6 +144,7 @@ export function metaDataColumns(channel: any): MetaDataColumn[] {
 /** Read a detached copy so edits and tab remounts cannot move the saved baseline. */
 export function savedMetaDataColumns(channel: object): MetaDataColumn[] {
     const state = sessions.get(channel);
+    if (state?.invalidMetaDataColumns) return clone(state.invalidMetaDataColumns);
     if (state?.savedAsInvalid && state.savedSnapshot) {
         const snapshot = typeof state.savedSnapshot === 'string'
             ? channelDraftFromXml(parseMessageDocument(state.savedSnapshot).documentElement).model
@@ -193,6 +201,37 @@ export async function readOriginalInvalidChannels(placeholders: Element[], asser
     }
     if (matches.size !== placeholders.length) throw incomplete();
     return matches;
+}
+
+async function readInvalidMetaDataColumns(placeholder: Element, assertSession: () => void): Promise<MetaDataColumn[]> {
+    assertSession();
+    try {
+        const originals = await readOriginalInvalidChannels([placeholder], assertSession);
+        const original = originals.get(placeholder)!;
+        const properties = original.querySelectorAll(':scope > properties');
+        const schemas = properties[0]?.querySelectorAll(':scope > metaDataColumns');
+        // An explicit empty list is valid. Missing fields and unresolved references
+        // cannot establish that a disconnected channel had no saved columns.
+        if (isInvalidChannelPlaceholder(original) || properties.length !== 1 || schemas?.length !== 1
+            || original.hasAttribute('reference') || properties[0].hasAttribute('reference')) throw new Error('Missing metadata schema.');
+        const schema = schemas[0];
+        if (schema.hasAttribute('reference') || schema.querySelector('[reference]')
+            || Array.from(schema.childNodes).some(node => (node.nodeType === 3 || node.nodeType === 4) && node.textContent?.trim())) {
+            throw new Error('Unreadable metadata schema.');
+        }
+        return Array.from(schema.children, element => {
+            const column = readXStreamElement(element, channelScalar) as MetaDataColumn;
+            if (element.tagName !== 'metaDataColumn' || typeof column?.name !== 'string' || !column.name.trim()
+                || !['STRING', 'NUMBER', 'BOOLEAN', 'TIMESTAMP'].includes(column.type ?? '')
+                || (column.mappingName !== undefined && typeof column.mappingName !== 'string')) {
+                throw new Error('Unreadable metadata column.');
+            }
+            return column;
+        });
+    } catch (cause) {
+        assertSession();
+        throw new Error('Cannot verify the original custom metadata columns for this invalid channel. Refresh and try again.', { cause });
+    }
 }
 
 async function matchesInvalidSave(placeholder: Element, stamp: number, userId: number | undefined, assertSession: () => void) {
@@ -277,9 +316,6 @@ function channelContent(channel: any, engineVersion?: string): string {
     delete content.exportData;
     delete content.revision;
     delete content.lastModified;
-    const sourceVersion = content['@version'];
-    const migrated = typeof sourceVersion === 'string' && typeof engineVersion === 'string'
-        && compareVersions(sourceVersion, engineVersion) < 0;
     // A number or boolean in a form and the equivalent XML text represent the
     // same element. Keep distinct spellings and line endings in Java Strings.
     // Arrays repeat child elements, so [] emits no child. Null is an empty element.
@@ -291,8 +327,9 @@ function channelContent(channel: any, engineVersion?: string): string {
                 .filter(([key, node]) => !(key === '$' && (node == null || node === ''))
                     && (!Array.isArray(node) || node.length > 0))
                 .map(([key, node]) => {
-                    // MigratableConverter stamps the connected engine's version on readback.
-                    if (migrated && key === '@version' && node === sourceVersion) return [key, engineVersion];
+                    // MigratableConverter stamps each node, including older connectors in a current channel.
+                    if (key === '@version' && engineVersion && typeof node === 'string'
+                        && /^\d+(?:\.\d+)*$/.test(node) && compareVersions(node, engineVersion) < 0) return [key, engineVersion];
                     return [key, key.startsWith('@') && node == null ? node : wireElements(node)];
                 });
             if (entries.length === 1 && entries[0][0] === '$') return entries[0][1];
@@ -323,12 +360,13 @@ function matchesSavedAttempt(saved: any, submitted: any, engineVersion?: string)
 function matchesDisabledMetadata(saved: any, submitted: any): boolean {
     const actual = saved.exportData?.metadata;
     const expected = submitted.exportData?.metadata;
-    // XStream may add the engine's default pruning flags on readback.
+    // A missing settings object gets the engine default (archive enabled).
+    // Inside a supplied object, XStream leaves omitted primitive flags false.
     const pruning = (metadata: any) => {
         const settings = metadata?.pruningSettings;
         return JSON.stringify([
             String(settings?.pruneMetaDataDays ?? ''), String(settings?.pruneContentDays ?? ''),
-            String(settings?.archiveEnabled ?? true), String(settings?.pruneErroredMessages ?? false)
+            String(settings?.archiveEnabled ?? (settings == null)), String(settings?.pruneErroredMessages ?? false)
         ]);
     };
     return isChannelDisabled(saved) && isChannelDisabled(submitted)
@@ -362,9 +400,11 @@ export async function saveChannelModel(channel: any, options: {
         let current: any = null;
         let verifiedDisabledSave: string | undefined;
         let currentXml: string | undefined;
+        let currentPlaceholder: Element | undefined;
         const readCurrent = async () => {
             const result = await readEditorChannel(channel.id);
             currentXml = result.xml;
+            currentPlaceholder = result.placeholder;
             return result.model;
         };
         const readCurrentIfPresent = async () => {
@@ -374,17 +414,19 @@ export async function saveChannelModel(channel: any, options: {
                 return null;
             }
         };
+        const savedChannelChanged = () => new Error('The saved channel changed while preparing to save. Save again to review the latest changes.');
         const verifySavedChannel = async (approved: string | undefined) => {
             // Validation, consent and tag lookup can outlast an engine edit.
             assertSession();
-            const { model: latest } = await readEditorChannel(channel.id).catch((cause: unknown) => {
+            const result = await readEditorChannel(channel.id).catch((cause: unknown) => {
                 assertSession();
                 throw new Error('Could not verify the saved channel. Retry saving.', { cause });
             });
             assertSession();
+            const { model: latest } = result;
             if (!latest || latest.id !== channel.id) throw new Error('The channel was removed. Reopen the channel list before saving.');
-            if (fingerprint(latest) !== approved) throw new Error('The saved channel changed while preparing to save. Save again to review the latest changes.');
-            return latest;
+            if (fingerprint(latest) !== approved) throw savedChannelChanged();
+            return result;
         };
         const checkCreateId = state.isNew && (state.imported || !!state.creationAttempts?.length);
         if (checkCreateId) {
@@ -512,10 +554,12 @@ export async function saveChannelModel(channel: any, options: {
             return true;
         };
         // Either saved schema may have been deployed while the editor was open.
+        let approvedInvalidColumns = currentPlaceholder ? await readInvalidMetaDataColumns(currentPlaceholder, assertSession) : undefined;
+        assertSession();
         if (current) {
-            // Invalid placeholders keep the real schema only in the submitted snapshot.
-            const previous = state.savedAsInvalid ? savedMetaDataColumns(channel) : metaDataColumns(original);
-            if (!await confirmMetaDataLoss([...previous, ...metaDataColumns(current)])) return false;
+            const previous = state.invalidMetaDataColumns || state.savedAsInvalid
+                ? savedMetaDataColumns(channel) : metaDataColumns(original);
+            if (!await confirmMetaDataLoss([...previous, ...(approvedInvalidColumns ?? metaDataColumns(current))])) return false;
         }
         normalizeChannelDataTypeArrays(submitted);
         const originalTagIds = new Set<string>(api.asList(original?.exportData?.channelTags, 'channelTag')
@@ -578,16 +622,23 @@ export async function saveChannelModel(channel: any, options: {
             let approved = currentFingerprint;
             accepted = await updateChannelWithConflict(channel.id,
                 async override => {
-                    const latest = await verifySavedChannel(approved);
+                    const { model: latest, placeholder } = await verifySavedChannel(approved);
+                    // An unchanged placeholder can conceal a different saved schema.
+                    if (placeholder) {
+                        if (!approvedInvalidColumns || fingerprint(await readInvalidMetaDataColumns(placeholder, assertSession))
+                            !== fingerprint(approvedInvalidColumns)) throw savedChannelChanged();
+                    } else if (approvedInvalidColumns) throw savedChannelChanged();
                     assertSession();
                     return writeChannel(() => api.channels.update(channel.id, body, override, override ? undefined : startEdit), latest);
                 },
                 {
                     ...options, assertSession,
-                    readLatest: async () => (await readEditorChannel(channel.id)).model,
+                    readLatest: readCurrent,
                     confirmOverride: async latest => {
                         approved = fingerprint(latest);
-                        if (!await confirmMetaDataLoss(metaDataColumns(latest))) return false;
+                        approvedInvalidColumns = currentPlaceholder ? await readInvalidMetaDataColumns(currentPlaceholder, assertSession) : undefined;
+                        assertSession();
+                        if (!await confirmMetaDataLoss(approvedInvalidColumns ?? metaDataColumns(latest))) return false;
                         assertSession();
                         if (mustKeepDisabled(latest)) {
                             disableChannel(submitted);
@@ -603,6 +654,7 @@ export async function saveChannelModel(channel: any, options: {
         const unchangedDuringWrite = fingerprint(channel) === workingAtSubmit;
         // Creation is accepted independently of later dependency/deploy stages.
         state.isNew = false;
+        delete state.invalidMetaDataColumns;
         delete state.initialMetaDataColumns;
         delete state.interruptedDisabledUpdate;
         state.creationAttempts = undefined;
@@ -615,6 +667,13 @@ export async function saveChannelModel(channel: any, options: {
         // Only this write's readback can confirm that this save was invalid.
         state.savedAsInvalid = false;
         const acknowledged = clone(channel);
+        const reconcileDisabledReadback = (persisted: any) => {
+            if (isChannelDisabled(persisted) && !isChannelDisabled(submitted)) {
+                disableChannel(channel);
+                disableChannel(acknowledged);
+                preservedDisabled = true;
+            }
+        };
         let readbackEnabled = false;
         // The engine can retain the old revision for a metadata-only save and
         // normalize model fields. Rebase only a receipt carrying our save stamp;
@@ -623,15 +682,15 @@ export async function saveChannelModel(channel: any, options: {
             const persisted = await readCurrent();
             assertSession();
             const sameChannel = persisted != null && persisted.id === submitted.id;
-            const readback = state.imported && sameChannel && persisted.name === submitted.name && currentXml
-                ? parseMessageDocument(currentXml).documentElement : null;
-            if (sameChannel && readback && isInvalidChannelPlaceholder(readback)) {
+            const invalidReadback = state.imported && sameChannel && persisted.name === submitted.name ? currentPlaceholder : undefined;
+            if (sameChannel && invalidReadback) {
                 // A metadata-only save can leave the revision for a competing
                 // writer to advance. Only the original XML retains the save stamp.
-                const ownSave = await matchesInvalidSave(readback, stamp, metadata.userId, assertSession);
+                const ownSave = await matchesInvalidSave(invalidReadback, stamp, metadata.userId, assertSession);
                 assertSession();
                 if (ownSave) {
                     channel.revision = acknowledged.revision = persisted.revision;
+                    reconcileDisabledReadback(persisted);
                     state.baseline = fingerprint(persisted);
                     state.savedAsInvalid = true;
                     // Keep the submitted snapshot for export and recovery.
@@ -642,11 +701,7 @@ export async function saveChannelModel(channel: any, options: {
                 if (modifiedTime(persisted) === stamp
                     && (persisted.revision === acknowledged.revision || persisted.revision === current?.revision)) {
                     channel.revision = acknowledged.revision = persisted.revision;
-                    if (isChannelDisabled(persisted) && !isChannelDisabled(submitted)) {
-                        disableChannel(channel);
-                        disableChannel(acknowledged);
-                        preservedDisabled = true;
-                    }
+                    reconcileDisabledReadback(persisted);
                     state.baseline = fingerprint(persisted);
                     state.savedSnapshot = currentXml ?? clone(persisted);
                 }

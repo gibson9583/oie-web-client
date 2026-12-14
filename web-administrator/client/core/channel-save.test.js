@@ -347,7 +347,7 @@ for (const initial of ['enabled', 'disabled', 'new']) {
     assert.equal(server.exportData.metadata.enabled, true, 'a new Enable choice after the retry is preserved');
 }
 
-for (const mode of ['invalid scripts', 'manual disable', 'retained revision', 'later pruning change', 'no explicit check']) {
+for (const mode of ['invalid scripts', 'manual disable', 'retained revision', 'later pruning change', 'later archive change', 'no explicit check']) {
     server = original();
     const edit = await loadChannelForEdit('one');
     const manual = mode === 'manual disable' || mode === 'retained revision';
@@ -362,12 +362,14 @@ for (const mode of ['invalid scripts', 'manual disable', 'retained revision', 'l
     loseAfterWrite = false;
     retainRevision = false;
     assert.equal(edit.exportData.metadata.enabled, false);
+    // XStream restores a missing primitive in a submitted settings object as false.
+    server.exportData.metadata.pruningSettings.archiveEnabled = mode === 'later archive change';
     server.exportData.metadata.pruningSettings.pruneErroredMessages = false;
     if (mode === 'later pruning change') server.exportData.metadata.pruningSettings.pruneMetaDataDays = 15;
     if (!manual) edit.deployScript = 'return;';
     if (mode !== 'no explicit check') edit.exportData.metadata.enabled = true;
     assert.equal(await saveChannelModel(edit, scriptSave), true);
-    const enable = mode !== 'later pruning change' && mode !== 'no explicit check';
+    const enable = !['later pruning change', 'later archive change', 'no explicit check'].includes(mode);
     assert.deepEqual(writes.slice(before).map(write => write.submitted.exportData.metadata.enabled), [false, enable], mode);
     assert.equal(server.exportData.metadata.enabled, enable);
     assert.equal(await saveChannelModel(edit, scriptSave), true);
@@ -402,9 +404,10 @@ for (const { counter, advances, enable } of [
     assert.deepEqual(attempts.map(write => write.submitted.nextMetaDataId), [2, 2]);
 }
 
-for (const mode of ['engine version', 'wrong root version', 'wrong nested version', 'changed script']) {
-    const edit = { ...original(), revision: 0, '@version': '4.6.0',
-        properties: { '@version': '4.6.0' }, deployScript: invalidScript, preprocessingScript: 'return "4.6.0";' };
+for (const mode of ['engine version', 'older connector', 'wrong root version', 'wrong nested version', 'changed script']) {
+    const rootVersion = mode === 'older connector' ? '4.7.0' : '4.6.0';
+    const edit = { ...original(), revision: 0, '@version': rootVersion,
+        sourceConnector: { '@version': '4.6.0', properties: { '@version': '4.6.0' } }, deployScript: invalidScript, preprocessingScript: 'return "4.6.0";' };
     beginImportedChannelEdit(edit);
     server = { ...original(), '@version': '4.7.0' };
     server.exportData.metadata.userId = scriptSave.userId;
@@ -413,15 +416,16 @@ for (const mode of ['engine version', 'wrong root version', 'wrong nested versio
     await assert.rejects(saveChannelModel(edit, scriptSave), /lost create response/);
     loseAfterWrite = false;
     server['@version'] = mode === 'wrong root version' ? '4.8.0' : '4.7.0';
-    server.properties['@version'] = mode === 'wrong nested version' ? '4.8.0' : '4.7.0';
+    server.sourceConnector['@version'] = '4.7.0';
+    server.sourceConnector.properties['@version'] = mode === 'wrong nested version' ? '4.8.0' : '4.7.0';
     if (mode === 'changed script') server.preprocessingScript = 'return "4.7.0";';
     edit.deployScript = 'return;';
     edit.exportData.metadata.enabled = true;
     assert.equal(await saveChannelModel(edit, scriptSave), true);
     const attempts = writes.slice(before);
-    assert.deepEqual(attempts.map(write => write.submitted.exportData.metadata.enabled), [false, mode === 'engine version'], mode);
-    assert.deepEqual(attempts.map(write => write.submitted['@version']), ['4.6.0', '4.6.0']);
-    assert.deepEqual(attempts.map(write => write.submitted.properties['@version']), ['4.6.0', '4.6.0']);
+    assert.deepEqual(attempts.map(write => write.submitted.exportData.metadata.enabled), [false, mode === 'engine version' || mode === 'older connector'], mode);
+    assert.deepEqual(attempts.map(write => write.submitted['@version']), [rootVersion, rootVersion]);
+    assert.deepEqual(attempts.map(write => write.submitted.sourceConnector.properties['@version']), ['4.6.0', '4.6.0']);
 }
 
 for (const mode of ['explicit check', 'script-only retry', 'later save by another user']) {

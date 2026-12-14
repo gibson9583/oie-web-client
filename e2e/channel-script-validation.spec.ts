@@ -192,6 +192,36 @@ test('Enable skips remote disables and saves observed after validation', async (
     await expect.poll(() => enabled).toEqual(['good', 'revised']);
 });
 
+test('mixed Enable checks tags shared by reference against the original list', async ({ page }) => {
+    const list = ['owner', 'removed', 'unchanged'].map(id => makeChannel(id));
+    const tag = { id: 'approved', name: 'Approved', channelIds: { string: list.map(channel => channel.id) } };
+    const reference = { '@reference': '../../../../channel/exportData/channelTags/channelTag' };
+    for (const [index, channel] of list.entries()) {
+        channel.exportData = { metadata: { enabled: false }, channelTags: { channelTag: index ? reference : tag } };
+    }
+    const writes: string[] = [];
+    await mockEngine(page, {
+        'GET /channels': { list: { channel: list } },
+        'GET /channels/*': (request: Request) => {
+            const channel = list.find(c => c.id === new URL(request.url()).pathname.split('/').at(-1));
+            const channelTags = channel.id === 'removed' && writes.length ? null : { channelTag: tag };
+            return { channel: { ...channel, exportData: { ...channel.exportData, channelTags } } };
+        },
+        'POST /javascript/_validate': { error: null },
+        'POST /channels/*/enabled/true': (request: Request) => {
+            writes.push(new URL(request.url()).pathname.split('/')[3]);
+            return '';
+        },
+    });
+    await page.goto('/channels');
+    for (const [index, channel] of list.entries()) {
+        await page.getByRole('gridcell', { name: channel.name, exact: true }).click({ modifiers: index ? ['ControlOrMeta'] : [] });
+    }
+    await page.getByRole('button', { name: 'Enable Channel', exact: true }).click();
+    await expect(warning(page)).toContainText(`${list[1].name}: The saved channel changed.`);
+    expect(writes).toEqual(['owner', 'unchanged']);
+});
+
 test('mixed Enable skips remote changes while selected channels are queued', async ({ page }) => {
     const list = ['first', 'disabled', 'revised', 'stamped', 'tagged', 'dependent'].map(id => makeChannel(id));
     const [first, disabled, revised, stamped, tagged, dependent] = list;
@@ -277,9 +307,10 @@ test('Enable skips stock invalid channel placeholders on both reads and enables 
 });
 
 for (const enabled of [true, false]) {
-    for (const surface of ['task pane', 'row menu']) {
+    for (const surface of ['task pane', 'row menu', 'remounted task pane']) {
         const action = enabled ? 'Enable Channel' : 'Disable Channel';
-        test(`${action} from the ${surface} keeps its targets and reports failures after filtering`, async ({ page }) => {
+        const navigates = surface === 'remounted task pane';
+        test(`${action} from the ${surface} keeps its targets and reports failures after ${navigates ? 'navigation' : 'filtering'}`, async ({ page }) => {
             const list = ['batch-first', 'batch-second', 'excluded'].map(id => makeChannel(id));
             const [first, second, excluded] = list;
             for (const channel of list) channel.exportData = { metadata: { enabled: !enabled } };
@@ -316,9 +347,17 @@ for (const enabled of [true, false]) {
                 await page.getByRole(surface === 'row menu' ? 'menuitem' : 'button', { name: action, exact: true }).click();
                 await expect.poll(() => writes).toEqual([`${first.id}=${enabled}`]);
 
-                await filter.fill('no matching channels');
-                await expect(cell(first)).toHaveCount(0);
-                await expect(cell(second)).toHaveCount(0);
+                if (navigates) {
+                    await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
+                    await expect(page).toHaveURL(/\/dashboard$/);
+                    await expect(page.getByRole('row').filter({ hasText: 'Demo Started' }).first()).toBeVisible();
+                    await page.getByRole('button', { name: 'Channels', exact: true }).click();
+                    await expect(page.getByRole('button', { name: action, exact: true })).toBeVisible();
+                } else {
+                    await filter.fill('no matching channels');
+                    await expect(cell(first)).toHaveCount(0);
+                    await expect(cell(second)).toHaveCount(0);
+                }
                 const readsBeforeRelease = listReads;
                 release();
 
@@ -326,6 +365,11 @@ for (const enabled of [true, false]) {
                 expect(writes).toEqual([`${first.id}=${enabled}`, `${second.id}=${enabled}`]);
                 const feedback = page.getByRole('dialog', { name: enabled ? 'Warning' : 'Error', exact: true });
                 await expect(feedback).toContainText(enabled ? `${first.name}: ${message}` : message);
+                if (navigates) {
+                    await feedback.getByRole('button', { name: 'Close', exact: true }).last().click();
+                    const secondRow = page.getByRole('row').filter({ has: cell(second) });
+                    await expect(secondRow.getByText(enabled ? 'Enabled' : 'Disabled', { exact: true })).toBeVisible();
+                }
             } finally { release(); }
         });
     }
@@ -381,7 +425,7 @@ for (const validationError of [null, syntaxError]) {
     });
 }
 
-test('a newer Enable skips the same channel in a pending Disable batch', async ({ page }) => {
+test('a newer Enable skips the same channel in a pending Disable batch across navigation', async ({ page }) => {
     const [first, overlap, peer] = ['first', 'overlap', 'peer'].map(id => makeChannel(id));
     const list = [first, overlap, peer];
     for (const channel of list) channel.exportData = { metadata: { enabled: channel !== overlap } };
@@ -413,6 +457,11 @@ test('a newer Enable skips the same channel in a pending Disable batch', async (
         await page.getByRole('button', { name: 'Disable Channel', exact: true }).click();
         await expect.poll(() => disabling).toBe(true);
 
+        await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
+        await expect(page).toHaveURL(/\/dashboard$/);
+        await expect(page.getByRole('row').filter({ hasText: 'Demo Started' }).first()).toBeVisible();
+        await page.getByRole('button', { name: 'Channels', exact: true }).click();
+        await expect(page.getByRole('button', { name: 'Disable Channel', exact: true })).toBeVisible();
         await cell(overlap).click();
         await cell(overlap).click({ button: 'right' });
         await page.getByRole('menuitem', { name: 'Enable Channel', exact: true }).click();

@@ -651,20 +651,37 @@ function firstLine(text: any) {
     return String(text || '').split('\n')[0].trim();
 }
 
-function channelEnableSnapshot(channel: any) {
+// In XStream reference mode the first occurrence carries the shared tag's
+// complete membership. Resolve it from this list, even without Tags View.
+function sharedChannelTags(channels: any[]) {
+    const byChannel = new Map<string, [string, string][]>();
+    for (const channel of channels) {
+        for (const tag of api.asList(channel.exportData?.channelTags, 'channelTag')) {
+            if (!tag.id || !tag.name) continue;
+            for (const id of api.asList<string>(tag.channelIds, 'string')) {
+                const tags = byChannel.get(id) ?? [];
+                tags.push([tag.id, tag.name]);
+                byChannel.set(id, tags);
+            }
+        }
+    }
+    return byChannel;
+}
+
+function channelEnableSnapshot(channel: any, sharedTags?: () => ReturnType<typeof sharedChannelTags>) {
     const data = channel?.exportData;
     const metadata = data?.metadata;
     const pruning = metadata?.pruningSettings;
     // Pruning, tags and dependencies can change without advancing the revision.
     // Compare this channel's relationships independent of set iteration order.
     const tags = api.asList(data?.channelTags, 'channelTag');
+    const names = tags.some(tag => tag['@reference'])
+        ? sharedTags?.().get(channel.id)
+        : tags.map(tag => [tag.id, tag.name]);
     const ids = (value: unknown) => api.asList(value, 'string').map(String).sort();
     return {
         enabled: isEnabled(channel),
-        // A list can refer to a tag serialized on another channel. In that
-        // case compare tags between the two individual reads instead.
-        tags: tags.some(tag => tag['@reference']) ? undefined
-            : JSON.stringify(tags.map(tag => [tag.id, tag.name]).sort()),
+        tags: names?.length === tags.length ? JSON.stringify(names.sort()) : undefined,
         configuration: JSON.stringify([
             channel?.revision, metadata?.lastModified?.time, metadata?.userId,
             pruning?.pruneMetaDataDays, pruning?.pruneContentDays,
@@ -674,8 +691,12 @@ function channelEnableSnapshot(channel: any) {
     };
 }
 
-// A request already sent to the engine can outlive this view. Wait for it
-// before sending another write for the same channel in the same session.
+// A batch can outlive the view that started it. A later action or an
+// authoritative list refresh can revoke its intent for an individual channel.
+const enabledIntents = new Map<string, symbol>();
+
+// Wait for a request already sent to the engine before sending another write
+// for the same channel in the same session.
 // Keep acknowledgements until the view displays a list requested after them.
 const enabledWrites = new Map<string, {
     request: ReturnType<typeof api.channels.setEnabled>;
@@ -697,7 +718,7 @@ type EnableSnapshot = ReturnType<typeof channelEnableSnapshot>;
 
 function sameEnableConfiguration(before: EnableSnapshot, after: EnableSnapshot) {
     return before.configuration === after.configuration
-        && (before.tags === undefined || before.tags === after.tags);
+        && before.tags !== undefined && before.tags === after.tags;
 }
 
 async function validateChannelForEnable(id: string, selected: EnableSnapshot,
@@ -754,7 +775,6 @@ export function ChannelsView() {
     // mounted view establish full models; refresh progress does not revoke them.
     const liveModelsRef = useRef({ channels: false, groups: false });
     const mountedRef = useRef(false);
-    const enabledIntentsRef = useRef(new Map<string, symbol>());
     const importBusyRef = useRef(false);
     const pendingImportRef = useRef<{ content: string; ids: Map<string, string> } | null>(null);
     function importIdsFor(content: string) {
@@ -1207,7 +1227,12 @@ export function ChannelsView() {
         const [channelResult, groupResult, tagResult, statusResult] = results;
         const next = { ...dataRef.current };
         const denied = (result: any) => result.status === 'rejected' && [401, 403].includes(result.reason?.status);
-        if (denied(channelResult)) { next.channels = []; next.hasChannels = false; setSelected(new Set()); }
+        if (denied(channelResult)) {
+            enabledIntents.clear();
+            next.channels = [];
+            next.hasChannels = false;
+            setSelected(new Set());
+        }
         if (denied(groupResult)) { next.groups = []; setLastGroupId(null); }
         if (denied(tagResult)) next.tags = [];
         if (denied(statusResult)) next.statusById = {};
@@ -1231,6 +1256,9 @@ export function ChannelsView() {
             next.hasChannels = true;
             // Prune only when the authoritative channel request succeeded.
             const ids = new Set(nextChannels.map((c: any) => c.id));
+            for (const id of enabledIntents.keys()) {
+                if (!ids.has(id)) enabledIntents.delete(id);
+            }
             setSelected(prev => {
                 const next = new Set([...prev].filter((id: any) => ids.has(id)));
                 return next.size === prev.size ? prev : next;
@@ -1559,28 +1587,28 @@ export function ChannelsView() {
     }
 
     async function setEnabledTask(enabled: boolean, rows: typeof channels) {
-        if (!actionsReadyRef.current) return;
+        if (!mountedRef.current || !actionsReadyRef.current) return;
         if (!rows.length) { toast('Select a channel or group first', 'warn'); return; }
         let assertSession: () => void;
         try { assertSession = captureEngineSession(); } catch { return; }
         const isCurrent = () => {
             try { assertSession(); } catch { return false; }
-            return mountedRef.current && actionsReadyRef.current
-                && platform.checkTask('channel', enabled ? 'doEnableChannel' : 'doDisableChannel');
+            return platform.checkTask('channel', enabled ? 'doEnableChannel' : 'doDisableChannel');
         };
         if (!isCurrent()) return;
-        const intent = Symbol();
-        const intents = enabledIntentsRef.current;
-        // Claim the entire batch before awaiting validation or engine writes.
-        for (const { id } of rows) intents.set(id, intent);
-        const targets = rows.map(row => ({
+        // A refresh can replace the authoritative list before React commits the rows.
+        const currentIds = new Set(dataRef.current.channels.map(channel => channel.id));
+        let sharedTags: ReturnType<typeof sharedChannelTags> | undefined;
+        const resolveTags = () => sharedTags ??= sharedChannelTags(dataRef.current.channels);
+        const targets = rows.filter(row => currentIds.has(row.id)).map(row => ({
             row,
-            selected: enabled ? channelEnableSnapshot(row) : undefined,
+            selected: enabled ? channelEnableSnapshot(row, resolveTags) : undefined,
             priorWrite: enabled ? localEnabledWrite(row.id) : undefined
         }));
-        // The invocation resolves the filtered selection. Check the latest channel list for removals.
-        const canActOn = (id: string) => intents.get(id) === intent && isCurrent()
-            && dataRef.current.channels.some(channel => channel.id === id);
+        const intent = Symbol();
+        // Claim the entire batch before awaiting validation or engine writes.
+        for (const { row } of targets) enabledIntents.set(row.id, intent);
+        const canActOn = (id: string) => enabledIntents.get(id) === intent && isCurrent();
         const canceled = new Error('The channel enable action is no longer current.');
         const skipped = new Map<string, string>();
         try {
@@ -1617,10 +1645,10 @@ export function ChannelsView() {
             if (!isCurrent()) return;
             const problems = [...skipped].filter(([id]) => canActOn(id)).map(([, message]) => message);
             if (problems.length) toast(`Could not enable these channels.\n${problems.join('\n')}`, 'warn');
-            refresh();
+            platform.events.emit('channels:changed');
         } finally {
-            for (const { id } of rows) {
-                if (intents.get(id) === intent) intents.delete(id);
+            for (const { row } of targets) {
+                if (enabledIntents.get(row.id) === intent) enabledIntents.delete(row.id);
             }
         }
     }

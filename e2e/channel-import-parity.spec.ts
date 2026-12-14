@@ -143,6 +143,7 @@ test('warns when the engine saves an imported draft as invalid and preserves rec
 for (const savedByThisEdit of [true, false]) {
     test(`invalid import with a concurrent revision advance ${savedByThisEdit ? 'warns for this save' : 'ignores a later save'}`, async ({ page }) => {
         const { channel, placeholder } = missingJmsDraft();
+        channel.exportData = { metadata: { enabled: true } };
         const updates: ChannelWrite[] = [];
         let existing = false;
         let summaries = 0;
@@ -176,11 +177,14 @@ for (const savedByThisEdit of [true, false]) {
         const warning = page.getByRole('dialog', { name: 'Warning', exact: true });
         if (savedByThisEdit) {
             await expect(warning).toContainText('The engine saved "Missing JMS" as an invalid channel.');
+            await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+            await expect(page.getByRole('checkbox', { name: 'Enabled', exact: true })).not.toBeChecked();
             const revision = await page.evaluate(async () => (await import(String('/core/store.js'))).getState('editingChannel').revision);
             expect(revision).toBe(3);
         } else {
             await expect(page.getByText('Saved Missing JMS', { exact: true })).toBeVisible();
             await expect(warning).toHaveCount(0);
+            await expect(page.getByRole('checkbox', { name: 'Enabled', exact: true })).toBeChecked();
         }
         expect(summaries).toBe(1);
         expect(updates.map(update => update.override)).toEqual(['false', 'true']);
@@ -329,6 +333,52 @@ test('a repaired import with an unavailable readback does not reuse the previous
     expect(updates).toHaveLength(1);
     expect(updates[0].body).toContain('Channel Writer');
     expect(updates[0].body).not.toContain(jms.class);
+});
+
+test('repairing an enabled import requires a fresh Enable choice before deployment', async ({ page }) => {
+    const { channel, placeholder } = missingJmsDraft();
+    channel.exportData = { metadata: { enabled: true } };
+    let created: string | null = null;
+    let deploys = 0;
+    const updates: string[] = [];
+    await setup(page, {
+        'GET /channels/missing-jms': () => updates.at(-1) ?? (created ? placeholder() : null),
+        'POST /channels': (request: Request) => { created = request.postData(); return true; },
+        'POST /channels/_getSummary?ignoreNewChannels=true': () => invalidChannelSummary(created!, 1),
+        'PUT /channels/missing-jms': (request: Request) => { updates.push(request.postData()!); return true; },
+        'POST /channels/missing-jms/_deploy': () => { deploys++; return ''; },
+    });
+    await importFile(page, fixtureXml('channel', channel), 'Import Channel');
+    const save = page.getByRole('button', { name: 'Save Changes', exact: true });
+    const enabled = page.getByRole('checkbox', { name: 'Enabled', exact: true });
+    const deploy = page.getByRole('button', { name: 'Deploy Channel', exact: true });
+    const saveAndDeploy = page.getByRole('button', { name: 'Save and Deploy', exact: true });
+    const warning = page.getByRole('dialog', { name: 'Warning', exact: true });
+    await expect(enabled).toBeChecked();
+    await save.click();
+    await expect(warning).toContainText('The engine saved "Missing JMS" as an invalid channel.');
+    await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(enabled).not.toBeChecked();
+    await expect(save).toHaveCount(0);
+
+    await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
+    await page.locator('.dest-type-row > select').selectOption('Channel Writer');
+    await page.getByRole('button', { name: 'Switch Type', exact: true }).click();
+    await deploy.click();
+    await saveAndDeploy.click();
+    await expect(warning).toContainText('Enable and save the channel before deploying.');
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toMatch(/<metadata>\s*<enabled>false<\/enabled>/);
+    expect(deploys).toBe(0);
+
+    await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+    await enabled.check();
+    await deploy.click();
+    await saveAndDeploy.click();
+    await expect.poll(() => deploys).toBe(1);
+    expect(updates).toHaveLength(2);
+    expect(updates[1]).toMatch(/<metadata>\s*<enabled>true<\/enabled>/);
 });
 
 for (const choice of ['Cancel', 'Save and Open']) {
