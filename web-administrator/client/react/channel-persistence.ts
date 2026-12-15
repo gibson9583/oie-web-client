@@ -32,6 +32,17 @@ export const channelEnabledIntents = new Map<string, ChannelEnabledIntent>();
 export const enabledWrites = new Map<string, ChannelEnabledWrite>();
 const editorOperations = new Map<string, { assertSession: () => void; done: Promise<void> }>();
 const editorEnabledChoices = new WeakMap<object, { disable?: ChannelEnabledWrite; intent?: ChannelEnabledIntent }>();
+const activeBulkDeploys = new Set<{ failed: Set<string>; isCurrent: () => boolean }>();
+
+export async function withDeployDisableFailures<T>(run: (failed: ReadonlySet<string>) => Promise<T>): Promise<T> {
+    const deploy = { failed: new Set<string>(), isCurrent: channelSessionActive() };
+    activeBulkDeploys.add(deploy);
+    try {
+        return await run(deploy.failed);
+    } finally {
+        activeBulkDeploys.delete(deploy);
+    }
+}
 
 function currentOperation<T extends { assertSession: () => void }>(operations: Map<string, T>, id: string): T | undefined {
     const operation = operations.get(id);
@@ -45,9 +56,17 @@ function currentOperation<T extends { assertSession: () => void }>(operations: M
 export const localEnabledWrite = (id: string) => currentOperation(enabledWrites, id);
 export const pendingChannelEditor = (id: string) => currentOperation(editorOperations, id);
 
+export function acknowledgedEnabledWrites() {
+    return new Map([...enabledWrites].filter(([, write]) => write.acknowledged));
+}
+
 function acknowledgedChannelDisable(id: string) {
     const write = localEnabledWrite(id);
     return write?.acknowledged && !write.enabled ? write : write?.previousDisable;
+}
+
+function disableOutcomeUnknown(error: unknown): boolean {
+    return !(error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408);
 }
 
 export async function writeChannelEnabled(id: string, intent: ChannelEnabledIntent, assertSession: () => void) {
@@ -60,6 +79,12 @@ export async function writeChannelEnabled(id: string, intent: ChannelEnabledInte
         await write.request;
         assertSession();
         write.acknowledged = true;
+    } catch (error) {
+        // A lost receipt can outlive the local write while Deploy still has an older list.
+        if (!enabled && disableOutcomeUnknown(error) && localEnabledWrite(id) === write) {
+            for (const deploy of activeBulkDeploys) if (deploy.isCurrent()) deploy.failed.add(id);
+        }
+        throw error;
     } finally {
         if (!write.acknowledged && enabledWrites.get(id) === write) {
             if (previousDisable) enabledWrites.set(id, previousDisable);
@@ -71,6 +96,13 @@ export async function writeChannelEnabled(id: string, intent: ChannelEnabledInte
 
 function isQueued(intent?: ChannelEnabledIntent): intent is ChannelEnabledIntent {
     return !!intent && !intent.write && !intent.skip && intent.isCurrent();
+}
+
+export function hasLocalChannelDisable(id: string, observedWrite?: ChannelEnabledWrite): boolean {
+    const intent = channelEnabledIntents.get(id);
+    const write = localEnabledWrite(id);
+    const disable = write?.enabled === false ? write : write?.previousDisable;
+    return (isQueued(intent) && !intent.enabled) || (disable !== undefined && disable !== observedWrite);
 }
 
 export function recordChannelEnabledChoice(channel: { id: string }, enabled: boolean) {
@@ -97,7 +129,7 @@ export function capturePendingChannelDisable(id: string, isCurrent: () => boolea
             if (!isCurrent()) return false;
             // A lost response can leave the engine processing Disable after the
             // confirmation opens. Ask the operator to check before trying again.
-            if (!(error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
+            if (disableOutcomeUnknown(error)) {
                 toast('The Disable action outcome is unknown. Check the saved channel before deploying again.', 'warn');
                 return false;
             }

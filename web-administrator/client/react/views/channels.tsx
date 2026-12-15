@@ -34,7 +34,7 @@ import { isInvalidChannelPlaceholder } from '../../core/channel-xml.js';
 import { decodeChannelTemplates, normalizeImportedChannelMetadata, normalizeImportedChannelRecords } from '../../core/oie.js';
 import { beginImportedChannelEdit, channelEditState, readOriginalInvalidChannels, updateChannelWithConflict } from '../../core/channel-save.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
-import { channelEnabledIntents, confirmChannelOverwrite, enabledWrites, isChannelDisabled, localEnabledWrite, pendingChannelEditor, readSavedChannel, writeChannelEnabled, type ChannelEnabledIntent } from '../channel-persistence.js';
+import { acknowledgedEnabledWrites, channelEnabledIntents, confirmChannelOverwrite, enabledWrites, isChannelDisabled, localEnabledWrite, pendingChannelEditor, readSavedChannel, writeChannelEnabled, type ChannelEnabledIntent } from '../channel-persistence.js';
 import { channelScripts, channelScriptsMatch, normalizeImportedChannelScripts, validateChannelScripts } from '../channel-script-validation.js';
 import * as router from '../../core/router.js';
 import { getPref, setPrefs } from '../../core/prefs.js';
@@ -833,11 +833,13 @@ export function ChannelsView() {
     const shownIds = new Set(shownChannels.map(channel => channel.id));
     const selected = new Set([...rememberedSelected].filter(id => shownIds.has(id)));
     const displayedChannels = useRef<typeof channels>([]);
+    const displayedAcknowledgedWrites = useRef<typeof enabledWrites | undefined>(undefined);
     const acknowledgedWritesByList = useRef(new WeakMap<typeof channels, typeof enabledWrites>());
     useLayoutEffect(() => {
         displayedChannels.current = shownChannels;
         const acknowledged = acknowledgedWritesByList.current.get(channels);
         if (acknowledged) {
+            displayedAcknowledgedWrites.current = acknowledged;
             const byId = new Map(channels.map(channel => [channel.id, channel]));
             for (const [id, write] of acknowledged) {
                 if (localEnabledWrite(id) !== write) continue;
@@ -1200,7 +1202,7 @@ export function ChannelsView() {
         let assertSession: () => void;
         try { assertSession = captureEngineSession(); } catch { return; }
         const gen = ++refreshGenRef.current;
-        const acknowledged = new Map([...enabledWrites].filter(([, write]) => write.acknowledged));
+        const acknowledged = acknowledgedEnabledWrites();
         setRefreshing(true);
         const results: any[] = await Promise.allSettled([
             api.channels.list(),
@@ -1430,20 +1432,48 @@ export function ChannelsView() {
                 draft = imported.draft;
                 if (imported.openSaved) openSavedId = imported.id;
             } else {
-                // The engine may emit an all-digit metadata name as a JSON number.
-                // Keep its original digits even when Number would round them.
-                const numericNames = new WeakMap<object, string>();
+                // The engine can emit a metadata name as a JSON number. Keep its exact source text.
+                const numericNames = new WeakMap<object, Record<string, string>>();
                 let obj = JSON.parse(content, function (key, value, context?: { source?: string }) {
-                    if (key === 'name' && typeof value === 'number' && context?.source) numericNames.set(this, context.source);
+                    if (typeof value === 'number' && context?.source
+                        && (key === 'name' || key === '$' || (key === '0' && Array.isArray(this) && this.length === 1))) {
+                        const fields = numericNames.get(this) ?? {};
+                        fields[key] = context.source;
+                        numericNames.set(this, fields);
+                    }
                     return value;
                 });
                 if (obj && typeof obj === 'object' && obj.channel) obj = obj.channel;
-                const preserveColumnNames = (properties: any) => {
+                const preserveColumnNames = (properties: any, editable = false) => {
+                    const columns = properties?.metaDataColumns;
+                    if (editable && Array.isArray(columns) && columns.length === 1) {
+                        const [collection] = columns;
+                        if (collection === '' || (collection && typeof collection === 'object' && !Array.isArray(collection)
+                            && (Object.hasOwn(collection, 'metaDataColumn')
+                                || Object.hasOwn(collection, 'com.mirth.connect.donkey.model.channel.MetaDataColumn')
+                                || Object.keys(collection).every(key => key === '@class')))) {
+                            properties.metaDataColumns = collection;
+                        }
+                    }
                     for (const column of api.asList(properties?.metaDataColumns, 'metaDataColumn')) {
-                        if (typeof column?.name !== 'number') continue;
-                        const name = numericNames.get(column);
-                        if (!name && !Number.isSafeInteger(column.name)) throw new Error('Cannot read the exact metadata column name. Import the channel as XML.');
-                        column.name = name ?? String(column.name);
+                        let value = column?.name;
+                        let source = numericNames.get(column)?.name;
+                        if (editable && Array.isArray(value) && value.length === 1) {
+                            source = numericNames.get(value)?.['0'];
+                            value = value[0];
+                        }
+                        const nameClass = value?.['@class'];
+                        if (editable && value && typeof value === 'object' && Object.hasOwn(value, '$')
+                            && (nameClass === undefined || nameClass === 'string' || nameClass === 'java.lang.String')) {
+                            source = numericNames.get(value)?.$;
+                            value = value.$;
+                        }
+                        if (typeof value === 'number') {
+                            if (!source && !Number.isSafeInteger(value)) throw new Error('Cannot read the exact metadata column name. Import the channel as XML.');
+                            column.name = source ?? String(value);
+                        } else if (editable && value !== column?.name && (typeof value === 'string' || typeof value === 'boolean')) {
+                            column.name = String(value);
+                        }
                     }
                 };
                 // Validate the parsed model before identity and library actions.
@@ -1454,9 +1484,9 @@ export function ChannelsView() {
                 if (!resolved) return;
                 const opensEditor = !resolved.overwrite && !String(obj['@class'] ?? '').endsWith('.InvalidChannel');
                 if (opensEditor) {
-                    const { properties, destinationConnectors } = obj;
+                    const { destinationConnectors } = obj;
                     normalizeImportedChannelRecords(obj);
-                    if (properties !== obj.properties) preserveColumnNames(obj.properties);
+                    preserveColumnNames(obj.properties, true);
                     if (destinationConnectors !== obj.destinationConnectors) normalizeChannelDataTypeArrays(obj);
                 }
                 const bundled = api.asList(obj.exportData && obj.exportData.codeTemplateLibraries, 'codeTemplateLibrary')
@@ -1609,11 +1639,13 @@ export function ChannelsView() {
         const resolveTags = () => sharedTags ??= sharedChannelTags(dataRef.current.channels);
         const targets = rows.filter(row => currentIds.has(row.id)).map(row => {
             const intent: ChannelEnabledIntent = { enabled, isCurrent, saveVersion: 0 };
+            const priorWrite = enabled ? localEnabledWrite(row.id) : undefined;
             return {
                 row,
                 intent,
                 selected: enabled ? channelEnableSnapshot(row, resolveTags) : undefined,
-                priorWrite: enabled ? localEnabledWrite(row.id) : undefined
+                // The displayed list already reflects writes acknowledged before its request.
+                priorWrite: priorWrite === displayedAcknowledgedWrites.current?.get(row.id) ? undefined : priorWrite
             };
         });
         // Claim the entire batch before awaiting validation or engine writes.

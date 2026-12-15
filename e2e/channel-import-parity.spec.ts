@@ -156,6 +156,44 @@ for (const wrapped of [false, true]) {
     });
 }
 
+for (const collection of ['unwrapped', 'wrapped', 'qualified'] as const) {
+    test(`JSON import preserves wrapped metadata names (${collection} collection)`, async ({ page }) => {
+        const channel = makeChannel('wrapped-metadata');
+        const names = [['SOURCE'], { '@class': 'string', $: 'TYPE' }, { $: 'CUSTOM' },
+            { '@class': 'java.lang.String', $: 'QUALIFIED' }, ['LARGE_ARRAY'], { $: 'LARGE_SCALAR' }];
+        const expected = ['SOURCE', 'TYPE', 'CUSTOM', 'QUALIFIED', '9007199254740993', '9007199254740995']
+            .map((name, index) => ({ name, type: 'STRING', mappingName: `mapping${index}` }));
+        const alias = collection === 'qualified' ? 'com.mirth.connect.donkey.model.channel.MetaDataColumn' : 'metaDataColumn';
+        const columns = { [alias]: expected.map((column, index) => ({ ...column, name: names[index] })) };
+        channel.properties.metaDataColumns = collection === 'unwrapped' ? columns : [columns];
+        const content = JSON.stringify({ channel }).replace('"LARGE_ARRAY"', '9007199254740993')
+            .replace('"LARGE_SCALAR"', '9007199254740995');
+        const { writes, save } = await importNewDraft(page, channel.id, content);
+        const panel = page.locator('.panel').filter({ has: page.getByRole('button', { name: 'Revert', exact: true }) });
+        const fields = panel.locator('input[type=text]');
+        await expect(fields).toHaveCount(expected.length * 2);
+        for (const [index, column] of expected.entries()) {
+            await expect(fields.nth(index * 2)).toHaveValue(column.name);
+            await expect(fields.nth(index * 2 + 1)).toHaveValue(column.mappingName);
+        }
+        await save.click();
+        await expect.poll(() => writes.length).toBe(1);
+        expect(writes[0].postDataJSON().channel.properties.metaDataColumns[alias]).toEqual(expected);
+    });
+}
+
+for (const [shape, collection] of [['empty object', {}], ['linked list', { '@class': 'linked-list' }], ['empty text', '']] as const) {
+    test(`JSON import preserves empty metadata columns (${shape})`, async ({ page }) => {
+        const channel = makeChannel('empty-metadata');
+        channel.properties.metaDataColumns = [collection];
+        const { writes, save } = await importNewDraft(page, channel.id, JSON.stringify({ channel }));
+        await expect(page.getByText('No custom metadata columns', { exact: true })).toBeVisible();
+        await save.click();
+        await expect.poll(() => writes.length).toBe(1);
+        expect(writes[0].postDataJSON().channel.properties.metaDataColumns).toEqual(collection);
+    });
+}
+
 for (const format of ['json', 'xml'] as const) {
     test(`${format.toUpperCase()} import validates and saves padded pruning ages as decimal days`, async ({ page }) => {
         const channel = makeChannel('pruning-record');

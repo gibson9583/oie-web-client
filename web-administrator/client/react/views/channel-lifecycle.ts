@@ -1,5 +1,6 @@
 import { h, modal, toast } from '@oie/web-ui';
 import api from '@oie/web-api';
+import { acknowledgedEnabledWrites, hasLocalChannelDisable, withDeployDisableFailures } from '../channel-persistence.js';
 
 export type LifecycleAction = 'deploy' | 'start' | 'stop' | 'pause' | 'halt' | 'undeploy';
 
@@ -40,11 +41,10 @@ export function expandLifecycleIds(action: Exclude<LifecycleAction, 'deploy'>, s
     return { ids: [...expanded], additional: [...expanded].filter(id => !selected.has(id)) };
 }
 
-function expandDeployIds(selectedIds: string[], statuses: any[], dependencies: any[], channels: any[]) {
+function expandDeployIds(selectedIds: string[], statuses: any[], dependencies: any[], isEnabled: (id: string) => boolean) {
     const selected = new Set(selectedIds.map(String));
     const expanded = new Set(selected);
     const deployed = new Set(statuses.map(status => String(status.channelId)));
-    const enabled = new Map(channels.map(channel => [String(channel.id), channel?.exportData?.metadata?.enabled !== false]));
     const prerequisites = new Map<string, string[]>();
     const dependents = new Map<string, string[]>();
     for (const dependency of dependencies) {
@@ -55,13 +55,13 @@ function expandDeployIds(selectedIds: string[], statuses: any[], dependencies: a
     }
     const visit = (id: string) => {
         for (const dependent of dependents.get(id) || []) {
-            if (!expanded.has(dependent) && enabled.get(dependent) && deployed.has(dependent)) {
+            if (!expanded.has(dependent) && isEnabled(dependent) && deployed.has(dependent)) {
                 expanded.add(dependent);
                 visit(dependent);
             }
         }
         for (const prerequisite of prerequisites.get(id) || []) {
-            if (!expanded.has(prerequisite) && enabled.get(prerequisite)) {
+            if (!expanded.has(prerequisite) && isEnabled(prerequisite)) {
                 expanded.add(prerequisite);
                 visit(prerequisite);
             }
@@ -88,7 +88,13 @@ function promptForRelated(action: LifecycleAction, ids: string[], statuses: any[
     }));
 }
 
-export async function runLifecycle(action: LifecycleAction, selectedIds: string[]): Promise<boolean> {
+export function runLifecycle(action: LifecycleAction, selectedIds: string[]): Promise<boolean> {
+    return action === 'deploy'
+        ? withDeployDisableFailures(failed => applyLifecycle(action, selectedIds, failed))
+        : applyLifecycle(action, selectedIds);
+}
+
+async function applyLifecycle(action: LifecycleAction, selectedIds: string[], failedDisables?: ReadonlySet<string>): Promise<boolean> {
     if (!selectedIds.length) return false;
     if (action === 'halt') {
         await api.status.haltMany(selectedIds);
@@ -96,22 +102,27 @@ export async function runLifecycle(action: LifecycleAction, selectedIds: string[
     }
 
     // Re-read at click time: a poll or dependency edit may land while a menu is open.
+    const acknowledgedBeforeRead = action === 'deploy' ? acknowledgedEnabledWrites() : undefined;
     const [statuses, dependencies, channels] = await Promise.all([
         api.status.list(),
         api.server.channelDependencies(),
         action === 'deploy' ? api.channels.list() : Promise.resolve([])
     ]);
+    const enabled = new Map(channels.map(channel => [String(channel.id), channel?.exportData?.metadata?.enabled]));
+    const canDeploy = (id: string) => {
+        const saved = enabled.get(id);
+        const observedWrite = saved === true ? acknowledgedBeforeRead?.get(id) : undefined;
+        return saved !== false && !failedDisables?.has(id) && !hasLocalChannelDisable(id, observedWrite);
+    };
     let actionableIds = selectedIds.map(String);
     if (action === 'deploy') {
-        const enabled = new Map(channels.map(channel => [String(channel.id), channel?.exportData?.metadata?.enabled !== false]));
-        const disabled = actionableIds.filter(id => enabled.get(id) === false);
-        if (disabled.length) toast('Disabled channels will not be deployed.', 'warn');
-        actionableIds = actionableIds.filter(id => enabled.get(id) !== false);
+        actionableIds = actionableIds.filter(canDeploy);
+        if (actionableIds.length !== selectedIds.length) toast('Disabled channels will not be deployed.', 'warn');
         if (!actionableIds.length) return false;
     }
 
     const plan = action === 'deploy'
-        ? expandDeployIds(actionableIds, statuses, dependencies, channels)
+        ? expandDeployIds(actionableIds, statuses, dependencies, id => enabled.has(id) && canDeploy(id))
         : expandLifecycleIds(action, actionableIds, statuses, dependencies);
     let ids = actionableIds;
     if (plan.additional.length) {
@@ -120,8 +131,13 @@ export async function runLifecycle(action: LifecycleAction, selectedIds: string[
         if (choice === 'include') ids = plan.ids;
     }
 
-    if (action === 'deploy') await api.engine.deployMany(ids);
-    else if (action === 'undeploy') await api.engine.undeployMany(ids);
+    if (action === 'deploy') {
+        // A Disable may be queued or completed while the dependency dialog is open.
+        const deployIds = ids.filter(canDeploy);
+        if (deployIds.length !== ids.length) toast('Disabled channels will not be deployed.', 'warn');
+        if (!deployIds.length) return false;
+        await api.engine.deployMany(deployIds);
+    } else if (action === 'undeploy') await api.engine.undeployMany(ids);
     else if (action === 'start') {
         const statusById = new Map(statuses.map(status => [String(status.channelId), status]));
         const start = ids.filter(id => String(statusById.get(String(id))?.state || '').toUpperCase() !== 'PAUSED');

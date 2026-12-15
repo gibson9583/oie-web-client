@@ -380,6 +380,167 @@ for (const scenario of [
     });
 }
 
+for (const action of ['mixed Enable', 'list Deploy'] as const) {
+    test(`${action} uses the fresh list after a remote Enable supersedes a local Disable`, async ({ page }) => {
+        const first = channelFixture('first', false);
+        const overlap = channelFixture('overlap', true);
+        first.deployScript = '// hold validation while overlap changes';
+        const validation = gate();
+        let listReads = 0;
+        let validating = false;
+        const writes: string[] = [];
+        await mockChannels(page, [first, overlap], {
+            'GET /channels': () => { listReads++; return { list: { channel: [first, overlap] } }; },
+            'POST /channels/overlap/enabled/false': () => {
+                overlap.exportData.metadata.enabled = false;
+                // Another operator enables it before the acknowledged Disable triggers a refresh.
+                overlap.exportData.metadata.enabled = true;
+                return '';
+            },
+            'POST /javascript/_validate': async (request: Request) => {
+                if (request.postData() === first.deployScript) {
+                    validating = true;
+                    await validation.promise;
+                }
+                return { error: null };
+            },
+            'POST /channels/*/enabled/true': (request: Request) => {
+                const channel = new URL(request.url()).pathname.endsWith(`/${first.id}/enabled/true`) ? first : overlap;
+                channel.exportData.metadata.enabled = true;
+                writes.push(channel.id);
+                return '';
+            },
+            'POST /channels/_deploy?returnErrors=true': (request: Request) => {
+                writes.push(...request.postDataJSON().set.string);
+                return '';
+            }
+        });
+        await withGates([validation], async () => {
+            await page.goto('/channels');
+            await selectChannels(page, ['overlap']);
+            const initialReads = listReads;
+            await button(page, 'Disable Channel').click();
+            await expect.poll(() => listReads).toBeGreaterThan(initialReads);
+            await expect(button(page, 'Refresh')).toBeEnabled();
+
+            if (action === 'list Deploy') {
+                await button(page, 'Deploy Channel').click();
+                await expect.poll(() => writes).toEqual([overlap.id]);
+                return;
+            }
+            await selectChannels(page, ['first', 'overlap']);
+            await button(page, 'Enable Channel').click();
+            await expect.poll(() => validating).toBe(true);
+            // Remote Disable changes only enabled, leaving the configuration comparison unchanged.
+            overlap.exportData.metadata.enabled = false;
+            validation.resolve();
+            await expect(dialog(page, 'Warning')).toContainText('RT overlap: The saved channel changed.');
+            expect(writes).toEqual([first.id]);
+        });
+    });
+}
+
+for (const [selection, outcome, afterDeployStarts] of [
+    ['mixed', 'accepted', false], ['dependency', 'accepted', false], ['only', 'accepted', false],
+    ['mixed', 'lost', false], ['dependency', 'lost', true], ['dependency', 'rejected', true]
+] as const) {
+    test(`List Deploy with a queued Disable (${selection}, ${outcome})`, async ({ page }) => {
+        const overlap = channelFixture('overlap', true);
+        const peer = channelFixture('peer', false);
+        const target = channelFixture('target', true);
+        const prerequisite = channelFixture('prerequisite', true);
+        const receipt = gate();
+        const listRequested = gate();
+        const sampleList = gate();
+        const listSampled = gate();
+        const statusReceipt = gate();
+        let holdList = false;
+        let holdStatus = false;
+        const writes: string[] = [];
+        const deploys: string[][] = [];
+        const dependencies = [{ dependentId: target.id, dependencyId: prerequisite.id }];
+        if (selection === 'dependency') dependencies.push({ dependentId: target.id, dependencyId: overlap.id });
+        await mockChannels(page, [overlap, peer, target, prerequisite], {
+            'GET /channels': async () => {
+                const deployRead = holdList;
+                if (deployRead) {
+                    holdList = false;
+                    listRequested.resolve();
+                    if (afterDeployStarts) await sampleList.promise;
+                }
+                const list = structuredClone([overlap, peer, target, prerequisite]);
+                if (deployRead) listSampled.resolve();
+                return { list: { channel: list } };
+            },
+            'GET /channels/statuses': async () => {
+                if (holdStatus) {
+                    holdStatus = false;
+                    await statusReceipt.promise;
+                }
+                return { list: { dashboardStatus: [] } };
+            },
+            'GET /server/channelDependencies': { set: { channelDependency: dependencies } },
+            'POST /channels/overlap/enabled/true': async () => {
+                writes.push('enable overlap');
+                await receipt.promise;
+                return '';
+            },
+            'POST /channels/peer/enabled/true': () => { peer.exportData.metadata.enabled = true; return ''; },
+            'POST /channels/overlap/enabled/false': () => {
+                writes.push('disable overlap');
+                if (outcome === 'rejected') return { __status: 403, body: { error: 'Disable denied' } };
+                overlap.exportData.metadata.enabled = false;
+                return outcome === 'lost' ? { __status: 502, body: { error: 'Disable response lost' } } : '';
+            },
+            'POST /channels/_deploy?returnErrors=true': (request: Request) => {
+                deploys.push(request.postDataJSON().set.string);
+                return '';
+            }
+        });
+        await withGates([receipt, sampleList, statusReceipt], async () => {
+            await startListAction(page, 'Enable', 'overlap', 'peer');
+            await expect.poll(() => writes).toEqual(['enable overlap']);
+            const disableOverlap = async () => {
+                await selectChannels(page, ['overlap']);
+                await button(page, 'Disable Channel').click();
+            };
+            if (!afterDeployStarts) await disableOverlap();
+            if (selection === 'mixed') {
+                await page.getByRole('gridcell', { name: 'RT target', exact: true }).click({ modifiers: ['ControlOrMeta'] });
+            }
+            if (selection === 'dependency') await selectChannels(page, ['target']);
+            holdList = holdStatus = outcome !== 'accepted';
+            await button(page, 'Deploy Channel').click();
+
+            if (afterDeployStarts) {
+                await listRequested.promise;
+                await disableOverlap();
+                sampleList.resolve();
+            }
+            if (outcome !== 'accepted') {
+                await listSampled.promise;
+                receipt.resolve();
+                await closeDialog(dialog(page, 'Error'));
+                statusReceipt.resolve();
+            }
+
+            if (selection === 'only') {
+                await expect(page.getByText('Disabled channels will not be deployed.', { exact: true })).toBeVisible();
+                expect(deploys).toEqual([]);
+                return;
+            }
+            const prompt = dialog(page, 'Channel dependencies');
+            await expect(prompt.getByText('RT prerequisite', { exact: true })).toBeVisible();
+            receipt.resolve();
+            await expect.poll(() => writes).toEqual(['enable overlap', 'disable overlap']);
+            await button(prompt, selection === 'dependency' ? 'Include and deploy' : 'Selected only').click();
+            const expected = selection === 'dependency' ? [target.id, prerequisite.id] : [target.id];
+            if (outcome === 'rejected') expected.push(overlap.id);
+            await expect.poll(() => deploys).toEqual([expected]);
+        });
+    });
+}
+
 for (const rename of [false, true]) {
     test(`${rename ? 'Save and Deploy after a rename' : 'Deploy'} warns about an earlier queued Disable`, async ({ page }) => {
         const list = [channelFixture('first', true), channelFixture('overlap', true)];
