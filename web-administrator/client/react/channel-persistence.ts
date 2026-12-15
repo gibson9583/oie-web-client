@@ -30,8 +30,7 @@ type ChannelEnabledWrite = {
 // or incomplete reads and through an unsuccessful attempt to enable again.
 export const channelEnabledIntents = new Map<string, ChannelEnabledIntent>();
 export const enabledWrites = new Map<string, ChannelEnabledWrite>();
-type EditorOperationKind = 'save' | 'deploy';
-const editorOperations = new Map<string, { kind: EditorOperationKind; assertSession: () => void; done: Promise<void> }>();
+const channelOperations = new Map<string, { assertSession: () => void; done: Promise<void> }>();
 const editorEnabledChoices = new WeakMap<object, { disable?: ChannelEnabledWrite; intent?: ChannelEnabledIntent }>();
 const activeBulkDeploys = new Set<{ blocked: Set<string>; isCurrent: () => boolean }>();
 
@@ -59,7 +58,7 @@ function currentOperation<T extends { assertSession: () => void }>(operations: M
 }
 
 export const localEnabledWrite = (id: string) => currentOperation(enabledWrites, id);
-export const pendingChannelEditor = (id: string) => currentOperation(editorOperations, id);
+export const pendingChannelOperation = (id: string) => currentOperation(channelOperations, id);
 
 export function acknowledgedEnabledWrites() {
     return new Map([...enabledWrites].filter(([, write]) => write.acknowledged));
@@ -154,15 +153,20 @@ async function waitForEnabledWrite(write: ReturnType<typeof localEnabledWrite>):
     }
 }
 
-async function runChannelEditorOperation(id: string, kind: EditorOperationKind, assertSession: () => void,
+export async function runChannelOperation(ids: string[], assertSession: () => void,
     operation: (release: () => void) => Promise<boolean>): Promise<boolean> {
-    if (pendingChannelEditor(id)) return false;
+    if (ids.some(pendingChannelOperation)) {
+        toast('A save or deployment is already in progress for this channel.', 'warn');
+        return false;
+    }
     let resolve!: () => void;
     const done = new Promise<void>(finish => { resolve = finish; });
-    const pending = { kind, assertSession, done };
-    editorOperations.set(id, pending);
+    const pending = { assertSession, done };
+    for (const id of ids) channelOperations.set(id, pending);
     const release = () => {
-        if (editorOperations.get(id) === pending) editorOperations.delete(id);
+        for (const id of ids) {
+            if (channelOperations.get(id) === pending) channelOperations.delete(id);
+        }
         resolve();
     };
     try {
@@ -230,7 +234,7 @@ export async function deploySavedChannel(channelId: string, isCurrent: () => boo
         toast('A Disable action is pending for this channel. Check its state before deploying.', 'warn');
         return false;
     }
-    return runChannelEditorOperation(channelId, 'deploy', assertSession, async () => {
+    return runChannelOperation([channelId], assertSession, async () => {
         const write = localEnabledWrite(channelId);
         if (write?.enabled === false && !await waitForEnabledWrite(write)) return false;
         if (!isCurrent()) return false;
@@ -258,7 +262,7 @@ export async function deploySavedChannel(channelId: string, isCurrent: () => boo
 
 export async function persistChannelModel(channel: any, prepare?: () => Promise<boolean>): Promise<boolean> {
     const assertSession = captureEngineSession();
-    return runChannelEditorOperation(channel.id, 'save', assertSession, async release => {
+    return runChannelOperation([channel.id], assertSession, async release => {
         if (prepare && !await prepare()) return false;
         return saveEditorChannel(channel, assertSession, release);
     });

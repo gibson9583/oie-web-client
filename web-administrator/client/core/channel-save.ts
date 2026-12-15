@@ -12,8 +12,7 @@ import type { ChannelTag, MetaDataColumn } from './wire-types.js';
 type EditState = {
     isNew: boolean; baseline: string | null; workingBaseline: string | null; saving: boolean; creationAttempts?: any[];
     imported?: boolean; serialize?: (submitted: any) => string; savedSnapshot?: string | object; savedAsInvalid?: boolean;
-    initialMetaDataColumns?: MetaDataColumn[];
-    invalidMetaDataColumns?: MetaDataColumn[];
+    savedColumns: MetaDataColumn[];
     savedScriptIssue?: 'invalid' | 'unavailable';
     interruptedDisabledUpdate?: { submitted: any; previous: any; previousVerified: boolean; assertSession: () => void };
 };
@@ -108,11 +107,11 @@ export async function loadChannelForEdit(id: string): Promise<any> {
     const { model: channel, xml, placeholder, serialize } = await readEditorChannel(id);
     assertSession();
     if (!channel || channel.id !== id) throw new Error(`Channel ${id} was not found.`);
-    const invalidMetaDataColumns = placeholder ? await readInvalidMetaDataColumns(placeholder, assertSession) : undefined;
+    const savedColumns = placeholder ? await readInvalidMetaDataColumns(placeholder, assertSession) : clone(metaDataColumns(channel));
     assertSession();
     const baseline = fingerprint(channel);
     sessions.set(channel, { isNew: false, baseline, workingBaseline: baseline, saving: false, serialize,
-        invalidMetaDataColumns, savedSnapshot: xml ?? clone(channel) });
+        savedColumns, savedSnapshot: xml ?? clone(channel) });
     return channel;
 }
 
@@ -121,8 +120,7 @@ export async function loadChannelForEdit(id: string): Promise<any> {
 export function channelEditState(channel: any, isNew = false): EditState {
     let state = sessions.get(channel);
     if (!state) {
-        state = { isNew, baseline: null, workingBaseline: null, saving: false };
-        if (isNew) state.initialMetaDataColumns = clone(metaDataColumns(channel));
+        state = { isNew, baseline: null, workingBaseline: null, saving: false, savedColumns: clone(metaDataColumns(channel)) };
         sessions.set(channel, state);
     }
     return state;
@@ -147,15 +145,7 @@ export function metaDataColumns(channel: any): MetaDataColumn[] {
 
 /** Read a detached copy so edits and tab remounts cannot move the saved baseline. */
 export function savedMetaDataColumns(channel: object): MetaDataColumn[] {
-    const state = sessions.get(channel);
-    if (state?.invalidMetaDataColumns) return clone(state.invalidMetaDataColumns);
-    if (state?.savedAsInvalid && state.savedSnapshot) {
-        const snapshot = typeof state.savedSnapshot === 'string'
-            ? channelDraftFromXml(parseMessageDocument(state.savedSnapshot).documentElement).model
-            : clone(state.savedSnapshot);
-        return metaDataColumns(snapshot);
-    }
-    return state?.baseline ? metaDataColumns(JSON.parse(state.baseline)) : clone(state?.initialMetaDataColumns ?? []);
+    return clone(sessions.get(channel)?.savedColumns ?? []);
 }
 
 type MetaDataLoss = { name: string; previousType?: string; newType?: string };
@@ -471,7 +461,7 @@ export async function saveChannelModel(channel: any, options: {
                 // The lost response belonged to our UUID and submitted model.
                 // Keep any edits made since then, but never POST another create.
                 state.isNew = false;
-                delete state.initialMetaDataColumns;
+                state.savedColumns = metaDataColumns(current);
                 state.baseline = fingerprint(current);
                 state.savedSnapshot = currentXml ?? clone(current);
                 const acknowledged = clone(attempt);
@@ -611,8 +601,7 @@ export async function saveChannelModel(channel: any, options: {
         let approvedInvalidColumns = currentPlaceholder ? await readInvalidMetaDataColumns(currentPlaceholder, assertSession) : undefined;
         assertSession();
         if (current) {
-            const previous = state.invalidMetaDataColumns || state.savedAsInvalid
-                ? savedMetaDataColumns(channel) : metaDataColumns(original);
+            const previous = state.isNew ? [] : state.savedColumns;
             if (!await confirmMetaDataLoss([...previous, ...(approvedInvalidColumns ?? metaDataColumns(current))])) return false;
         }
         normalizeChannelDataTypeArrays(submitted);
@@ -736,8 +725,7 @@ export async function saveChannelModel(channel: any, options: {
         const unchangedDuringWrite = fingerprint(channel) === workingAtSubmit;
         // Creation is accepted independently of later dependency/deploy stages.
         state.isNew = false;
-        delete state.invalidMetaDataColumns;
-        delete state.initialMetaDataColumns;
+        state.savedColumns = metaDataColumns(submitted);
         delete state.interruptedDisabledUpdate;
         state.creationAttempts = undefined;
         channel.revision = submitted.revision || 1;
@@ -777,7 +765,10 @@ export async function saveChannelModel(channel: any, options: {
                     state.baseline = fingerprint(persisted);
                     // Keep the submitted snapshot for invalid-channel recovery.
                     if (invalid) state.savedAsInvalid = true;
-                    else state.savedSnapshot = currentXml ?? clone(persisted);
+                    else {
+                        state.savedColumns = metaDataColumns(persisted);
+                        state.savedSnapshot = currentXml ?? clone(persisted);
+                    }
                 }
             }
         } catch {

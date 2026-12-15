@@ -35,7 +35,7 @@ import { decodeChannelTemplates } from '../../core/oie.js';
 import { normalizeImportedChannelRecords } from '../channel-settings.js';
 import { beginImportedChannelEdit, channelEditState, readOriginalInvalidChannels, updateChannelWithConflict } from '../../core/channel-save.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
-import { acknowledgedEnabledWrites, channelEnabledIntents, confirmChannelOverwrite, enabledWrites, isChannelDisabled, localEnabledWrite, pendingChannelEditor, readSavedChannel, writeChannelEnabled, type ChannelEnabledIntent } from '../channel-persistence.js';
+import { acknowledgedEnabledWrites, channelEnabledIntents, confirmChannelOverwrite, enabledWrites, isChannelDisabled, localEnabledWrite, pendingChannelOperation, readSavedChannel, writeChannelEnabled, type ChannelEnabledIntent } from '../channel-persistence.js';
 import { channelScripts, channelScriptsMatch, normalizeImportedChannelScripts, validateChannelScripts } from '../channel-script-validation.js';
 import * as router from '../../core/router.js';
 import { getPref, setPrefs } from '../../core/prefs.js';
@@ -1666,16 +1666,16 @@ export function ChannelsView() {
                         skipped.set(target, `${row.name}: ${intent.skip}`);
                         return;
                     }
-                    const editor = pendingChannelEditor(row.id);
-                    if (editor) return editor;
+                    const operation = pendingChannelOperation(row.id);
+                    if (operation) return operation;
                     const version = intent.saveVersion;
                     if (selected) await validateChannelForEnable(row.id, selected, priorWrite, () => {
                         if (!canAct()) throw canceled;
                     });
                     if (!canAct()) return;
-                    // The final verification response may predate a save. Check
+                    // An operation may have started during verification. Check
                     // again in the same turn that sends the enabled write.
-                    if (pendingChannelEditor(row.id) || version !== intent.saveVersion) continue;
+                    if (pendingChannelOperation(row.id) || version !== intent.saveVersion) continue;
                     await writeChannelEnabled(row.id, intent, assertSession);
                     return;
                 }
@@ -1692,11 +1692,11 @@ export function ChannelsView() {
                 for (const target of remaining) {
                     if (!isCurrent()) return;
                     if (!owns(target)) continue;
-                    const editor = await apply(target);
-                    if (editor) deferred.push({ target, done: editor.done });
+                    const operation = await apply(target);
+                    if (operation) deferred.push({ target, done: operation.done });
                 }
                 if (!deferred.length) break;
-                // A save can pause its own row while the rest of the batch proceeds.
+                // A save or deployment can pause its own row while the rest of the batch proceeds.
                 await Promise.race(deferred.map(item => item.done));
                 remaining = deferred.map(item => item.target);
             }

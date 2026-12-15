@@ -105,19 +105,10 @@ const invalidLifecycleScript = 'var invalid = ;';
 async function importNewDraft(page: Page, id: string, content: string) {
     const writes: Request[] = [], deploys: Request[] = [];
     const validated: (string | null)[] = [];
-    const record = (request: Request) => {
-        expect(request.method()).toBe(writes.length ? 'PUT' : 'POST');
-        writes.push(request);
-        return true;
-    };
     await setup(page, {
-        [`GET /channels/${id}`]: () => {
-            const last = writes.at(-1);
-            if (!last) return null;
-            return content.startsWith('<') ? last.postData() : last.postDataJSON();
-        },
-        'POST /channels': record,
-        [`PUT /channels/${id}`]: record,
+        [`GET /channels/${id}`]: () => content.startsWith('<') ? writes[0]?.postData() ?? null : writes[0]?.postDataJSON() ?? null,
+        'POST /channels': (request: Request) => { writes.push(request); return true; },
+        [`PUT /channels/${id}`]: () => { throw new Error('Unexpected update of an imported draft'); },
         [`POST /channels/${id}/_deploy`]: (request: Request) => { deploys.push(request); return ''; },
         'POST /javascript/_validate': (request: Request) => {
             validated.push(request.postData());
@@ -125,14 +116,12 @@ async function importNewDraft(page: Page, id: string, content: string) {
         }
     });
     await importFile(page, content, 'Import Channel');
-    return { writes, deploys, validated, save: page.getByRole('button', { name: 'Save Changes', exact: true }) };
-}
-
-async function deployNewDraft(page: Page, deploys: Request[]) {
-    await page.getByRole('button', { name: 'Deploy Channel', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Deploy Channel', exact: true })
-        .getByRole('button', { name: 'Save and Deploy', exact: true }).click();
-    await expect.poll(() => deploys.length).toBe(1);
+    const save = async () => {
+        await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+        await expect.poll(() => writes.length).toBe(1);
+        return writes[0];
+    };
+    return { writes, deploys, validated, save };
 }
 
 for (const collection of ['unwrapped', 'wrapped', 'qualified'] as const) {
@@ -148,7 +137,7 @@ for (const collection of ['unwrapped', 'wrapped', 'qualified'] as const) {
         if (collection === 'wrapped') channel.properties = [channel.properties];
         const content = JSON.stringify({ channel }).replace('"LARGE"', '9007199254740993')
             .replace('"LARGE_ARRAY"', '9007199254740995').replace('"LARGE_SCALAR"', '9007199254740997');
-        const { writes, save } = await importNewDraft(page, channel.id, content);
+        const { save } = await importNewDraft(page, channel.id, content);
         const revert = page.getByRole('button', { name: 'Revert', exact: true });
         const fields = page.locator('.panel').filter({ has: revert }).locator('input[type=text]');
         await expect(fields).toHaveCount(expected.length * 2);
@@ -162,9 +151,7 @@ for (const collection of ['unwrapped', 'wrapped', 'qualified'] as const) {
             await revert.click();
             await page.getByRole('dialog', { name: 'Revert Custom Metadata' }).getByRole('button', { name: 'Revert' }).click();
         }
-        await save.click();
-        await expect.poll(() => writes.length).toBe(1);
-        expect(writes[0].postDataJSON().channel.properties.metaDataColumns[alias]).toEqual(expected);
+        expect((await save()).postDataJSON().channel.properties.metaDataColumns[alias]).toEqual(expected);
     });
 }
 
@@ -172,70 +159,57 @@ for (const [shape, collection] of [['empty object', {}], ['linked list', { '@cla
     test(`JSON import preserves empty metadata columns (${shape})`, async ({ page }) => {
         const channel = makeChannel('empty-metadata');
         channel.properties.metaDataColumns = [collection];
-        const { writes, save } = await importNewDraft(page, channel.id, JSON.stringify({ channel }));
+        const { save } = await importNewDraft(page, channel.id, JSON.stringify({ channel }));
         await expect(page.getByText('No custom metadata columns', { exact: true })).toBeVisible();
-        await save.click();
-        await expect.poll(() => writes.length).toBe(1);
-        expect(writes[0].postDataJSON().channel.properties.metaDataColumns).toEqual(collection);
+        expect((await save()).postDataJSON().channel.properties.metaDataColumns).toEqual(collection);
     });
 }
 
 for (const format of ['json', 'xml'] as const) {
-    test(`${format.toUpperCase()} import keeps wrapped storage and normalizes padded pruning ages`, async ({ page }) => {
-        const channel = makeChannel('pruning-record');
-        const archiveEnabled = format === 'xml';
-        channel.properties.messageStorageMode = { '@class': 'com.mirth.connect.model.MessageStorageMode', $: 'DISABLED' };
-        channel.exportData = { metadata: { enabled: true, pruningSettings: [{
-            pruneMetaDataDays: ['010'], pruneContentDays: [{ '@class': 'int', $: '060' }],
-            archiveEnabled: [{ '@class': 'boolean', $: String(archiveEnabled) }]
-        }] } };
-        const data = format === 'xml' ? fixtureXml('channel', channel) : JSON.stringify({ channel });
-        const { writes, save } = await importNewDraft(page, channel.id, data);
-        await expect(page.getByRole('slider', { name: 'Message storage mode' })).toHaveValue('1');
-        const metadata = page.getByRole('spinbutton', { name: 'Metadata pruning age (days)' });
-        const content = page.getByRole('spinbutton', { name: 'Content pruning age (days)' });
-        await expect(metadata).toHaveValue('10');
-        await expect(content).toHaveValue('60');
-        await expect(page.getByRole('checkbox', { name: 'Allow message archiving' })).toBeChecked({ checked: archiveEnabled });
-        await content.fill('9');
-        await page.getByRole('button', { name: 'Open in Wizard', exact: true }).click();
-        const next = page.getByRole('button', { name: 'Next', exact: true });
-        for (let step = 0; step < 6; step++) await next.click();
-        await expect(page.locator('.wiz-pane')).toContainText(/Message storage\s*Disabled/);
-        await page.getByRole('button', { name: 'Classic editor', exact: true }).click();
-        await save.click();
-        await expect.poll(() => writes.length).toBe(1);
-        if (format === 'xml') {
-            expect(writes[0].postData()).toContain('<pruneMetaDataDays>10</pruneMetaDataDays>');
-            expect(writes[0].postData()).toContain('<pruneContentDays>9</pruneContentDays>');
-            expect(writes[0].postData()).toContain('<archiveEnabled>true</archiveEnabled>');
-        } else {
-            expect(writes[0].postDataJSON().channel.exportData.metadata.pruningSettings).toMatchObject({
-                pruneMetaDataDays: 10, pruneContentDays: 9, archiveEnabled: false
-            });
-        }
-    });
-
-    test(`${format.toUpperCase()} import retains archiving when enabling pruning on empty settings`, async ({ page }) => {
-        const channel = makeChannel('empty-pruning-settings');
-        channel.exportData = { metadata: { enabled: true, pruningSettings: null } };
-        const data = format === 'xml' ? fixtureXml('channel', channel) : JSON.stringify({ channel });
-        const { writes, save } = await importNewDraft(page, channel.id, data);
-
-        await page.getByRole('radio', { name: 'Prune metadata older than' }).check();
-        await page.getByRole('spinbutton', { name: 'Metadata pruning age (days)' }).fill('10');
-        await expect(page.getByRole('checkbox', { name: 'Allow message archiving' })).toBeChecked();
-        await save.click();
-        await expect.poll(() => writes.length).toBe(1);
-        if (format === 'xml') {
-            expect(writes[0].postData()).toContain('<pruneMetaDataDays>10</pruneMetaDataDays>');
-            expect(writes[0].postData()).toContain('<archiveEnabled>true</archiveEnabled>');
-        } else {
-            expect(writes[0].postDataJSON().channel.exportData.metadata.pruningSettings).toMatchObject({
-                pruneMetaDataDays: 10, archiveEnabled: true
-            });
-        }
-    });
+    for (const empty of [false, true]) {
+        test(`${format} import preserves storage and archiving with ${empty ? 'empty' : 'padded'} pruning settings`, async ({ page }) => {
+            const channel = makeChannel('pruning-record');
+            const archiveEnabled = empty || format === 'xml';
+            const pruneErroredMessages = format === 'json';
+            channel.properties.messageStorageMode = { '@class': 'com.mirth.connect.model.MessageStorageMode', $: 'DISABLED' };
+            channel.exportData = { metadata: { enabled: true, pruningSettings: empty ? { pruneErroredMessages: [] } : [{
+                pruneMetaDataDays: ['010'], pruneContentDays: [{ '@class': 'int', $: '060' }],
+                archiveEnabled: [{ '@class': 'boolean', $: String(archiveEnabled) }],
+                pruneErroredMessages: [String(pruneErroredMessages)]
+            }] } };
+            const data = format === 'xml' ? fixtureXml('channel', channel) : JSON.stringify({ channel });
+            const { save } = await importNewDraft(page, channel.id, data);
+            await expect(page.getByRole('slider', { name: 'Message storage mode' })).toHaveValue('1');
+            const metadata = page.getByRole('spinbutton', { name: 'Metadata pruning age (days)' });
+            const pruneErrors = page.getByRole('checkbox', { name: 'Prune errored messages' });
+            if (empty) {
+                await page.getByRole('radio', { name: 'Prune metadata older than' }).check();
+                await metadata.fill('10');
+            } else {
+                const content = page.getByRole('spinbutton', { name: 'Content pruning age (days)' });
+                await expect(metadata).toHaveValue('10');
+                await expect(content).toHaveValue('60');
+                await content.fill('9');
+                await page.getByRole('button', { name: 'Open in Wizard', exact: true }).click();
+                const next = page.getByRole('button', { name: 'Next', exact: true });
+                for (let step = 0; step < 6; step++) {
+                    await next.click();
+                    if (step === 1) await expect(pruneErrors).toBeChecked({ checked: pruneErroredMessages });
+                }
+                await expect(page.locator('.wiz-pane')).toContainText(/Message storage\s*Disabled/);
+                await page.getByRole('button', { name: 'Classic editor', exact: true }).click();
+            }
+            await expect(page.getByRole('checkbox', { name: 'Allow message archiving' })).toBeChecked({ checked: archiveEnabled });
+            await expect(pruneErrors).toBeChecked({ checked: !empty && pruneErroredMessages });
+            const write = await save();
+            const expected = { pruneMetaDataDays: 10, archiveEnabled, ...(!empty && { pruneContentDays: 9, pruneErroredMessages }) };
+            if (format === 'json') {
+                const pruning = write.postDataJSON().channel.exportData.metadata.pruningSettings;
+                expect(pruning).toMatchObject(expected);
+                if (empty) expect(pruning).not.toHaveProperty('pruneErroredMessages');
+            } else for (const [key, value] of Object.entries(expected)) expect(write.postData()).toContain(`<${key}>${value}</${key}>`);
+        });
+    }
 }
 
 for (const field of ['exportData', 'metadata'] as const) {
@@ -247,14 +221,12 @@ for (const field of ['exportData', 'metadata'] as const) {
         channel.exportData = { metadata: { enabled: true, pruningSettings: [{ pruneMetaDataDays: 10 }] } };
         if (field === 'exportData') channel.exportData = [channel.exportData];
         else channel.exportData.metadata = [channel.exportData.metadata];
-        const { writes, save } = await importNewDraft(page, channel.id, JSON.stringify({ channel }));
+        const { save } = await importNewDraft(page, channel.id, JSON.stringify({ channel }));
         await expect(page.getByRole('spinbutton', { name: 'Metadata pruning age (days)' })).toHaveValue('10');
         await expect(page.getByRole('checkbox', { name: 'Allow message archiving' })).not.toBeChecked();
-        await save.click();
-        const warning = page.getByRole('dialog', { name: 'Warning', exact: true });
-        await expect(warning).toContainText('Channel saved disabled');
-        expect(writes).toHaveLength(1);
-        expect(writes[0].postDataJSON().channel).toMatchObject({
+        const write = await save();
+        await expect(page.getByRole('dialog', { name: 'Warning', exact: true })).toContainText('Channel saved disabled');
+        expect(write.postDataJSON().channel).toMatchObject({
             deployScript: invalidLifecycleScript, undeployScript: '',
             exportData: { metadata: { enabled: false, pruningSettings: { pruneMetaDataDays: 10, archiveEnabled: false } } }
         });
@@ -270,7 +242,9 @@ test('XML import retains and validates typed lifecycle script text before deploy
     const { writes, validated, deploys } = await importNewDraft(page, channel.id, fixtureXml('channel', channel));
     await page.getByRole('tab', { name: 'Scripts', exact: true }).click();
     await expect(page.locator('textarea.ce-area')).toHaveValue(script);
-    await deployNewDraft(page, deploys);
+    await page.getByRole('button', { name: 'Deploy Channel', exact: true }).click();
+    await page.getByRole('button', { name: 'Save and Deploy', exact: true }).click();
+    await expect.poll(() => deploys).toHaveLength(1);
     expect(validated.sort()).toEqual([script, channel.preprocessingScript, channel.postprocessingScript].sort());
     expect(writes).toHaveLength(1);
     const savedScripts = await page.evaluate(xml => Array.from(
@@ -288,17 +262,15 @@ for (const field of ['exportData', 'metadata', 'pruningSettings', 'pruneMetaData
         const pruningSettings = field === 'pruningSettings' ? marker : { pruneMetaDataDays: marker, pruneContentDays: marker };
         const metadata = field === 'metadata' ? marker : { enabled: true, pruningSettings };
         channel.exportData = field === 'exportData' ? marker : { metadata };
-        const { writes, save } = await importNewDraft(page, channel.id, fixtureXml('channel', channel));
+        const { save } = await importNewDraft(page, channel.id, fixtureXml('channel', channel));
         const age = page.getByRole('spinbutton', { name: 'Metadata pruning age (days)' });
         await expect(age).toBeDisabled();
         await expect(page.getByRole('spinbutton', { name: 'Content pruning age (days)' })).toBeDisabled();
         await page.getByRole('radio', { name: 'Prune metadata older than' }).check();
         await age.fill('10');
-        await save.click();
+        const write = await save();
         await expect(page.getByRole('dialog', { name: 'Warning', exact: true })).toContainText('Channel saved disabled');
-
-        expect(writes).toHaveLength(1);
-        const savedData = writes[0].postData()?.match(/<exportData\b[\s\S]*?<\/exportData>/)?.[0];
+        const savedData = write.postData()?.match(/<exportData\b[\s\S]*?<\/exportData>/)?.[0];
         expect(savedData).toContain('<enabled>false</enabled>');
         expect(savedData).toContain('<pruneMetaDataDays>10</pruneMetaDataDays>');
         expect(savedData).not.toContain('class="null"');

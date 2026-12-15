@@ -69,6 +69,10 @@ function normalizeImportedChannelMetadata(channel: OieObject): void {
         pruning[field] = typeof text === 'string' && /^0\d+$/.test(text) && Number.isSafeInteger(Number(text))
             ? Number(text) : text;
     }
+    const pruneErroredMessages = singleImportElement(pruning.pruneErroredMessages, 'pruneErroredMessages');
+    if (pruneErroredMessages === undefined) delete pruning.pruneErroredMessages;
+    else pruning.pruneErroredMessages = isXStreamBooleanTrue(pruneErroredMessages);
+
     const archiveEnabled = singleImportElement(pruning.archiveEnabled, 'archiveEnabled');
     const emptySettings = Object.keys(pruning).every(field => field === 'archiveEnabled' || field === '$' || field.startsWith('@'));
     // An empty record keeps the classic editor's checked default. The engine

@@ -1,7 +1,7 @@
 import { h, modal, toast } from '@oie/web-ui';
 import api from '@oie/web-api';
 import { captureEngineSession } from '../../core/engine-fetch.js';
-import { acknowledgedEnabledWrites, hasLocalChannelDisable, pendingChannelEditor, withDeployBlockedChannels } from '../channel-persistence.js';
+import { acknowledgedEnabledWrites, hasLocalChannelDisable, pendingChannelOperation, runChannelOperation, withDeployBlockedChannels } from '../channel-persistence.js';
 
 export type LifecycleAction = 'deploy' | 'start' | 'stop' | 'pause' | 'halt' | 'undeploy';
 
@@ -135,27 +135,31 @@ async function applyLifecycle(action: LifecycleAction, selectedIds: string[], bl
         if (choice === 'include') ids = plan.ids;
     }
 
-    if (action === 'deploy') {
+    if (assertDeploySession) {
         // The confirmation and the preceding dependency reads may outlive the first channel list.
-        assertDeploySession?.();
+        assertDeploySession();
         const latest = await api.channels.list(ids.length <= 50 ? ids : undefined);
-        assertDeploySession?.();
+        assertDeploySession();
         enabled = enabledById(latest);
         const availableIds = ids.filter(id => enabled.has(id));
         if (availableIds.length !== ids.length) toast('Unavailable channels will not be deployed.', 'warn');
 
         // Keep the initial write snapshot so a Disable acknowledged during this action still blocks it.
         const enabledIds = availableIds.filter(canDeploy);
-        const deployIds = enabledIds.filter(id => pendingChannelEditor(id)?.kind !== 'save');
+        const deployIds = enabledIds.filter(id => !pendingChannelOperation(id));
         if (deployIds.length !== enabledIds.length) {
-            toast(enabledIds.length === availableIds.length ? 'Channels with a pending save will not be deployed.'
-                : 'Disabled channels and channels with a pending save will not be deployed.', 'warn');
+            const skipped = enabledIds.length === availableIds.length ? 'Channels' : 'Disabled channels and channels';
+            toast(`${skipped} with a pending save or deployment will not be deployed.`, 'warn');
         } else if (deployIds.length !== availableIds.length) toast('Disabled channels will not be deployed.', 'warn');
         if (!deployIds.length) return false;
-        onDeployTarget?.(deployIds.length === 1
-            ? latest.find(channel => String(channel.id) === deployIds[0])?.name || deployIds[0]
-            : `${deployIds.length} channels`);
-        await api.engine.deployMany(deployIds);
+        return runChannelOperation(deployIds, assertDeploySession, async () => {
+            onDeployTarget?.(deployIds.length === 1
+                ? latest.find(channel => String(channel.id) === deployIds[0])?.name || deployIds[0]
+                : `${deployIds.length} channels`);
+            await api.engine.deployMany(deployIds);
+            assertDeploySession();
+            return true;
+        });
     } else if (action === 'undeploy') await api.engine.undeployMany(ids);
     else if (action === 'start') {
         const statusById = new Map(statuses.map(status => [String(status.channelId), status]));
