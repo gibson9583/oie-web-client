@@ -34,7 +34,7 @@ import { isInvalidChannelPlaceholder } from '../../core/channel-xml.js';
 import { decodeChannelTemplates } from '../../core/oie.js';
 import { beginImportedChannelEdit, channelEditState, readOriginalInvalidChannels, updateChannelWithConflict } from '../../core/channel-save.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
-import { channelEnabledIntents, confirmChannelOverwrite, enabledWrites, localEnabledWrite, pendingChannelEditor, readSavedChannel, type ChannelEnabledIntent } from '../channel-persistence.js';
+import { channelEnabledIntents, confirmChannelOverwrite, enabledWrites, isChannelDisabled, localEnabledWrite, pendingChannelEditor, readSavedChannel, writeChannelEnabled, type ChannelEnabledIntent } from '../channel-persistence.js';
 import { channelScripts, channelScriptsMatch, validateChannelScripts } from '../channel-script-validation.js';
 import * as router from '../../core/router.js';
 import { getPref, setPrefs } from '../../core/prefs.js';
@@ -836,8 +836,15 @@ export function ChannelsView() {
         displayedChannels.current = shownChannels;
         const acknowledged = acknowledgedWritesByList.current.get(channels);
         if (acknowledged) {
+            const byId = new Map(channels.map(channel => [channel.id, channel]));
             for (const [id, write] of acknowledged) {
-                if (enabledWrites.get(id) === write) enabledWrites.delete(id);
+                if (localEnabledWrite(id) !== write) continue;
+                const channel = byId.get(id);
+                const enabled = channel?.exportData?.metadata?.enabled;
+                // A matching list confirms Disable. Keep its evidence for an
+                // editor read that omits metadata before the list sees Enable.
+                if (write.enabled || (write.reconciled && (enabled === true || enabled === 'true'))) enabledWrites.delete(id);
+                else if (isChannelDisabled(channel)) write.reconciled = true;
             }
             acknowledgedWritesByList.current.delete(channels);
         }
@@ -1591,7 +1598,7 @@ export function ChannelsView() {
         const resolveTags = () => sharedTags ??= sharedChannelTags(dataRef.current.channels);
         const batch = Symbol();
         const targets = rows.filter(row => currentIds.has(row.id)).map(row => {
-            const intent: ChannelEnabledIntent = { batch, enabled, isCurrent, dispatched: false, saveVersion: 0 };
+            const intent: ChannelEnabledIntent = { batch, enabled, isCurrent, saveVersion: 0 };
             return {
                 row,
                 intent,
@@ -1623,16 +1630,7 @@ export function ChannelsView() {
                     // The final verification response may predate a save. Check
                     // again in the same turn that sends the enabled write.
                     if (pendingChannelEditor(row.id) || version !== intent.saveVersion) continue;
-                    intent.dispatched = true;
-                    const write = { request: api.channels.setEnabled(row.id, enabled), assertSession, enabled, acknowledged: false };
-                    enabledWrites.set(row.id, write);
-                    try {
-                        await write.request;
-                        assertSession();
-                        write.acknowledged = true;
-                    } finally {
-                        if (!write.acknowledged && enabledWrites.get(row.id) === write) enabledWrites.delete(row.id);
-                    }
+                    await writeChannelEnabled(row.id, intent, assertSession);
                     return;
                 }
             } catch (e: any) {

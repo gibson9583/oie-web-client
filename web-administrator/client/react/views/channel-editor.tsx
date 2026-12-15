@@ -4,7 +4,7 @@ import { loadErrorMessage } from '../load-error.js';
 import { channelEditState, loadChannelForEdit, metaDataColumns, savedChannelXml, savedMetaDataColumns } from '../../core/channel-save.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
 import { channelEditorOrigin } from '../channel-editor-return.js';
-import { persistChannelEdits, notifyChannelSaved, warnIfChannelSavedAsInvalid, confirmLibraryOverwrite, channelSessionActive, warnIfChannelDisabled, deploySavedChannel } from '../channel-persistence.js';
+import { persistChannelEdits, notifyChannelSaved, warnIfChannelSavedAsInvalid, confirmLibraryOverwrite, channelSessionActive, warnIfChannelDisabled, deploySavedChannel, capturePendingChannelDisable, recordChannelEnabledChoice } from '../channel-persistence.js';
 import { channelDependencyState, copyLibrarySelection, copyDependencySelection, dependencySelection, librarySelection, refreshLibraryChoices, refreshDependencyChoices, hasDependencyChanges, hasLibraryChanges, persistChannelDependencies, persistLibraryAssociations } from '../../core/channel-dependencies.js';
 /*
  * Channel editor — parity with the Swing Administrator's channel setup pane,
@@ -1115,6 +1115,7 @@ function openDebugDeployModal(channel: any, save: () => Promise<boolean>, isEdit
     const sessionActive = channelSessionActive();
     const isCurrent = () => sessionActive() && isEditorActive();
     if (!isCurrent()) return;
+    const checkDisable = capturePendingChannelDisable(channel.id, isCurrent);
     const options = [
         { label: 'Deploy/Undeploy/Preprocessor/Postprocessor scripts' },
         { label: 'Attachment/Batch scripts' },
@@ -1139,7 +1140,7 @@ function openDebugDeployModal(channel: any, save: () => Promise<boolean>, isEdit
             {
                 label: 'Debug Deploy', primary: true,
                 onClick: async () => {
-                    if (!isCurrent()) return false;
+                    if (!await checkDisable()) return true;
                     const saved = await save();
                     if (!isCurrent() || !saved) return false;
                     const editState = channelEditState(channel);
@@ -1363,7 +1364,11 @@ function ChannelPropertiesPanel({ channel, version, isNewRef, tagState, markDirt
                         <div className="flex flex-wrap gap-y-1.5 gap-x-[16px] mt-0 mx-0 mb-1">
                             <label className="check">
                                 <input type="checkbox" checked={metadata.enabled !== false}
-                                    onChange={(e: any) => { metadata.enabled = e.target.checked; markDirty(); }} />
+                                    onChange={(e: any) => {
+                                        metadata.enabled = e.target.checked;
+                                        recordChannelEnabledChoice(channel, metadata.enabled);
+                                        markDirty();
+                                    }} />
                                 Enabled
                             </label>
                             <label className="check">
@@ -2809,13 +2814,14 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         const sessionActive = channelSessionActive();
         const isCurrent = () => sessionActive() && isEditorActive();
         if (!isCurrent() || warnIfImportPending()) return;
+        const checkDisable = capturePendingChannelDisable(channel.id, isCurrent);
         // Match the Swing channel-view deploy (Frame.doDeployFromChannelView):
         // unsaved changes prompt to save-and-deploy; otherwise a plain confirm.
         if (isDirty()) {
             const confirmed = await confirmDialog('Deploy Channel',
                 `Save and deploy ${describeTargets('channel', [channel])}? Unsaved changes will be saved before deployment.`,
                 { okLabel: 'Save and Deploy' });
-            if (!isCurrent() || !confirmed) return;
+            if (!confirmed || !await checkDisable()) return;
             const saved = await save();
             if (!isCurrent() || !saved) return;
             const state = channelEditState(channel);
@@ -2827,7 +2833,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         }
         if (!isCurrent() || warnIfImportPending() || warnIfChannelDisabled(channel)) return;
         try {
-            const deployed = await withEditorSave(() => deploySavedChannel(channel.id, isCurrent), 'Deploying channel…');
+            const deployed = await withEditorSave(async () => await checkDisable() && deploySavedChannel(channel.id, isCurrent), 'Deploying channel…');
             if (!deployed || !isCurrent()) return;
             // Switch to the Dashboard to watch deployment (matches Swing).
             toast(`Deploying ${channel.name}`);

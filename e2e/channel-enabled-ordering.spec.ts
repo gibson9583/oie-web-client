@@ -247,3 +247,166 @@ for (const deploy of [false, true]) {
         }
     });
 }
+
+for (const metadataMissing of [false, true]) {
+    test(`Deploy honors an acknowledged Disable when the channel read ${metadataMissing ? 'omits metadata' : 'still reports enabled'}`, async ({ page }) => {
+        const overlap = channelFixture('overlap', true);
+        const disableReceipt = gate();
+        const writes: string[] = [];
+        let acknowledged = false;
+        await mockEngine(page, {
+            'GET /channels': { list: { channel: [overlap] } },
+            'GET /channels/overlap': () => ({ channel: acknowledged && metadataMissing ? { ...overlap, exportData: {} } : overlap }),
+            'POST /channels/overlap/enabled/false': async () => {
+                writes.push('disable');
+                await disableReceipt.wait;
+                acknowledged = true;
+                return '';
+            },
+            'POST /channels/overlap/_deploy': () => { writes.push('deploy'); return ''; }
+        });
+        try {
+            await page.goto('/channels');
+            await selectChannels(page, ['overlap']);
+            await button(page, 'Disable Channel').click();
+            await expect.poll(() => writes).toEqual(['disable']);
+            await button(page, 'Edit Channel').click();
+            await button(page, 'Deploy Channel').click();
+            await button(page, 'Deploy').click();
+            await expect(page.getByText('Deploying channel…', { exact: true })).toBeVisible();
+            disableReceipt.open();
+            await expect(dialog(page, 'Warning')).toContainText('Enable and save the channel before deploying.');
+            expect(writes).toEqual(['disable']);
+        } finally {
+            disableReceipt.open();
+        }
+    });
+}
+
+for (const editor of ['classic', 'guided']) test(`A stale list and stale preflight preserve Disable until a fresh ${editor} Enable is accepted`, async ({ page }) => {
+    const overlap = channelFixture('overlap', true);
+    const stale = structuredClone(overlap);
+    let listReads = 0;
+    let readback = false;
+    const writes: boolean[] = [];
+    let deploys = 0;
+    await mockEngine(page, {
+        'GET /channels': () => { listReads++; return { list: { channel: [stale] } }; },
+        'GET /channels/overlap': () => ({ channel: readback ? overlap : stale }),
+        'POST /channels/overlap/enabled/false': () => { overlap.exportData.metadata.enabled = false; return ''; },
+        'PUT /channels/overlap': (request: Request) => {
+            const channel = request.postDataJSON().channel;
+            writes.push(channel.exportData.metadata.enabled);
+            Object.assign(overlap, channel);
+            readback = true;
+            return true;
+        },
+        'POST /channels/overlap/_deploy': () => { deploys++; return ''; }
+    });
+    await page.goto('/channels');
+    await selectChannels(page, ['overlap']);
+    await button(page, 'Disable Channel').click();
+    await expect.poll(() => listReads).toBeGreaterThan(1);
+    await expect(button(page, 'Refresh')).toBeEnabled();
+    await button(page, 'Edit Channel').click();
+    await page.locator('.view-body input').first().fill('Renamed overlap');
+    await button(page, 'Save Changes').click();
+    await expect.poll(() => writes).toEqual([false]);
+    await expect(button(page, 'Save Changes')).not.toBeVisible();
+    await expect(enabledCheckbox(page)).not.toBeChecked();
+
+    if (editor === 'guided') {
+        await button(page, 'Open in Wizard').click();
+        await page.locator('.wiz-step', { hasText: 'Channel Options' }).click();
+        await page.getByRole('checkbox', { name: 'Channel enabled', exact: true }).check();
+        await page.locator('.wiz-step', { hasText: 'Review' }).click();
+        await page.getByRole('main').getByRole('button', { name: 'Save & Deploy', exact: true }).click();
+    } else {
+        await enabledCheckbox(page).check();
+        await button(page, 'Deploy Channel').click();
+        await button(page, 'Save and Deploy').click();
+    }
+    await expect.poll(() => deploys).toBe(1);
+    expect(writes).toEqual([false, true]);
+});
+
+test('A displayed disabled row protects a metadata-less editor read until a later list explicitly confirms Enable', async ({ page }) => {
+    const overlap = channelFixture('overlap', true);
+    let deploys = 0;
+    await mockEngine(page, {
+        'GET /channels': () => ({ list: { channel: [overlap] } }),
+        'GET /channels/overlap': () => ({ channel: { ...overlap, exportData: {} } }),
+        'POST /channels/overlap/enabled/false': () => { overlap.exportData.metadata.enabled = false; return ''; },
+        'POST /channels/overlap/_deploy': () => { deploys++; return ''; }
+    });
+    await page.goto('/channels');
+    await selectChannels(page, ['overlap']);
+    await button(page, 'Disable Channel').click();
+    await expect(button(page, 'Enable Channel')).toBeVisible();
+    await button(page, 'Edit Channel').click();
+    await button(page, 'Deploy Channel').click();
+    await button(page, 'Deploy').click();
+    await expect(dialog(page, 'Warning')).toContainText('Enable and save the channel before deploying.');
+    expect(deploys).toBe(0);
+    await dialog(page, 'Warning').getByRole('button', { name: 'Close', exact: true }).last().click();
+
+    overlap.exportData.metadata.enabled = true;
+    await page.getByRole('button', { name: 'Channels', exact: true }).click();
+    await selectChannels(page, ['overlap']);
+    await expect(button(page, 'Disable Channel')).toBeVisible();
+    await button(page, 'Edit Channel').click();
+    await button(page, 'Deploy Channel').click();
+    await button(page, 'Deploy').click();
+    await expect.poll(() => deploys).toBe(1);
+});
+
+for (const rename of [false, true]) {
+    test(`${rename ? 'Save and Deploy' : 'Deploy'} stops when Disable loses its response during confirmation`, async ({ page }) => {
+        const overlap = channelFixture('overlap', true);
+        const receipt = gate();
+        const writes: string[] = [];
+        await mockEngine(page, {
+            'GET /channels': { list: { channel: [overlap] } },
+            'GET /channels/overlap': { channel: overlap },
+            'POST /channels/overlap/enabled/false': async () => {
+                writes.push('disable');
+                await receipt.wait;
+                return { __status: 502, body: { error: 'Channel action response lost' } };
+            },
+            'PUT /channels/overlap': (request: Request) => {
+                writes.push('save');
+                Object.assign(overlap, request.postDataJSON().channel);
+                return true;
+            },
+            'POST /channels/overlap/_deploy': () => { writes.push('deploy'); return ''; }
+        });
+        try {
+            await page.goto('/channels');
+            await selectChannels(page, ['overlap']);
+            await button(page, 'Disable Channel').click();
+            await expect.poll(() => writes).toEqual(['disable']);
+            await button(page, 'Edit Channel').click();
+            if (rename) await page.locator('.view-body input').first().fill('Renamed overlap');
+            const confirm = () => button(page, rename ? 'Save and Deploy' : 'Deploy');
+            await button(page, 'Deploy Channel').click();
+            await expect(confirm()).toBeVisible();
+            receipt.open();
+            const error = dialog(page, 'Error');
+            await expect(error).toContainText('Channel action response lost');
+            await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+            await confirm().click();
+            const warning = dialog(page, 'Warning');
+            await expect(warning).toContainText('The Disable action outcome is unknown.');
+            expect(writes).toEqual(['disable']);
+            await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+
+            // This request never reached the engine. A new confirmation checks
+            // the channel again and may proceed without the earlier receipt.
+            await button(page, 'Deploy Channel').click();
+            await confirm().click();
+            await expect.poll(() => writes).toEqual(rename ? ['disable', 'save', 'deploy'] : ['disable', 'deploy']);
+        } finally {
+            receipt.open();
+        }
+    });
+}

@@ -22,6 +22,7 @@ import * as TabsPrimitive from '@radix-ui/react-tabs';
 import { CodeEditor } from '../ui.jsx';
 import { loadErrorMessage } from '../load-error.js';
 import { CHANNEL_SCRIPTS } from '../channel-script-validation.js';
+import { recordChannelEnabledChoice } from '../channel-persistence.js';
 import { pruningAgeDraft } from '../pruning-age-draft.js';
 import { Icon } from '../bridges.jsx';
 import { openRadixDialog } from '../dialog-host.jsx';
@@ -807,10 +808,13 @@ export function ChannelSettings({ channel, version, onChange }: any) {
         tick();
     };
 
-    const chk = (obj: any, k: any, label: any, opts = {}) => (
-        <label className={`flex items-center gap-2 ${(opts as any).disabled ? 'opacity-50' : ''}`}>
-            <input type="checkbox" checked={obj[k] === true} disabled={(opts as any).disabled}
-                onChange={(e: any) => { obj[k] = e.target.checked; tick(); }} />{label}
+    const chk = (obj: any, k: any, label: any, opts: { disabled?: boolean; onChange?: (checked: boolean) => void } = {}) => (
+        <label className={`flex items-center gap-2 ${opts.disabled ? 'opacity-50' : ''}`}>
+            <input type="checkbox" checked={obj[k] === true} disabled={opts.disabled} onChange={e => {
+                obj[k] = e.target.checked;
+                opts.onChange?.(e.target.checked);
+                tick();
+            }} />{label}
         </label>
     );
 
@@ -824,7 +828,7 @@ export function ChannelSettings({ channel, version, onChange }: any) {
                             <option value="STARTED">Started</option><option value="PAUSED">Paused</option><option value="STOPPED">Stopped</option>
                         </select>
                     </label>
-                    {chk(meta.metadata, 'enabled', 'Channel enabled')}
+                    {chk(meta.metadata, 'enabled', 'Channel enabled', { onChange: enabled => recordChannelEnabledChoice(channel, enabled) })}
                     {chk(p, 'clearGlobalChannelMap', 'Clear global channel map on deploy')}
                 </div>
             </div>

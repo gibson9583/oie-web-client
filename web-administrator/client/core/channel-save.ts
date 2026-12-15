@@ -420,6 +420,7 @@ export async function saveChannelModel(channel: any, options: {
     validateScripts?: (submitted: any) => Promise<boolean | 'unavailable' | null>;
     onChannelWrite?: (enabledChoice: boolean | undefined, verify?: VerifyChannelWrite) => Promise<void>;
     skipUnchanged?: boolean;
+    localDisable?: 'preserve' | 'enable';
 }): Promise<boolean> {
     const assertSession = captureEngineSession();
     assertSession();
@@ -544,11 +545,12 @@ export async function saveChannelModel(channel: any, options: {
         }
         const workingAtSubmit = fingerprint(channel);
         const credentialRepair = repairFileCredentials(submitted);
-        // A fresh Enable choice can also follow a verified disabled write whose receipt was lost.
-        const mustKeepDisabled = (saved: any) => isChannelDisabled(saved)
-            && !isChannelDisabled(submitted)
-            && (verifiedDisabledSave && isExplicitlyEnabled(submitted)
-                ? fingerprint(saved) !== verifiedDisabledSave : !isChannelDisabled(original));
+        // A local Disable receipt can be newer than the metadata returned by a read.
+        const enableAfterLocalDisable = options.localDisable === 'enable' && isExplicitlyEnabled(submitted);
+        const mustKeepDisabled = (saved: any) => !isChannelDisabled(submitted) && !enableAfterLocalDisable
+            && (options.localDisable === 'preserve' || (isChannelDisabled(saved)
+                && (verifiedDisabledSave && isExplicitlyEnabled(submitted)
+                    ? fingerprint(saved) !== verifiedDisabledSave : !isChannelDisabled(original))));
         let preservedDisabled = mustKeepDisabled(current);
         if (preservedDisabled) disableChannel(submitted);
         // Validate the exact copied scripts that will be submitted. Prepare the
@@ -559,7 +561,7 @@ export async function saveChannelModel(channel: any, options: {
         if (invalidScripts) disableChannel(submitted);
         const normalized = credentialRepair || invalidScripts || preservedDisabled;
         const normalizedAtSubmit = normalized ? fingerprint(submitted) : workingAtSubmit;
-        const unchanged = !state.isNew && !conflict && options.skipUnchanged
+        const unchanged = !state.isNew && !conflict && options.skipUnchanged && !enableAfterLocalDisable
             && isChannelDisabled(current) === isChannelDisabled(submitted)
             && normalizedAtSubmit === state.workingBaseline;
         // A skipped write still needs to confirm that the saved channel is disabled.
@@ -645,7 +647,7 @@ export async function saveChannelModel(channel: any, options: {
                 if (options.onChannelWrite && !rejected && String(receipt) !== 'false') {
                     assertSession();
                     const enabledChoice = isChannelDisabled(submitted) ? false
-                        : isExplicitlyEnabled(submitted) && (isChannelDisabled(original) || verifiedDisabledSave) ? true : undefined;
+                        : isExplicitlyEnabled(submitted) && (isChannelDisabled(original) || verifiedDisabledSave || enableAfterLocalDisable) ? true : undefined;
                     const verify: VerifyChannelWrite | undefined = String(receipt) === 'true' ? undefined : async () => {
                         const { model: saved } = await readEditorChannel(channel.id).catch(() => ({ model: null }));
                         assertSession();
