@@ -7,7 +7,8 @@
  * would otherwise normalize to '\n'.
  */
 
-import { decodeChannelTemplates, encodeChannelTemplates, normalizeImportedChannelRecords, normalizeImportedConnectorProperties, validateChannel, validateChannelStorageQueues } from './oie.js';
+import { decodeChannelTemplates, encodeChannelTemplates, validateChannel, validateChannelStorageQueues } from './oie.js';
+import { normalizeImportedChannelRecords, normalizeImportedConnectorProperties } from '../react/channel-settings.ts';
 
 let pass = 0, fail = 0;
 function eq(label, got, want) {
@@ -190,6 +191,23 @@ for (const enabled of [undefined, typedBoolean('false')]) {
     normalizeImportedConnectorProperties(xmlDestination, true, 'xml');
     eq(`editable XML displays and blocks an omitted or false destination flag (${JSON.stringify(enabled)})`,
         `${xmlDestination.enabled},${validateChannel(xmlDraft).join(',')}`, `false,${NEEDS_ENABLED}`);
+}
+
+for (const [format, supplied] of [['xml', ''], ['json', null], ['json', [null]], ['xml', undefined]]) {
+    const connector = { properties: supplied === undefined ? {} : { destinationConnectorProperties: supplied } };
+    normalizeImportedConnectorProperties(connector, true, format);
+    eq(`editable ${format} queue settings from ${JSON.stringify(supplied)}`, JSON.stringify(connector.properties), supplied === undefined
+        ? '{}' : '{"destinationConnectorProperties":{"threadCount":0,"retryIntervalMillis":0}}');
+}
+
+for (const [value, warnings] of [
+    [2, 0], ['+0x2', 0], ['#2', 0], [{ '@class': 'int', $: '010' }, 0],
+    ['-0x1', 2], ['#0', 2], ['008', 2], ['2\n', 2], [2147483648, 2],
+    [[], 2], [null, 2], [[{ '@class': 'null', $: 3 }], 2]
+]) {
+    const channel = channelWithQueues('PRODUCTION', {}, { queueEnabled: true, threadCount: value, retryIntervalMillis: value });
+    channel.destinationConnectors.connector[1].enabled = true;
+    eq(`active queue numeric settings from ${JSON.stringify(value)}`, validateChannel(channel).length, warnings);
 }
 
 console.log(`\noie.test: ${pass} passed, ${fail} failed`);

@@ -419,97 +419,7 @@ export function xStreamConnectorSettings(value) {
     const settings = element;
     return settings['@class'] === 'null' ? undefined : settings;
 }
-function assertSingleImportElement(value, field) {
-    if (Array.isArray(value) && (value.length > 1 || Array.isArray(value[0]))) {
-        throw new Error(`Expected a single ${field} element in the channel import.`);
-    }
-}
-function normalizeImportedRecord(parent, field) {
-    if (!parent || !Object.hasOwn(parent, field))
-        return undefined;
-    assertSingleImportElement(parent[field], field);
-    const record = xStreamConnectorSettings(parent[field]);
-    if (record)
-        parent[field] = record;
-    else
-        delete parent[field];
-    return record;
-}
-/** Apply import defaults and normalize JSON connector records. */
-export function normalizeImportedConnectorProperties(connector, isDestination = false, format = 'json') {
-    const properties = format === 'json' ? normalizeImportedRecord(connector, 'properties') : connector?.properties;
-    if (!isDestination || !connector || typeof connector !== 'object'
-        || connector['@reference'] || connector.enabled?.['@reference'])
-        return properties;
-    assertSingleImportElement(connector.enabled, 'enabled');
-    connector.enabled = isXStreamBooleanTrue(connector.enabled);
-    const settings = xStreamConnectorSettings(properties?.destinationConnectorProperties);
-    if (!settings || Object.hasOwn(settings, '@reference'))
-        return properties;
-    // Before 3.5, the engine adds the reattach flag if the field is absent.
-    const [major, minor] = String(settings['@version'] ?? '').split('.').map(Number);
-    const reattach = major > 3 || (major === 3 && minor >= 5) ? false : undefined;
-    for (const [field, value] of Object.entries({ threadCount: 0, retryIntervalMillis: 0, reattachAttachments: reattach })) {
-        const current = settings[field];
-        if (current !== undefined && !(Array.isArray(current) && current.length === 0))
-            continue;
-        if (value === undefined)
-            delete settings[field];
-        else
-            settings[field] = value;
-    }
-    if (format === 'xml')
-        return properties;
-    for (const field of ['threadCount', 'retryCount', 'retryIntervalMillis', 'queueBufferSize']) {
-        const text = xStreamText(settings[field]);
-        // XStream's IntegerConverter uses Integer.decode, including octal prefixes.
-        if (typeof text === 'string' && /^[+-]?0[0-7]+$/.test(text))
-            settings[field] = Number.parseInt(text, 8);
-    }
-    return properties;
-}
 const MAX_PRUNING_DAYS = 2147483647;
-/** Normalize editable export metadata while retaining the other imported fields. */
-export function normalizeImportedChannelMetadata(channel) {
-    const exportData = normalizeImportedRecord(channel, 'exportData');
-    const metadata = normalizeImportedRecord(exportData, 'metadata');
-    if (!metadata)
-        return;
-    // An existing record has a primitive enabled flag. Only an absent
-    // record defaults to enabled.
-    assertSingleImportElement(metadata.enabled, 'enabled');
-    metadata.enabled = isXStreamBooleanTrue(metadata.enabled);
-    const pruning = normalizeImportedRecord(metadata, 'pruningSettings');
-    if (!pruning)
-        return;
-    for (const field of ['pruneMetaDataDays', 'pruneContentDays']) {
-        assertSingleImportElement(pruning[field], field);
-        const age = singleXStreamElement(pruning[field]);
-        if (age === undefined || age?.['@class'] === 'null') {
-            delete pruning[field];
-            continue;
-        }
-        // XStream reads zero-prefixed integers as octal. Keep the decimal
-        // value shown in the editor and leave invalid input for validation.
-        const text = xStreamText(age) ?? '';
-        pruning[field] = typeof text === 'string' && /^0\d+$/.test(text) && Number(text) <= MAX_PRUNING_DAYS
-            ? Number(text) : text;
-    }
-}
-/** Align single-record JSON import fields with the model used by editor saves. */
-export function normalizeImportedChannelRecords(channel) {
-    normalizeImportedRecord(channel, 'properties');
-    normalizeImportedChannelMetadata(channel);
-    const destinations = channel.destinationConnectors;
-    // A wrapper has a connector member. Preserve bare arrays of connectors.
-    if (Array.isArray(destinations) && destinations.length === 1
-        && destinations[0] && Object.hasOwn(destinations[0], 'connector')) {
-        normalizeImportedRecord(channel, 'destinationConnectors');
-    }
-    normalizeImportedConnectorProperties(channel.sourceConnector);
-    for (const destination of destinationsOf(channel))
-        normalizeImportedConnectorProperties(destination, true);
-}
 /** Read the effective storage mode without changing the channel's wire representation. */
 export function channelMessageStorageMode(channel) {
     const mode = xStreamText(channel.properties?.messageStorageMode);
@@ -538,14 +448,28 @@ export function validateChannelStorageQueues(channel) {
     }
     return problems;
 }
-export function validateDestinationQueue(destination) {
+function isPositiveXStreamInteger(value) {
+    if (singleXStreamElement(value)?.['@class'] === 'null')
+        return false;
+    let count = xStreamText(value);
+    if (typeof count === 'string') {
+        // XStream uses Integer.decode. A sign belongs before the radix prefix.
+        const parts = /^\+?(?:(?:0x|#)([0-9a-f]+)|0([0-7]+)|(0|[1-9]\d*))$/i.exec(count);
+        if (!parts || parts[0] !== count)
+            return false;
+        const [, hex, octal, decimal] = parts;
+        count = hex ? Number.parseInt(hex, 16) : octal ? Number.parseInt(octal, 8) : Number(decimal);
+    }
+    return typeof count === 'number' && Number.isInteger(count) && count > 0 && count <= 2147483647;
+}
+function validateDestinationQueue(destination) {
     const settings = xStreamConnectorSettings(destination?.properties?.destinationConnectorProperties);
     if (destination?.enabled === false || destination?.enabled === 'false' || !isXStreamBooleanTrue(settings?.queueEnabled))
         return [];
     const name = destination.name || `Destination ${destination.metaDataId}`;
     return [
-        Number(xStreamText(settings?.threadCount) ?? 1) <= 0 && 'Queue threads',
-        Number(xStreamText(settings?.retryIntervalMillis) ?? 1) <= 0 && 'Retry interval'
+        !isPositiveXStreamInteger(settings?.threadCount) && 'Queue threads',
+        !isPositiveXStreamInteger(settings?.retryIntervalMillis) && 'Retry interval'
     ].filter(Boolean).map(label => `${label} must be greater than zero (${name}).`);
 }
 /** ChannelSetup validates only the enabled pruning ages before saving. */
@@ -569,6 +493,16 @@ export function validateChannelPruning(channel) {
     }
     return problems;
 }
+/** Validate the destination collection and active queues in either editor. */
+export function validateChannelDestinations(destinations) {
+    const problems = [];
+    if (!destinations.length)
+        problems.push('At least one destination connector is required');
+    else if (!destinations.some(d => d && d.enabled !== false && d.enabled !== 'false')) {
+        problems.push('At least one destination must be enabled');
+    }
+    return problems.concat(destinations.flatMap(validateDestinationQueue));
+}
 export function validateChannel(channel) {
     const problems = [];
     if (!channel || typeof channel !== 'object')
@@ -578,15 +512,7 @@ export function validateChannel(channel) {
     problems.push(...validateChannelStorageQueues(channel), ...validateChannelPruning(channel));
     connectorProblems(channel.sourceConnector, 'Source connector', problems);
     const dests = destinationsOf(channel);
-    if (!dests.length)
-        problems.push('At least one destination connector is required');
-    // Swing never lets a channel reach this state (its disable/delete actions
-    // refuse to drop the last enabled destination); catch it at save time too
-    // so an imported or previously saved channel can't be persisted this way.
-    else if (!dests.some(d => d && d.enabled !== false && d.enabled !== 'false')) {
-        problems.push('At least one destination must be enabled');
-    }
-    problems.push(...dests.flatMap(validateDestinationQueue));
+    problems.push(...validateChannelDestinations(dests));
     dests.forEach((d, i) => connectorProblems(d, d && (d.name || `Destination ${d.metaDataId ?? i + 1}`), problems));
     return problems;
 }

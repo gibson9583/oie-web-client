@@ -390,12 +390,26 @@ async function saveAndDeploy(page: Page) {
     await dialog(page, 'Deploy Channel').getByRole('button', { name: 'Save and Deploy', exact: true }).click();
 }
 
+const typedTrue = { '@class': 'boolean', $: 'true' };
+
 for (const tab of ['Source', 'Destinations'] as const) {
     test(`${tab} connector import and Save and Deploy cannot overlap`, async ({ page }) => {
         let channel = makeChannel('queue-import');
         const imported = structuredClone(tab === 'Source' ? channel.sourceConnector : channel.destinationConnectors.connector[0]);
-        if (tab === 'Source') imported.properties.sourceConnectorProperties.respondAfterProcessing = false;
-        else imported.properties.destinationConnectorProperties.queueEnabled = true;
+        if (tab === 'Source') {
+            const settings = imported.properties.sourceConnectorProperties;
+            delete settings.respondAfterProcessing;
+            settings.processingThreads = 2;
+        } else {
+            imported.name = 'Imported queue';
+            const queue = imported.properties.destinationConnectorProperties;
+            queue.queueEnabled = typedTrue;
+            queue.retryCount = { '@class': 'int', $: '010' };
+            queue.queueBufferSize = '010';
+            delete queue.threadCount;
+            delete queue.retryIntervalMillis;
+            delete queue.reattachAttachments;
+        }
         let releaseResources!: () => void, releaseSave!: () => void;
         const resources = new Promise<void>(resolve => { releaseResources = resolve; });
         const writeGate = new Promise<void>(resolve => { releaseSave = resolve; });
@@ -445,23 +459,43 @@ for (const tab of ['Source', 'Destinations'] as const) {
             await dismissProblem(page, `Disable ${tab === 'Source' ? 'source connector' : 'destination'} queueing`);
             expect(mutations).toEqual([]);
 
-            await openTab('Summary');
-            await storage.fill('5');
-            await expect(storage).toHaveValue('5');
-            await openTab(tab);
+            if (tab === 'Source') {
+                await sourceQueue(page).selectOption('off');
+            } else {
+                await openTab('Summary');
+                await storage.fill('5');
+                await expect(storage).toHaveValue('5');
+                await openTab(tab);
+                await save.click();
+                await expect(dialog(page, 'Cannot Save Channel')).toContainText('Retry interval must be greater than zero');
+                await dismissProblem(page, 'Queue threads must be greater than zero');
+                expect(saving).toBe(false);
+                await page.getByRole('row', { name: /Imported queue/ }).getByRole('cell', { name: '2', exact: true }).click();
+                await button(page, 'Advanced Queue Settings').click();
+                const settings = dialog(page, 'Settings');
+                const numbers = settings.getByRole('spinbutton');
+                await numbers.nth(1).fill('10000');
+                await numbers.nth(2).fill('2');
+                await settings.getByRole('button', { name: 'OK', exact: true }).click();
+            }
             await saveAndDeploy(page);
             await expect.poll(() => saving).toBe(true);
             // A queued task event must still be rejected inside the save lock.
             await page.locator('button').filter({ hasText: /^Import Connector$/ }).dispatchEvent('click');
             await expect(page.locator('input[type="file"]')).toHaveCount(0);
             releaseSave();
-            await expect.poll(() => mutations).toEqual(['DEVELOPMENT', 'deploy']);
+            await expect.poll(() => mutations).toEqual([tab === 'Source' ? 'DISABLED' : 'DEVELOPMENT', 'deploy']);
             if (tab === 'Source') {
-                expect(channel.sourceConnector.properties.sourceConnectorProperties.respondAfterProcessing).toBe(false);
+                expect(channel.sourceConnector.properties.sourceConnectorProperties).toMatchObject({
+                    respondAfterProcessing: true, processingThreads: 2
+                });
             } else {
                 const destinations = channel.destinationConnectors.connector;
                 expect(destinations).toHaveLength(2);
-                expect(destinations[1].properties.destinationConnectorProperties.queueEnabled).toBe(true);
+                expect(destinations[1].properties.destinationConnectorProperties).toMatchObject({
+                    '@version': '4.6.0', queueEnabled: typedTrue, retryCount: 8, queueBufferSize: 8,
+                    threadCount: 2, retryIntervalMillis: 10000, reattachAttachments: false
+                });
             }
         } finally {
             releaseResources();
@@ -470,85 +504,67 @@ for (const tab of ['Source', 'Destinations'] as const) {
     });
 }
 
-// Exercise each editor path here. The model tests cover the full Boolean and storage matrix.
-const typedTrue = { '@class': 'boolean', $: 'true' };
-for (const [description, format, settings, validFlag] of [
-    ['omitted response flag', 'xml', { processingThreads: 2 }],
-    ['whitespace-only settings', 'xml', ' \n '],
-    ['typed true response', 'xml', { respondAfterProcessing: typedTrue, processingThreads: 2 }, typedTrue],
-    ['null settings', 'json', null],
-    ['singleton settings', 'json', [{ respondAfterProcessing: [false], processingThreads: 2 }]],
-    ['singleton true response', 'json', { respondAfterProcessing: [typedTrue], processingThreads: 2 }, [typedTrue]]
-] as const) {
-    test(`source connector import handles ${description} on Save and Deploy`, async ({ page }) => {
+// The model tests cover the other Boolean spellings and missing settings records.
+for (const [format, flag] of [['xml', typedTrue], ['json', [typedTrue]]] as const) {
+    test(`${format.toUpperCase()} source connector import preserves a typed response flag`, async ({ page }) => {
         const channel = makeChannel('imported-queue');
         const imported = structuredClone(channel.sourceConnector);
-        imported.properties.sourceConnectorProperties = settings;
+        imported.properties.sourceConnectorProperties = { respondAfterProcessing: flag, processingThreads: 2 };
         const { writes, deployments } = await openQueueImport(page, channel, imported, format, 'Source');
-        const queue = sourceQueue(page);
-        if (validFlag) {
-            await expect(queue).toHaveValue('off');
-        } else {
-            await saveAndDeploy(page);
-            await dismissProblem(page, 'Disable source connector queueing before using Disabled message storage.');
-            expect(writes).toEqual([]);
-            expect(deployments()).toBe(0);
-            await expect(queue).toHaveValue('on');
-            await queue.selectOption('off');
-        }
+        await expect(sourceQueue(page)).toHaveValue('off');
         await saveAndDeploy(page);
         await expect.poll(deployments).toBe(1);
         expect(writes).toHaveLength(1);
-        const saved = writes[0].sourceConnector.properties.sourceConnectorProperties;
-        expect(saved.respondAfterProcessing).toEqual(validFlag ?? true);
-        if (settings && typeof settings === 'object') expect(saved.processingThreads).toBe(2);
+        expect(writes[0].sourceConnector.properties.sourceConnectorProperties).toMatchObject({
+            respondAfterProcessing: flag, processingThreads: 2
+        });
     });
 }
 
-for (const [description, format, settings] of [
-    ['uppercase queue flag', 'xml', { queueEnabled: 'TRUE' }],
-    ['typed queue flag', 'xml', { queueEnabled: typedTrue }],
-    ['singleton queue settings', 'json', [{ queueEnabled: [typedTrue], retryCount: 7 }]]
-] as const) {
-    test(`destination import with ${description} blocks guided deployment until corrected`, async ({ page }) => {
-        const channel = makeChannel('imported-queue');
-        const imported = structuredClone(channel.destinationConnectors.connector[0]);
-        imported.properties.destinationConnectorProperties = settings;
-        if (format === 'json') imported.enabled = [false];
-        const { writes, deployments } = await openQueueImport(page, channel, imported, format, 'Destinations');
-        const always = page.getByRole('radio', { name: 'Always', exact: true });
-        await expect(always).toBeChecked();
-        if (format === 'json') {
-            const importedRow = page.getByRole('row', { name: /Imported queue/ });
-            await expect(importedRow).toContainText('Disabled');
-            await page.getByRole('row', { name: /Destination 1/ }).click({ button: 'right' });
-            await page.getByRole('menuitem', { name: 'Delete Destination', exact: true }).click();
-            await dismissProblem(page, 'At least one destination must be enabled', true);
-        }
-        await button(page, 'Open in Wizard').click();
-        await button(page, 'Save & Deploy').click();
-        await dismissProblem(page, 'Disable destination queueing before using Raw message storage (Imported queue).', true);
-        expect(writes).toEqual([]);
-        expect(deployments()).toBe(0);
+test('a disabled imported destination with singleton queue settings blocks guided deployment', async ({ page }) => {
+    const channel = makeChannel('imported-queue');
+    const imported = structuredClone(channel.destinationConnectors.connector[0]);
+    imported.properties.destinationConnectorProperties = [{ queueEnabled: [typedTrue], retryCount: 7 }];
+    imported.enabled = [false];
+    const { writes, deployments } = await openQueueImport(page, channel, imported, 'json', 'Destinations');
+    const always = page.getByRole('radio', { name: 'Always', exact: true });
+    await expect(always).toBeChecked();
+    await expect(page.getByRole('row', { name: /Imported queue/ })).toContainText('Disabled');
+    await page.getByRole('row', { name: /Destination 1/ }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Delete Destination', exact: true }).click();
+    await dismissProblem(page, 'At least one destination must be enabled', true);
 
-        await page.locator('.wiz-step', { hasText: 'Destinations' }).click();
-        await page.getByText('Imported queue', { exact: true }).click();
-        await expect(always).toBeChecked();
-        await page.getByRole('radio', { name: 'Never', exact: true }).check();
-        await button(page, 'Save & Deploy').click();
-        await expect.poll(deployments).toBe(1);
-        expect(writes).toHaveLength(1);
-        const saved = writes[0].destinationConnectors.connector[1];
-        expect(saved.properties.destinationConnectorProperties.queueEnabled).toBe(false);
-        if (Array.isArray(settings)) {
-            expect(saved.enabled).toBe(false);
-            expect(saved.properties.destinationConnectorProperties).toMatchObject({
-                retryCount: 7, threadCount: 0, retryIntervalMillis: 0
-            });
-            expect(saved.properties.destinationConnectorProperties).not.toHaveProperty('reattachAttachments');
-        }
+    await button(page, 'Open in Wizard').click();
+    await button(page, 'Save & Deploy').click();
+    await dismissProblem(page, 'Disable destination queueing before using Raw message storage (Imported queue).', true);
+    expect(writes).toEqual([]);
+    expect(deployments()).toBe(0);
+    await page.locator('.wiz-step', { hasText: 'Destinations' }).click();
+    await page.getByText('Destination 1', { exact: true }).click();
+    await button(page, 'Remove').click();
+    await expect(always).toBeChecked();
+    await page.getByRole('radio', { name: 'Never', exact: true }).check();
+
+    await button(page, 'Save & Deploy').click();
+    await dismissProblem(page, 'At least one destination must be enabled', true);
+    await button(page, 'Channels').click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
+    await dismissProblem(page, 'At least one destination must be enabled', true);
+    expect(writes).toEqual([]);
+    expect(deployments()).toBe(0);
+
+    await button(page, 'Add').click();
+    await button(page, 'Save & Deploy').click();
+    await expect.poll(deployments).toBe(1);
+    expect(writes).toHaveLength(1);
+    const [saved, added] = writes[0].destinationConnectors.connector;
+    expect(added.enabled).toBe(true);
+    expect(saved.enabled).toBe(false);
+    expect(saved.properties.destinationConnectorProperties).toMatchObject({
+        queueEnabled: false, retryCount: 7, threadCount: 0, retryIntervalMillis: 0
     });
-}
+    expect(saved.properties.destinationConnectorProperties).not.toHaveProperty('reattachAttachments');
+});
 
 async function openQueueImport(page: Page, channel: ReturnType<typeof makeChannel>, imported: Record<string, any>,
     format: 'xml' | 'json', tab: 'Source' | 'Destinations') {
@@ -579,7 +595,7 @@ for (const surface of ['source', 'destination', 'guided'] as const) {
         channel.properties = [channel.properties];
         const connector = source ? channel.sourceConnector : channel.destinationConnectors.connector[0];
         const advanced = { retryCount: 4, retryIntervalMillis: 30_000, threadCount: 3, queueBufferSize: 16 };
-        if (source) connector.properties.sourceConnectorProperties.respondAfterProcessing = false;
+        if (source) connector.properties.sourceConnectorProperties = [{ respondAfterProcessing: [false], processingThreads: 2 }];
         else {
             const queue = connector.properties.destinationConnectorProperties;
             queue.queueEnabled = [true];
@@ -677,7 +693,9 @@ for (const surface of ['source', 'destination', 'guided'] as const) {
         else await expect.poll(() => deployments).toBe(1);
         expect(saved.properties.messageStorageMode).toEqual(guided ? 'PRODUCTION' : [mode]);
         if (surface === 'destination') expect(saved.destinationConnectors.connector[0].enabled).toBe(true);
-        if (source) expect(saved.sourceConnector.properties.sourceConnectorProperties.respondAfterProcessing).toBe(true);
+        if (source) expect(saved.sourceConnector.properties.sourceConnectorProperties).toMatchObject({
+            respondAfterProcessing: true, processingThreads: 2
+        });
         else expect(saved.destinationConnectors.connector[0].properties.destinationConnectorProperties).toMatchObject(guided
             ? { queueEnabled: [true], sendFirst: [true], threadCount: '1', retryIntervalMillis: '10000', reattachAttachments: false }
             : { ...advanced, queueEnabled: false, rotate: false, regenerateTemplate: false, includeFilterTransformer: false,

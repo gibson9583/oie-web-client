@@ -31,7 +31,8 @@ import * as store from '../../core/store.js';
 import { captureEngineSession } from '../../core/engine-fetch.js';
 import { channelDraftFromXml } from '../../core/channel-draft-xml.js';
 import { isInvalidChannelPlaceholder } from '../../core/channel-xml.js';
-import { decodeChannelTemplates, destinationsOf, normalizeImportedChannelMetadata, normalizeImportedChannelRecords, normalizeImportedConnectorProperties } from '../../core/oie.js';
+import { decodeChannelTemplates } from '../../core/oie.js';
+import { normalizeImportedChannelRecords } from '../channel-settings.js';
 import { beginImportedChannelEdit, channelEditState, readOriginalInvalidChannels, updateChannelWithConflict } from '../../core/channel-save.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
 import { acknowledgedEnabledWrites, channelEnabledIntents, confirmChannelOverwrite, enabledWrites, isChannelDisabled, localEnabledWrite, pendingChannelEditor, readSavedChannel, writeChannelEnabled, type ChannelEnabledIntent } from '../channel-persistence.js';
@@ -572,8 +573,7 @@ async function importChannelElement(channelEl: Element, existing: any, {
     if (openEditor && !saveAndOpen) {
         migrateDraftSmbSettings(channelEl);
         const draft = channelDraftFromXml(channelEl);
-        normalizeImportedChannelMetadata(draft.model);
-        for (const destination of destinationsOf(draft.model)) normalizeImportedConnectorProperties(destination, true, 'xml');
+        normalizeImportedChannelRecords(draft.model, 'xml');
         return { ...resolved, draft };
     }
     const body = serializeChannelExport(channelEl);

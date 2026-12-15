@@ -755,9 +755,13 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
         if (name === 'Basics') return nameError() ? [nameError()] : [];
         if (name === 'Channel Options') return [...oie.validateChannelStorageQueues(channel), ...oie.validateChannelPruning(channel)];
         if (name === 'Source') return connectorProblems(channel.sourceConnector, 'SOURCE', 'Source');
-        if (name === 'Destinations') return oie.destinationsOf(channel).flatMap(d => [
-            ...connectorProblems(d, 'DESTINATION', d.name || 'Destination'), ...oie.validateDestinationQueue(d)
-        ]);
+        if (name === 'Destinations') {
+            const destinations = oie.destinationsOf(channel);
+            return [
+                ...oie.validateChannelDestinations(destinations),
+                ...destinations.flatMap(d => connectorProblems(d, 'DESTINATION', d.name || 'Destination'))
+            ];
+        }
         return [];
     }
     // First step (by index) with a problem — used to jump the user there on Create.

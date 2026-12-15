@@ -23,7 +23,7 @@ import { CodeEditor } from '../ui.jsx';
 import { loadErrorMessage } from '../load-error.js';
 import { CHANNEL_SCRIPTS } from '../channel-script-validation.js';
 import { recordChannelEnabledChoice } from '../channel-persistence.js';
-import { pruningAgeDraft } from '../pruning-age-draft.js';
+import { pruningAgeDraft } from '../channel-settings.js';
 import { Icon } from '../bridges.jsx';
 import { openRadixDialog } from '../dialog-host.jsx';
 import { metaDataColumns } from '../../core/channel-save.js';

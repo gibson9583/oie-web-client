@@ -1,6 +1,6 @@
 import { h, modal, toast } from '@oie/web-ui';
 import api from '@oie/web-api';
-import { acknowledgedEnabledWrites, hasLocalChannelDisable, withDeployDisableFailures } from '../channel-persistence.js';
+import { acknowledgedEnabledWrites, hasLocalChannelDisable, pendingChannelEditor, withDeployBlockedChannels } from '../channel-persistence.js';
 
 export type LifecycleAction = 'deploy' | 'start' | 'stop' | 'pause' | 'halt' | 'undeploy';
 
@@ -90,11 +90,11 @@ function promptForRelated(action: LifecycleAction, ids: string[], statuses: any[
 
 export function runLifecycle(action: LifecycleAction, selectedIds: string[]): Promise<boolean> {
     return action === 'deploy'
-        ? withDeployDisableFailures(failed => applyLifecycle(action, selectedIds, failed))
+        ? withDeployBlockedChannels(blocked => applyLifecycle(action, selectedIds, blocked))
         : applyLifecycle(action, selectedIds);
 }
 
-async function applyLifecycle(action: LifecycleAction, selectedIds: string[], failedDisables?: ReadonlySet<string>): Promise<boolean> {
+async function applyLifecycle(action: LifecycleAction, selectedIds: string[], blocked?: ReadonlySet<string>): Promise<boolean> {
     if (!selectedIds.length) return false;
     if (action === 'halt') {
         await api.status.haltMany(selectedIds);
@@ -112,7 +112,7 @@ async function applyLifecycle(action: LifecycleAction, selectedIds: string[], fa
     const canDeploy = (id: string) => {
         const saved = enabled.get(id);
         const observedWrite = saved === true ? acknowledgedBeforeRead?.get(id) : undefined;
-        return saved !== false && !failedDisables?.has(id) && !hasLocalChannelDisable(id, observedWrite);
+        return saved !== false && !blocked?.has(id) && !hasLocalChannelDisable(id, observedWrite);
     };
     let actionableIds = selectedIds.map(String);
     if (action === 'deploy') {
@@ -132,9 +132,13 @@ async function applyLifecycle(action: LifecycleAction, selectedIds: string[], fa
     }
 
     if (action === 'deploy') {
-        // A Disable may be queued or completed while the dependency dialog is open.
-        const deployIds = ids.filter(canDeploy);
-        if (deployIds.length !== ids.length) toast('Disabled channels will not be deployed.', 'warn');
+        // A Disable or editor save may still be pending when the operator confirms.
+        const enabledIds = ids.filter(canDeploy);
+        const deployIds = enabledIds.filter(id => pendingChannelEditor(id)?.kind !== 'save');
+        if (deployIds.length !== enabledIds.length) {
+            toast(enabledIds.length === ids.length ? 'Channels with a pending save will not be deployed.'
+                : 'Disabled channels and channels with a pending save will not be deployed.', 'warn');
+        } else if (deployIds.length !== ids.length) toast('Disabled channels will not be deployed.', 'warn');
         if (!deployIds.length) return false;
         await api.engine.deployMany(deployIds);
     } else if (action === 'undeploy') await api.engine.undeployMany(ids);

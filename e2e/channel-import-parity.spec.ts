@@ -181,18 +181,25 @@ for (const [shape, collection] of [['empty object', {}], ['linked list', { '@cla
 }
 
 for (const format of ['json', 'xml'] as const) {
-    test(`${format.toUpperCase()} import saves padded pruning ages as decimal days`, async ({ page }) => {
+    test(`${format.toUpperCase()} import keeps wrapped storage and normalizes padded pruning ages`, async ({ page }) => {
         const channel = makeChannel('pruning-record');
+        channel.properties.messageStorageMode = { '@class': 'com.mirth.connect.model.MessageStorageMode', $: 'DISABLED' };
         channel.exportData = { metadata: { enabled: true, pruningSettings: [{
             pruneMetaDataDays: ['010'], pruneContentDays: [{ '@class': 'int', $: '060' }], archiveEnabled: false
         }] } };
         const data = format === 'xml' ? fixtureXml('channel', channel) : JSON.stringify({ channel });
         const { writes, save } = await importNewDraft(page, channel.id, data);
+        await expect(page.getByRole('slider', { name: 'Message storage mode' })).toHaveValue('1');
         const metadata = page.getByRole('spinbutton', { name: 'Metadata pruning age (days)' });
         const content = page.getByRole('spinbutton', { name: 'Content pruning age (days)' });
         await expect(metadata).toHaveValue('10');
         await expect(content).toHaveValue('60');
         await content.fill('9');
+        await page.getByRole('button', { name: 'Open in Wizard', exact: true }).click();
+        const next = page.getByRole('button', { name: 'Next', exact: true });
+        for (let step = 0; step < 6; step++) await next.click();
+        await expect(page.locator('.wiz-pane')).toContainText(/Message storage\s*Disabled/);
+        await page.getByRole('button', { name: 'Classic editor', exact: true }).click();
         await save.click();
         await expect.poll(() => writes.length).toBe(1);
         if (format === 'xml') {
@@ -203,21 +210,6 @@ for (const format of ['json', 'xml'] as const) {
                 pruneMetaDataDays: 10, pruneContentDays: 9, archiveEnabled: false
             });
         }
-    });
-}
-
-for (const format of ['json', 'xml'] as const) {
-    test(`${format.toUpperCase()} import shows wrapped Disabled message storage in wizard Review`, async ({ page }) => {
-        const channel = makeChannel('wrapped-storage');
-        channel.properties.messageStorageMode = { '@class': 'com.mirth.connect.model.MessageStorageMode', $: 'DISABLED' };
-        const data = format === 'xml' ? fixtureXml('channel', channel) : JSON.stringify({ channel });
-        await importNewDraft(page, channel.id, data);
-        await expect(page.getByRole('slider', { name: 'Message storage mode' })).toHaveValue('1');
-        await page.getByRole('button', { name: 'Open in Wizard', exact: true }).click();
-        const next = page.getByRole('button', { name: 'Next', exact: true });
-        for (let step = 0; step < 6; step++) await next.click();
-
-        await expect(page.locator('.wiz-pane')).toContainText(/Message storage\s*Disabled/);
     });
 }
 

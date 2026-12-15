@@ -1,5 +1,5 @@
 import { describeTargets } from '../action-targets.js';
-import { pruningAgeDraft } from '../pruning-age-draft.js';
+import { normalizeImportedConnectorProperties, pruningAgeDraft } from '../channel-settings.js';
 import { loadErrorMessage } from '../load-error.js';
 import { channelEditState, loadChannelForEdit, metaDataColumns, savedChannelXml, savedMetaDataColumns } from '../../core/channel-save.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
@@ -1671,7 +1671,8 @@ function importDataTypeDefaults(type: string, version: string) {
 
 async function prepareConnectorImport(text: string, mode: 'SOURCE' | 'DESTINATION', version: string) {
     const imported = parseConnectorImport(text, mode, version);
-    if (!text.trimStart().startsWith('<') && !oie.normalizeImportedConnectorProperties(imported, mode === 'DESTINATION')) {
+    // Standalone connector imports enter the editable model and save as JSON.
+    if (!normalizeImportedConnectorProperties(imported, mode === 'DESTINATION')) {
         throw new Error('File is not a connector export');
     }
     const definition = platform.connectorPanel(imported.transportName, mode);

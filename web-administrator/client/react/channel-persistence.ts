@@ -30,18 +30,23 @@ type ChannelEnabledWrite = {
 // or incomplete reads and through an unsuccessful attempt to enable again.
 export const channelEnabledIntents = new Map<string, ChannelEnabledIntent>();
 export const enabledWrites = new Map<string, ChannelEnabledWrite>();
-const editorOperations = new Map<string, { assertSession: () => void; done: Promise<void> }>();
+type EditorOperationKind = 'save' | 'deploy';
+const editorOperations = new Map<string, { kind: EditorOperationKind; assertSession: () => void; done: Promise<void> }>();
 const editorEnabledChoices = new WeakMap<object, { disable?: ChannelEnabledWrite; intent?: ChannelEnabledIntent }>();
-const activeBulkDeploys = new Set<{ failed: Set<string>; isCurrent: () => boolean }>();
+const activeBulkDeploys = new Set<{ blocked: Set<string>; isCurrent: () => boolean }>();
 
-export async function withDeployDisableFailures<T>(run: (failed: ReadonlySet<string>) => Promise<T>): Promise<T> {
-    const deploy = { failed: new Set<string>(), isCurrent: channelSessionActive() };
+export async function withDeployBlockedChannels<T>(run: (blocked: ReadonlySet<string>) => Promise<T>): Promise<T> {
+    const deploy = { blocked: new Set<string>(), isCurrent: channelSessionActive() };
     activeBulkDeploys.add(deploy);
     try {
-        return await run(deploy.failed);
+        return await run(deploy.blocked);
     } finally {
         activeBulkDeploys.delete(deploy);
     }
+}
+
+function blockActiveBulkDeploys(id: string) {
+    for (const deploy of activeBulkDeploys) if (deploy.isCurrent()) deploy.blocked.add(id);
 }
 
 function currentOperation<T extends { assertSession: () => void }>(operations: Map<string, T>, id: string): T | undefined {
@@ -82,7 +87,7 @@ export async function writeChannelEnabled(id: string, intent: ChannelEnabledInte
     } catch (error) {
         // A lost receipt can outlive the local write while Deploy still has an older list.
         if (!enabled && disableOutcomeUnknown(error) && localEnabledWrite(id) === write) {
-            for (const deploy of activeBulkDeploys) if (deploy.isCurrent()) deploy.failed.add(id);
+            blockActiveBulkDeploys(id);
         }
         throw error;
     } finally {
@@ -149,12 +154,12 @@ async function waitForEnabledWrite(write: ReturnType<typeof localEnabledWrite>):
     }
 }
 
-async function runChannelEditorOperation(id: string, assertSession: () => void,
+async function runChannelEditorOperation(id: string, kind: EditorOperationKind, assertSession: () => void,
     operation: (release: () => void) => Promise<boolean>): Promise<boolean> {
     if (pendingChannelEditor(id)) return false;
     let resolve!: () => void;
     const done = new Promise<void>(finish => { resolve = finish; });
-    const pending = { assertSession, done };
+    const pending = { kind, assertSession, done };
     editorOperations.set(id, pending);
     const release = () => {
         if (editorOperations.get(id) === pending) editorOperations.delete(id);
@@ -225,7 +230,7 @@ export async function deploySavedChannel(channelId: string, isCurrent: () => boo
         toast('A Disable action is pending for this channel. Check its state before deploying.', 'warn');
         return false;
     }
-    return runChannelEditorOperation(channelId, assertSession, async () => {
+    return runChannelEditorOperation(channelId, 'deploy', assertSession, async () => {
         const write = localEnabledWrite(channelId);
         if (write?.enabled === false && !await waitForEnabledWrite(write)) return false;
         if (!isCurrent()) return false;
@@ -253,7 +258,7 @@ export async function deploySavedChannel(channelId: string, isCurrent: () => boo
 
 export async function persistChannelModel(channel: any): Promise<boolean> {
     const assertSession = captureEngineSession();
-    return runChannelEditorOperation(channel.id, assertSession, release => saveEditorChannel(channel, assertSession, release));
+    return runChannelEditorOperation(channel.id, 'save', assertSession, release => saveEditorChannel(channel, assertSession, release));
 }
 
 function skipEnabledIntentAfterSave(intent: ChannelEnabledIntent, reason: string) {
@@ -291,11 +296,14 @@ async function saveEditorChannel(channel: any, assertSession: () => void, releas
                     if (editorEnabledChoices.get(channel) === choice) editorEnabledChoices.delete(channel);
                 }
                 const intent = channelEnabledIntents.get(channel.id);
-                if (!intent || intent.write || !intent.isCurrent()) return;
-                const conflicts = intent === earlierIntent && enabledChoice === !intent.enabled;
-                // A lost response only needs reconciliation for a conflicting older action.
-                const outcome = verify && conflicts ? await verify() : 'changed';
-                if (outcome === 'unchanged' || !intent.isCurrent() || channelEnabledIntents.get(channel.id) !== intent) return;
+                const tracksIntent = intent && !intent.write && intent.isCurrent();
+                const conflicts = tracksIntent && intent === earlierIntent && enabledChoice === !intent.enabled;
+                const mayDisable = enabledChoice === false;
+                const outcome = verify && (conflicts || (mayDisable && activeBulkDeploys.size)) ? await verify() : 'changed';
+                if (outcome === 'unchanged') return;
+                // An active deployment may still have a list from before this save.
+                if (mayDisable) blockActiveBulkDeploys(channel.id);
+                if (!tracksIntent || !intent.isCurrent() || channelEnabledIntents.get(channel.id) !== intent) return;
                 intent.saveVersion++;
                 if (conflicts) {
                     const reason = outcome === 'changed' ? 'The saved channel changed.' : 'The channel save could not be verified.';
