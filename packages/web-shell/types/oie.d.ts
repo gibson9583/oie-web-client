@@ -43,6 +43,16 @@ export declare function setDestinations(channel: OieObject, destinations: OieObj
 export declare function decodeChannelTemplates<T>(channel: T): T;
 /** Re-encode plain-text template fields to the engine's base64 wrapper form. */
 export declare function encodeChannelTemplates<T>(channel: T): T;
+/** Read XStream boolean text from a scalar, wrapped element or singleton array. */
+export declare function isXStreamBooleanTrue(value: unknown): boolean;
+/** View supplied connector settings. A scalar (including JSON null) creates an empty settings object. */
+export declare function xStreamConnectorSettings(value: unknown): OieObject | undefined;
+/** Convert a connector's single properties record before opening its editor. */
+export declare function normalizeImportedConnectorProperties(connector: OieObject | undefined): OieObject | undefined;
+/** Align single-record JSON import fields with the model used by editor saves. */
+export declare function normalizeImportedChannelRecords(channel: OieObject): void;
+/** Read the effective storage mode without changing the channel's wire representation. */
+export declare function channelMessageStorageMode(channel: OieObject): string | undefined;
 /** Match the storage requirements checked by Swing ChannelSetup on save. */
 export declare function validateChannelStorageQueues(channel: OieObject): string[];
 /** ChannelSetup validates only the enabled pruning ages before saving. */

@@ -100,28 +100,103 @@ function invalidChannelSummary(body: string, revision: number): string {
         + original + '</channelStatus></channelSummary></list>';
 }
 
-test('JSON import preserves exact numeric metadata names through Revert and Save', async ({ page }) => {
-    const channel = makeChannel('numeric-columns');
-    channel.properties.metaDataColumns.metaDataColumn = ['FIRST', 'SECOND'].map(name => ({ name, type: 'STRING', mappingName: name }));
+for (const wrapped of [false, true]) {
+    test(`JSON import preserves exact numeric metadata names${wrapped ? ' with singleton properties' : ''} through Revert and Save`, async ({ page }) => {
+        const channel = makeChannel('numeric-columns');
+        channel.properties.metaDataColumns.metaDataColumn = ['FIRST', 'SECOND'].map(name => ({ name, type: 'STRING', mappingName: name }));
+        if (wrapped) channel.properties = [channel.properties];
+        const writes: Model[] = [];
+        await setup(page, {
+            'GET /channels/numeric-columns': () => writes.length ? { channel: writes[0] } : null,
+            'POST /channels': (request: Request) => { writes.push(request.postDataJSON().channel); return true; }
+        });
+        const content = JSON.stringify({ channel }).replace('"name":"FIRST"', '"name":0')
+            .replace('"name":"SECOND"', '"name":9007199254740993');
+        await importFile(page, content, 'Import Channel');
+        const panel = page.locator('.panel').filter({ has: page.getByRole('button', { name: 'Revert', exact: true }) });
+        const names = panel.locator('input[type=text]');
+        await expect(names.first()).toHaveValue('0');
+        await expect(names.nth(2)).toHaveValue('9007199254740993');
+        await names.nth(2).fill('0');
+        await panel.getByRole('button', { name: 'Revert', exact: true }).click();
+        await page.getByRole('dialog', { name: 'Revert Custom Metadata' }).getByRole('button', { name: 'Revert' }).click();
+        await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+        await expect.poll(() => writes.length).toBe(1);
+        expect(writes[0].properties.metaDataColumns.metaDataColumn.map((column: Model) => column.name)).toEqual(['0', '9007199254740993']);
+    });
+}
+
+test('JSON import with a singleton pruning record validates and saves the corrected ages', async ({ page }) => {
+    const channel = makeChannel('pruning-record');
+    channel.exportData = { metadata: { enabled: true, pruningSettings: [{
+        pruneMetaDataDays: [1], pruneContentDays: [{ '@class': 'int', $: '60' }], archiveEnabled: false
+    }] } };
     const writes: Model[] = [];
     await setup(page, {
-        'GET /channels/numeric-columns': () => writes.length ? { channel: writes[0] } : null,
+        'GET /channels/pruning-record': () => writes.length ? { channel: writes[0] } : null,
         'POST /channels': (request: Request) => { writes.push(request.postDataJSON().channel); return true; }
     });
-    const content = JSON.stringify({ channel }).replace('"name":"FIRST"', '"name":0')
-        .replace('"name":"SECOND"', '"name":9007199254740993');
-    await importFile(page, content, 'Import Channel');
-    const panel = page.locator('.panel').filter({ has: page.getByRole('button', { name: 'Revert', exact: true }) });
-    const names = panel.locator('input[type=text]');
-    await expect(names.first()).toHaveValue('0');
-    await expect(names.nth(2)).toHaveValue('9007199254740993');
-    await names.nth(2).fill('0');
-    await panel.getByRole('button', { name: 'Revert', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Revert Custom Metadata' }).getByRole('button', { name: 'Revert' }).click();
-    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    await importFile(page, JSON.stringify({ channel }), 'Import Channel');
+    const save = page.getByRole('button', { name: 'Save Changes', exact: true });
+    await save.click();
+    const error = page.getByRole('dialog', { name: 'Cannot Save Channel', exact: true });
+    await expect(error).toContainText('Content pruning age cannot be greater than metadata pruning age');
+    expect(writes).toEqual([]);
+    await error.getByRole('button', { name: 'OK', exact: true }).click();
+    const metadata = page.getByRole('spinbutton', { name: 'Metadata pruning age (days)' });
+    const content = page.getByRole('spinbutton', { name: 'Content pruning age (days)' });
+    await expect(metadata).toHaveValue('1');
+    await expect(content).toHaveValue('60');
+    await content.fill('1');
+    await save.click();
     await expect.poll(() => writes.length).toBe(1);
-    expect(writes[0].properties.metaDataColumns.metaDataColumn.map((column: Model) => column.name)).toEqual(['0', '9007199254740993']);
+    expect(writes[0].exportData.metadata.pruningSettings).toMatchObject({
+        pruneMetaDataDays: 1, pruneContentDays: 1, archiveEnabled: false
+    });
 });
+
+for (const field of ['exportData', 'metadata'] as const) {
+    test(`JSON import with singleton ${field} saves invalid scripts disabled and can be corrected`, async ({ page }) => {
+        const channel = makeChannel('script-record');
+        channel.deployScript = 'var invalid = ;';
+        channel.exportData = { metadata: { enabled: true, pruningSettings: { pruneMetaDataDays: 10 } } };
+        if (field === 'exportData') channel.exportData = [channel.exportData];
+        else channel.exportData.metadata = [channel.exportData.metadata];
+        const writes: Model[] = [];
+        let deploys = 0;
+        await page.route('**/vendor/monaco/**', route => route.abort());
+        await setup(page, {
+            'GET /channels/script-record': () => writes.length ? { channel: writes.at(-1) } : null,
+            'POST /channels': (request: Request) => { writes.push(request.postDataJSON().channel); return true; },
+            'PUT /channels/script-record': (request: Request) => { writes.push(request.postDataJSON().channel); return true; },
+            'POST /javascript/_validate': (request: Request) => ({
+                error: request.postData() === 'var invalid = ;' ? 'Error on line 1: syntax error.' : null
+            }),
+            'POST /channels/script-record/_deploy': () => { deploys++; return ''; }
+        });
+        await importFile(page, JSON.stringify({ channel }), 'Import Channel');
+        const save = page.getByRole('button', { name: 'Save Changes', exact: true });
+        await save.click();
+        const warning = page.getByRole('dialog', { name: 'Warning', exact: true });
+        await expect(warning).toContainText('Channel saved disabled');
+        expect(writes).toHaveLength(1);
+        expect(writes[0].exportData.metadata).toMatchObject({
+            enabled: false, pruningSettings: { pruneMetaDataDays: 10 }
+        });
+        expect(deploys).toBe(0);
+        await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+
+        await page.getByRole('tab', { name: 'Scripts', exact: true }).click();
+        await page.locator('textarea.ce-area').fill('return;');
+        await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+        await page.getByRole('checkbox', { name: 'Enabled', exact: true }).check();
+        await page.getByRole('button', { name: 'Deploy Channel', exact: true }).click();
+        await page.getByRole('dialog', { name: 'Deploy Channel', exact: true })
+            .getByRole('button', { name: 'Save and Deploy', exact: true }).click();
+        await expect.poll(() => deploys).toBe(1);
+        expect(writes.map(entry => entry.exportData.metadata.enabled)).toEqual([false, true]);
+    });
+}
 
 test('warns when the engine saves an imported draft as invalid and preserves recovery XML', async ({ page }) => {
     await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });

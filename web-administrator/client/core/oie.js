@@ -394,21 +394,103 @@ function connectorProblems(connector, label, problems) {
         problems.push(`${label} has no connector settings (properties are missing)`);
     }
 }
+// The JSON reader maps a singleton array to one element and an empty array to no element.
+function singleXStreamElement(value) {
+    return Array.isArray(value) ? (value.length === 1 ? value[0] : undefined) : value;
+}
+function xStreamText(value) {
+    const element = singleXStreamElement(value);
+    return element !== null && typeof element === 'object' ? element.$ : element;
+}
+/** Read XStream boolean text from a scalar, wrapped element or singleton array. */
+export function isXStreamBooleanTrue(value) {
+    const scalar = xStreamText(value);
+    // BooleanConverter compares "true" case-insensitively without trimming.
+    return scalar === true || (typeof scalar === 'string' && scalar.toLowerCase() === 'true');
+}
+/** View supplied connector settings. A scalar (including JSON null) creates an empty settings object. */
+export function xStreamConnectorSettings(value) {
+    const element = singleXStreamElement(value);
+    if (element === undefined || Array.isArray(element))
+        return undefined;
+    if (element === null || typeof element !== 'object')
+        return {};
+    const settings = element;
+    return settings['@class'] === 'null' ? undefined : settings;
+}
+function assertSingleImportElement(value, field) {
+    if (Array.isArray(value) && (value.length > 1 || Array.isArray(value[0]))) {
+        throw new Error(`Expected a single ${field} element in the channel import.`);
+    }
+}
+function normalizeImportedRecord(parent, field) {
+    if (!parent || !Object.hasOwn(parent, field))
+        return undefined;
+    assertSingleImportElement(parent[field], field);
+    const record = xStreamConnectorSettings(parent[field]);
+    if (record)
+        parent[field] = record;
+    else
+        delete parent[field];
+    return record;
+}
+/** Convert a connector's single properties record before opening its editor. */
+export function normalizeImportedConnectorProperties(connector) {
+    return normalizeImportedRecord(connector, 'properties');
+}
+/** Align single-record JSON import fields with the model used by editor saves. */
+export function normalizeImportedChannelRecords(channel) {
+    normalizeImportedRecord(channel, 'properties');
+    const exportData = normalizeImportedRecord(channel, 'exportData');
+    const metadata = normalizeImportedRecord(exportData, 'metadata');
+    if (metadata) {
+        // An existing Java metadata record has a primitive enabled field.
+        // When the entire record is absent, the engine creates an enabled one.
+        assertSingleImportElement(metadata.enabled, 'enabled');
+        metadata.enabled = isXStreamBooleanTrue(metadata.enabled);
+        const pruning = normalizeImportedRecord(metadata, 'pruningSettings');
+        if (pruning) {
+            for (const field of ['pruneMetaDataDays', 'pruneContentDays']) {
+                assertSingleImportElement(pruning[field], field);
+                const age = singleXStreamElement(pruning[field]);
+                if (age === undefined || age?.['@class'] === 'null')
+                    delete pruning[field];
+                else
+                    pruning[field] = xStreamText(age) ?? '';
+            }
+        }
+    }
+    const destinations = channel.destinationConnectors;
+    // A wrapper has a connector member. Preserve bare arrays of connectors.
+    if (Array.isArray(destinations) && destinations.length === 1
+        && destinations[0] && Object.hasOwn(destinations[0], 'connector')) {
+        normalizeImportedRecord(channel, 'destinationConnectors');
+    }
+    normalizeImportedConnectorProperties(channel.sourceConnector);
+    for (const destination of destinationsOf(channel))
+        normalizeImportedConnectorProperties(destination);
+}
+/** Read the effective storage mode without changing the channel's wire representation. */
+export function channelMessageStorageMode(channel) {
+    const mode = xStreamText(channel.properties?.messageStorageMode);
+    return typeof mode === 'string' ? mode : undefined;
+}
 /** Match the storage requirements checked by Swing ChannelSetup on save. */
 export function validateChannelStorageQueues(channel) {
-    const mode = channel.properties?.messageStorageMode;
+    const mode = channelMessageStorageMode(channel);
     if (mode !== 'RAW' && mode !== 'METADATA' && mode !== 'DISABLED')
         return [];
     const storage = mode[0] + mode.slice(1).toLowerCase();
     const problems = [];
-    const respondAfterProcessing = channel.sourceConnector?.properties?.sourceConnectorProperties?.respondAfterProcessing;
-    if (mode !== 'RAW' && (respondAfterProcessing === false || respondAfterProcessing === 'false')) {
+    const sourceSettings = xStreamConnectorSettings(channel.sourceConnector?.properties?.sourceConnectorProperties);
+    // A supplied settings object leaves omitted primitive booleans false.
+    if (mode !== 'RAW' && sourceSettings && !isXStreamBooleanTrue(sourceSettings.respondAfterProcessing)) {
         problems.push(`Disable source connector queueing before using ${storage} message storage.`);
     }
     // Swing checks every configured destination, including disabled ones.
     const queued = destinationsOf(channel).filter(destination => {
-        const enabled = destination?.properties?.destinationConnectorProperties?.queueEnabled;
-        return enabled === true || enabled === 'true';
+        const settings = xStreamConnectorSettings(destination?.properties?.destinationConnectorProperties);
+        return isXStreamBooleanTrue(settings?.queueEnabled);
     });
     if (queued.length) {
         const names = queued.map(destination => destination.name || `Destination ${destination.metaDataId}`);

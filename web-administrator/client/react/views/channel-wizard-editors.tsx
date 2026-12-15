@@ -469,14 +469,19 @@ const YESNO = (v: any) => v === true || v === 'true';
 // queueEnabled+sendFirst mapping), Validate Response, and a collapsible Advanced
 // Queue Settings section. Rendered ABOVE the connector panel (classic layout).
 export function QueueSettings({ connector, onChange }: any) {
-    const dcp = (connector.properties && connector.properties.destinationConnectorProperties) || null;
+    const savedSettings = connector.properties?.destinationConnectorProperties;
+    const dcp = oie.xStreamConnectorSettings(savedSettings);
     const [, tick] = useReducer((x: any) => x + 1, 0);
     const [open, setOpen] = useState(false);
     if (!dcp) return null;
-    const changed = () => { tick(); if (onChange) onChange(); };
+    const changed = () => {
+        if (savedSettings !== dcp) connector.properties.destinationConnectorProperties = dcp;
+        tick();
+        if (onChange) onChange();
+    };
     const set = (k: any, v: any) => { dcp[k] = v; changed(); };
     const num = (k: any, v: any) => { dcp[k] = String(parseInt(v, 10) || 0); changed(); };
-    const mode = !YESNO(dcp.queueEnabled) ? 'never' : (YESNO(dcp.sendFirst) ? 'failure' : 'always');
+    const mode = !oie.isXStreamBooleanTrue(dcp.queueEnabled) ? 'never' : (YESNO(dcp.sendFirst) ? 'failure' : 'always');
     const setMode = (m: any) => { dcp.queueEnabled = m !== 'never'; dcp.sendFirst = m === 'failure'; changed(); };
     const nm = `q-${connector.metaDataId}`;
     const retries = Number(dcp.retryCount) || 0;
@@ -798,7 +803,8 @@ export function ChannelSettings({ channel, version, onChange }: any) {
     meta.metadata = meta.metadata || { enabled: true, pruningSettings: {} };
     const prune = meta.metadata.pruningSettings = meta.metadata.pruningSettings || {};
     const ages = pruningAgeDraft(channel, prune);
-    const storageDisabled = p.messageStorageMode === 'METADATA' || p.messageStorageMode === 'DISABLED';
+    const storageMode = oie.channelMessageStorageMode(channel) || 'DEVELOPMENT';
+    const storageDisabled = storageMode === 'METADATA' || storageMode === 'DISABLED';
     const queueProblems = oie.validateChannelStorageQueues(channel);
     const nothingPruned = prune.pruneMetaDataDays == null && prune.pruneContentDays == null;
 
@@ -839,7 +845,7 @@ export function ChannelSettings({ channel, version, onChange }: any) {
             <div className="panel !mt-0">
                 <div className="panel-header">Message Storage</div>
                 <div className="panel-body flex flex-col gap-3">
-                    <StorageSlider value={p.messageStorageMode || 'DEVELOPMENT'} onChange={(v: any) => { p.messageStorageMode = v; tick(); }} />
+                    <StorageSlider value={storageMode} onChange={(v: any) => { p.messageStorageMode = v; tick(); }} />
                     {queueProblems.length > 0 && (
                         <ul className="text-err text-[11px]">{queueProblems.map(problem => <li key={problem}>{problem}</li>)}</ul>
                     )}

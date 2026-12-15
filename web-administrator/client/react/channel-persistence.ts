@@ -1,5 +1,5 @@
 import { describeTargets } from './action-targets.js';
-import { confirmDialog, toast } from '@oie/web-ui';
+import { confirmDialog, h, modal, toast } from '@oie/web-ui';
 import api, { ApiError } from '../core/api.js';
 import * as store from '../core/store.js';
 import { channelEditState, isChannelDisabled, saveChannelModel } from '../core/channel-save.js';
@@ -32,7 +32,7 @@ type ChannelEnabledWrite = {
 export const channelEnabledIntents = new Map<string, ChannelEnabledIntent>();
 export const enabledWrites = new Map<string, ChannelEnabledWrite>();
 const editorOperations = new Map<string, { assertSession: () => void; done: Promise<void> }>();
-const editorEnableChoices = new WeakMap<object, ChannelEnabledWrite>();
+const editorEnabledChoices = new WeakMap<object, { disable?: ChannelEnabledWrite; intent?: ChannelEnabledIntent }>();
 
 function currentOperation<T extends { assertSession: () => void }>(operations: Map<string, T>, id: string): T | undefined {
     const operation = operations.get(id);
@@ -72,9 +72,12 @@ export async function writeChannelEnabled(id: string, intent: ChannelEnabledInte
 
 export function recordChannelEnabledChoice(channel: { id: string }, enabled: boolean) {
     const write = localEnabledWrite(channel.id);
-    const disable = write?.enabled === false ? write : write?.previousDisable;
-    if (enabled && disable) editorEnableChoices.set(channel, disable);
-    else editorEnableChoices.delete(channel);
+    const disable = enabled ? (write?.enabled === false ? write : write?.previousDisable) : undefined;
+    const pending = channelEnabledIntents.get(channel.id);
+    // Bind the choice to the opposing action that was already pending.
+    const intent = pending && pending.enabled !== enabled && !pending.write && !pending.skip && pending.isCurrent() ? pending : undefined;
+    if (disable || intent) editorEnabledChoices.set(channel, { disable, intent });
+    else editorEnabledChoices.delete(channel);
 }
 
 export function capturePendingChannelDisable(id: string, isCurrent: () => boolean) {
@@ -148,6 +151,19 @@ export const confirmChannelOverwrite = (channel: { id?: string; name?: string })
     `The saved ${describeTargets('channel', [channel])} has changed, or its edit timestamp could not be verified. Overwrite it with your changes?`,
     { danger: true, okLabel: 'Overwrite' });
 
+function confirmChannelEnabledState(channel: { id: string; name?: string }) {
+    return new Promise<'disable' | 'enable' | null>(resolve => modal({
+        title: 'Confirm Channel Enabled State',
+        body: h('div', `You disabled ${describeTargets('channel', [channel])} from Channels. The latest read could not confirm it is still disabled. Choose how to save it.`),
+        onClose: () => resolve(null),
+        buttons: [
+            { label: 'Cancel', onClick: () => resolve(null) },
+            { label: 'Save Disabled', onClick: () => resolve('disable') },
+            { label: 'Save Enabled', onClick: () => resolve('enable') }
+        ]
+    }));
+}
+
 export { isChannelDisabled };
 
 export function warnIfChannelDisabled(channel: any): boolean {
@@ -179,7 +195,7 @@ export async function deploySavedChannel(channelId: string, isCurrent: () => boo
         if (write?.enabled === false && !await waitForEnabledWrite(write)) return false;
         if (!isCurrent()) return false;
         if (acknowledgedChannelDisable(channelId)) {
-            toast('This channel was disabled from Channels. Enable and save the channel before deploying. Refresh the channel list to check its state.', 'warn');
+            toast('This channel was disabled from Channels. Enable and save the channel before deploying. If the enabled checkbox is already selected, clear and select it again.', 'warn');
             return false;
         }
         const { channel: saved, invalid } = await readSavedChannel(channelId);
@@ -205,23 +221,40 @@ export async function persistChannelModel(channel: any): Promise<boolean> {
     return runChannelEditorOperation(channel.id, assertSession, release => saveEditorChannel(channel, assertSession, release));
 }
 
+function skipEnabledIntentAfterSave(intent: ChannelEnabledIntent, reason: string) {
+    const action = intent.enabled ? 'enabling' : 'disabling';
+    intent.skip = `${reason} Try ${action} it again.`;
+}
+
 async function saveEditorChannel(channel: any, assertSession: () => void, release: () => void): Promise<boolean> {
     assertSession();
     const wasDisabled = isChannelDisabled(channel);
     const earlierIntent = channelEnabledIntents.get(channel.id);
+    const choice = editorEnabledChoices.get(channel);
     const earlierWrite = localEnabledWrite(channel.id);
     if (!await waitForEnabledWrite(earlierWrite)) return false;
     assertSession();
     const disable = acknowledgedChannelDisable(channel.id);
-    const enableAfterDisable = disable !== undefined && editorEnableChoices.get(channel) === disable;
+    const enableAfterDisable = disable !== undefined
+        && (choice?.disable === disable || choice?.intent?.write === disable);
+    const conflictingIntent = earlierIntent && earlierIntent === choice?.intent
+        && !earlierIntent.write && !earlierIntent.skip && earlierIntent.isCurrent() ? earlierIntent : undefined;
     let scriptWarnings: string[] = [];
     const saved = await saveChannelModel(channel, {
-        localDisable: enableAfterDisable ? 'enable' : disable ? 'preserve' : undefined,
+        localDisable: enableAfterDisable ? 'enable' : disable ? () => confirmChannelEnabledState(channel) : undefined,
+        explicitEnabledChoice: conflictingIntent && {
+            enabled: !conflictingIntent.enabled,
+            onVerifiedUnchanged: () => {
+                if (channelEnabledIntents.get(channel.id) !== conflictingIntent || conflictingIntent.write || !conflictingIntent.isCurrent()) return;
+                conflictingIntent.saveVersion++;
+                skipEnabledIntentAfterSave(conflictingIntent, "A later save confirmed the channel's enabled state.");
+            }
+        },
         onChannelWrite: async (enabledChoice, verify) => {
             try {
                 if (!verify && enabledChoice === true && disable && localEnabledWrite(channel.id) === disable) {
                     enabledWrites.delete(channel.id);
-                    editorEnableChoices.delete(channel);
+                    if (editorEnabledChoices.get(channel) === choice) editorEnabledChoices.delete(channel);
                 }
                 const intent = channelEnabledIntents.get(channel.id);
                 if (!intent || intent.write || !intent.isCurrent()) return;
@@ -231,9 +264,8 @@ async function saveEditorChannel(channel: any, assertSession: () => void, releas
                 if (!intent.isCurrent() || channelEnabledIntents.get(channel.id) !== intent) return;
                 if (outcome !== 'unchanged') intent.saveVersion++;
                 if (conflicts && outcome !== 'unchanged') {
-                    const action = intent.enabled ? 'enabling' : 'disabling';
                     const reason = outcome === 'changed' ? 'The saved channel changed.' : 'The channel save could not be verified.';
-                    intent.skip = `${reason} Try ${action} it again.`;
+                    skipEnabledIntentAfterSave(intent, reason);
                 }
             } finally {
                 // The engine has already applied this write before readback.

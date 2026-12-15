@@ -543,10 +543,24 @@ export async function saveChannelModel(channel, options) {
         }
         const workingAtSubmit = fingerprint(channel);
         const credentialRepair = repairFileCredentials(submitted);
-        // A local Disable receipt can be newer than the metadata returned by a read.
-        const enableAfterLocalDisable = options.localDisable === 'enable' && isExplicitlyEnabled(submitted);
+        // An acknowledged Disable and an unconfirmed read can also conceal an
+        // Enable from another client. Ask before writing either state.
+        const localDisable = options.localDisable;
+        const chooseEnabledState = typeof localDisable === 'function' && !isChannelDisabled(submitted) ? localDisable : undefined;
+        const currentConfirmsDisable = isChannelDisabled(current);
+        let enableAfterLocalDisable = localDisable === 'enable' && isExplicitlyEnabled(submitted);
+        if (chooseEnabledState && !currentConfirmsDisable) {
+            const choice = await chooseEnabledState();
+            assertSession();
+            if (choice === null)
+                return false;
+            if (choice === 'enable') {
+                ((submitted.exportData ||= {}).metadata ||= {}).enabled = true;
+                enableAfterLocalDisable = true;
+            }
+        }
         const mustKeepDisabled = (saved) => !isChannelDisabled(submitted) && !enableAfterLocalDisable
-            && (options.localDisable === 'preserve' || (isChannelDisabled(saved)
+            && (!!chooseEnabledState || (isChannelDisabled(saved)
                 && (verifiedDisabledSave && isExplicitlyEnabled(submitted)
                     ? fingerprint(saved) !== verifiedDisabledSave : !isChannelDisabled(original))));
         let preservedDisabled = mustKeepDisabled(current);
@@ -559,13 +573,19 @@ export async function saveChannelModel(channel, options) {
         const scriptIssue = invalidScripts ? 'invalid' : scriptValidation === 'unavailable' ? 'unavailable' : undefined;
         if (invalidScripts)
             disableChannel(submitted);
-        const normalized = credentialRepair || invalidScripts || preservedDisabled;
+        const normalized = credentialRepair || invalidScripts || preservedDisabled
+            || (!!chooseEnabledState && enableAfterLocalDisable);
         const normalizedAtSubmit = normalized ? fingerprint(submitted) : workingAtSubmit;
         const unchanged = !state.isNew && !conflict && options.skipUnchanged && !enableAfterLocalDisable
             && isChannelDisabled(current) === isChannelDisabled(submitted)
             && normalizedAtSubmit === state.workingBaseline;
-        // A skipped write still needs to confirm that the saved channel is disabled.
-        const verifyUnchanged = unchanged && isChannelDisabled(submitted);
+        const explicitEnabledChoice = options.explicitEnabledChoice;
+        const matchesExplicitChoice = explicitEnabledChoice && (explicitEnabledChoice.enabled
+            ? isExplicitlyEnabled(submitted) && isExplicitlyEnabled(current)
+            : isChannelDisabled(submitted));
+        // Confirm disabled no-ops and explicit choices that can supersede a
+        // pending list action after validation has finished.
+        const verifyUnchanged = unchanged && (isChannelDisabled(submitted) || matchesExplicitChoice);
         if (verifyUnchanged)
             await verifySavedChannel(currentFingerprint);
         assertSession();
@@ -580,6 +600,8 @@ export async function saveChannelModel(channel, options) {
                 disableChannel(channel);
             if (scriptValidation !== null)
                 state.savedScriptIssue = scriptIssue;
+            if (matchesExplicitChoice)
+                explicitEnabledChoice.onVerifiedUnchanged();
             return true;
         }
         const confirmedLosses = new Set();
@@ -662,9 +684,12 @@ export async function saveChannelModel(channel, options) {
                 }
                 if (options.onChannelWrite && !rejected && String(receipt) !== 'false') {
                     assertSession();
+                    const accepted = String(receipt) === 'true';
+                    const explicitEnable = explicitEnabledChoice?.enabled === true;
                     const enabledChoice = isChannelDisabled(submitted) ? false
-                        : isExplicitlyEnabled(submitted) && (isChannelDisabled(original) || verifiedDisabledSave || enableAfterLocalDisable) ? true : undefined;
-                    const verify = String(receipt) === 'true' ? undefined : async () => {
+                        : isExplicitlyEnabled(submitted) && (isChannelDisabled(original) || verifiedDisabledSave || enableAfterLocalDisable || explicitEnable)
+                            ? true : undefined;
+                    const verify = accepted ? undefined : async () => {
                         const { model: saved } = await readEditorChannel(channel.id).catch(() => ({ model: null }));
                         assertSession();
                         if (saved?.id !== submitted.id)
@@ -716,6 +741,10 @@ export async function saveChannelModel(channel, options) {
                 ...options, assertSession,
                 readLatest: readCurrent,
                 confirmOverride: async (latest) => {
+                    // An implicit Disable only covered a saved model that
+                    // also reported disabled. Revisit the choice on retry.
+                    if (chooseEnabledState && currentConfirmsDisable && !isChannelDisabled(latest))
+                        throw savedChannelChanged();
                     approved = fingerprint(latest);
                     approvedInvalidColumns = currentPlaceholder ? await readInvalidMetaDataColumns(currentPlaceholder, assertSession) : undefined;
                     assertSession();

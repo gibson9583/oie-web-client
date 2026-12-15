@@ -31,7 +31,7 @@ import * as store from '../../core/store.js';
 import { captureEngineSession } from '../../core/engine-fetch.js';
 import { channelDraftFromXml } from '../../core/channel-draft-xml.js';
 import { isInvalidChannelPlaceholder } from '../../core/channel-xml.js';
-import { decodeChannelTemplates } from '../../core/oie.js';
+import { decodeChannelTemplates, normalizeImportedChannelRecords } from '../../core/oie.js';
 import { beginImportedChannelEdit, channelEditState, readOriginalInvalidChannels, updateChannelWithConflict } from '../../core/channel-save.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
 import { channelEnabledIntents, confirmChannelOverwrite, enabledWrites, isChannelDisabled, localEnabledWrite, pendingChannelEditor, readSavedChannel, writeChannelEnabled, type ChannelEnabledIntent } from '../channel-persistence.js';
@@ -1436,19 +1436,27 @@ export function ChannelsView() {
                     return value;
                 });
                 if (obj && typeof obj === 'object' && obj.channel) obj = obj.channel;
-                for (const column of api.asList(obj?.properties?.metaDataColumns, 'metaDataColumn')) {
-                    if (typeof column?.name !== 'number') continue;
-                    const name = numericNames.get(column);
-                    if (!name && !Number.isSafeInteger(column.name)) throw new Error('Cannot read the exact metadata column name. Import the channel as XML.');
-                    column.name = name ?? String(column.name);
-                }
-                // This parsed model is isolated from the channel list. Validate
-                // before identity/library actions so invalid arrays cannot leave
-                // bundled libraries saved for a channel we must reject.
+                const preserveColumnNames = (properties: any) => {
+                    for (const column of api.asList(properties?.metaDataColumns, 'metaDataColumn')) {
+                        if (typeof column?.name !== 'number') continue;
+                        const name = numericNames.get(column);
+                        if (!name && !Number.isSafeInteger(column.name)) throw new Error('Cannot read the exact metadata column name. Import the channel as XML.');
+                        column.name = name ?? String(column.name);
+                    }
+                };
+                // Validate the parsed model before identity and library actions.
+                preserveColumnNames(obj?.properties);
                 normalizeChannelDataTypeArrays(obj);
                 const resolved = await resolveImportName(obj.name || '', obj.id || '', existingChannels, assertSession, importIds);
                 assertSession();
                 if (!resolved) return;
+                const opensEditor = !resolved.overwrite && !String(obj['@class'] ?? '').endsWith('.InvalidChannel');
+                if (opensEditor) {
+                    const { properties, destinationConnectors } = obj;
+                    normalizeImportedChannelRecords(obj);
+                    if (properties !== obj.properties) preserveColumnNames(obj.properties);
+                    if (destinationConnectors !== obj.destinationConnectors) normalizeChannelDataTypeArrays(obj);
+                }
                 const bundled = api.asList(obj.exportData && obj.exportData.codeTemplateLibraries, 'codeTemplateLibrary')
                     .filter(l => l && typeof l === 'object' && l.id);
                 if (resolved.id !== obj.id) {
@@ -1470,7 +1478,7 @@ export function ChannelsView() {
                 }
                 if (obj.exportData) delete obj.exportData.codeTemplateLibraries;
                 assertSession();
-                if (!resolved.overwrite && !String(obj['@class'] ?? '').endsWith('.InvalidChannel')) {
+                if (opensEditor) {
                     draft = { model: decodeChannelTemplates(obj) };
                 } else {
                     const saved = await updateChannelWithConflict(obj.id,

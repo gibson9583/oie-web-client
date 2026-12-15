@@ -109,7 +109,7 @@ import { ConnectorMappingProvider } from '../../connectors/react-forms.js';
    the Swing DestinationSettingsPanel.updateAdvancedSettingsLabel(). */
 function advancedQueueSummary(dcp: any) {
     const parts: any[] = [];
-    const queueEnabled = !!dcp.queueEnabled;
+    const queueEnabled = oie.isXStreamBooleanTrue(dcp.queueEnabled);
     const sendFirst = queueEnabled && !!dcp.sendFirst;
     const retryCount = Number(dcp.retryCount) || 0;
     const interval = Number(dcp.retryIntervalMillis) || 0;
@@ -1008,7 +1008,7 @@ async function openDependenciesModal(channel: any, version: any, markDirty: any)
    and commits on OK so Cancel discards. Enablement rules follow
    DestinationSettingsPanel.updateComponentsEnabled(). */
 function openAdvancedQueueSettings(dcp: any, markDirty: any, onDone: any) {
-    const queueEnabled = !!dcp.queueEnabled;
+    const queueEnabled = oie.isXStreamBooleanTrue(dcp.queueEnabled);
     const sendFirst = queueEnabled && !!dcp.sendFirst;
     const draft = {
         retryCount: Number(dcp.retryCount) || 0,
@@ -1428,7 +1428,7 @@ const STORAGE_CHECKS = [
 function MessageStoragePanel({ channel, markDirty }: any) {
     const [, bump] = useReducer((x: any) => x + 1, 0);
     const props = channel.properties;
-    const mode = props.messageStorageMode || 'DEVELOPMENT';
+    const mode = oie.channelMessageStorageMode(channel) || 'DEVELOPMENT';
     const info = (STORAGE_INFO as any)[mode];
     const meta = mode === 'METADATA', dis = mode === 'DISABLED';
     const disabled = {
@@ -1671,6 +1671,9 @@ function importDataTypeDefaults(type: string, version: string) {
 
 async function prepareConnectorImport(text: string, mode: 'SOURCE' | 'DESTINATION', version: string) {
     const imported = parseConnectorImport(text, mode, version);
+    if (!text.trimStart().startsWith('<') && !oie.normalizeImportedConnectorProperties(imported)) {
+        throw new Error('File is not a connector export');
+    }
     const definition = platform.connectorPanel(imported.transportName, mode);
     normalizeImportTypes(imported.properties, definition?.defaults?.(version));
     // Common settings are typed even when the transport only has a generic editor.
@@ -1857,7 +1860,7 @@ function RawConnectorProps({ connector, markDirty }: any) {
 /* Source Settings — parity with the Swing SourceSettingsPanel. */
 function SourceSettings({ channel, scp, markDirty }: any) {
     const [, bump] = useReducer((x: any) => x + 1, 0);
-    const respondAfter = scp.respondAfterProcessing !== false;   // queue OFF when true
+    const respondAfter = oie.isXStreamBooleanTrue(scp.respondAfterProcessing);
     const { variables, customRequest } = respondAfter
         ? channelResponseVariables(channel) : { variables: [], customRequest: '' };
     const [attempt, retry] = useReducer((value: number) => value + 1, 0);
@@ -1961,7 +1964,8 @@ function SourceTab({ channel, version, engineTypes, markDirty }: any) {
     // Type switches rebuild the settings + panel below (legacy rebuild()).
     const [panelRev, setPanelRev] = useState(0);
     const connector = channel.sourceConnector;
-    const scp = connector.properties && connector.properties.sourceConnectorProperties;
+    const savedSettings = connector.properties?.sourceConnectorProperties;
+    const scp = oie.xStreamConnectorSettings(savedSettings);
     return (
         <div>
             <div className="panel" style={{ marginTop: 0 }}>
@@ -1978,7 +1982,10 @@ function SourceTab({ channel, version, engineTypes, markDirty }: any) {
                 <div className="panel">
                     <div className="panel-header">Source Settings</div>
                     <div className="panel-body">
-                        <SourceSettings key={panelRev} channel={channel} scp={scp} markDirty={markDirty} />
+                        <SourceSettings key={panelRev} channel={channel} scp={scp} markDirty={() => {
+                            if (savedSettings !== scp) connector.properties.sourceConnectorProperties = scp;
+                            markDirty();
+                        }} />
                     </div>
                 </div>
             )}
@@ -2027,7 +2034,7 @@ function DestinationSettings({ dcp, markDirty }: any) {
     //   Never      → queueEnabled=false, sendFirst=false
     //   On Failure → queueEnabled=true,  sendFirst=true
     //   Always     → queueEnabled=true,  sendFirst=false
-    const mode = !dcp.queueEnabled ? 'never' : (dcp.sendFirst ? 'failure' : 'always');
+    const mode = !oie.isXStreamBooleanTrue(dcp.queueEnabled) ? 'never' : (dcp.sendFirst ? 'failure' : 'always');
     const queueRadio = (value: any, label: any) => (
         <label className="check" key={value}>
             <input type="radio" name="dest-queue-mode" checked={mode === value}
@@ -2090,7 +2097,8 @@ function DestEditor({ dest, channel, version, engineTypes, markDirty, syncRows }
     if (!dest) {
         return <div className="text-text-faint py-2.5 px-0.5">Select a destination to edit its settings</div>;
     }
-    const dcp = dest.properties && dest.properties.destinationConnectorProperties;
+    const savedSettings = dest.properties?.destinationConnectorProperties;
+    const dcp = oie.xStreamConnectorSettings(savedSettings);
     return (
         <>
             {/* Static header: connector type + wait-for on ONE compact line (Swing
@@ -2113,7 +2121,10 @@ function DestEditor({ dest, channel, version, engineTypes, markDirty, syncRows }
                     </div>
                 </div>
             </div>
-            {dcp && <DestinationSettings key={`${dest.metaDataId}:${panelRev}`} dcp={dcp} markDirty={markDirty} />}
+            {dcp && <DestinationSettings key={`${dest.metaDataId}:${panelRev}`} dcp={dcp} markDirty={() => {
+                if (savedSettings !== dcp) dest.properties.destinationConnectorProperties = dcp;
+                markDirty();
+            }} />}
             <ConnectorPanelHost connector={dest} mode="DESTINATION" channel={channel}
                 markDirty={markDirty} panelRev={panelRev} />
         </>
