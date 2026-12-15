@@ -1712,16 +1712,16 @@ export function ChannelsView() {
     async function deployTask(rows: any) {
         if (!actionsReadyRef.current) return;
         if (!rows.length) { toast('Select a channel or group first', 'warn'); return; }
+        let target = rows.length === 1 ? rows[0].name : `${rows.length} channels`;
         try {
-            if (!await runLifecycle('deploy', rows.map((c: any) => c.id))) return;
+            if (!await runLifecycle('deploy', rows.map((c: any) => c.id), actual => { target = actual; })) return;
             // Move to the Dashboard to watch deployment (matches Swing).
-            toast(rows.length === 1 ? `Deploying ${rows[0].name}` : `Deploying ${rows.length} channels`);
+            toast(`Deploying ${target}`);
             router.navigate('/dashboard');
         } catch (e: any) {
             // Deploy compile failures return the engine's full exception — show it
             // in the readable/copyable detail modal, not a giant corner toast.
-            errorModal('Channel Deployment Failed', e,
-                rows.length === 1 ? rows[0].name : `${rows.length} channels`);
+            errorModal('Channel Deployment Failed', e, target);
             refresh();
         }
     }

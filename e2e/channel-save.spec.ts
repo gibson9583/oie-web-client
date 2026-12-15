@@ -1,4 +1,4 @@
-import type { Page, Request } from '@playwright/test';
+import type { Locator, Page, Request } from '@playwright/test';
 import { test, expect } from './base.js';
 import { fixtureXml, mockEngine } from './mock.js';
 import { makeChannel } from './connector-fixtures.js';
@@ -86,16 +86,21 @@ for (const surface of ['edit', 'guided', 'transformer/0']) {
     });
 }
 
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+const button = (scope: Page | Locator, name: string) => scope.getByRole('button', { name, exact: true });
 const dialog = (page: Page, name: string) => page.getByRole('dialog', { name, exact: true });
 const save = (page: Page) => button(page, 'Save Changes');
 const channelOptions = (page: Page) => page.locator('.wiz-step', { hasText: 'Channel Options' });
 const sourceQueue = (page: Page) => page.locator('select:has(option[value="on"]):has(option[value="off"])');
 
-async function dismissProblem(page: Page, message: string, guided = false) {
-    const problem = dialog(page, guided ? 'Warning' : 'Cannot Save Channel');
+async function openWizard(page: Page) {
+    await button(page, 'Open in Wizard').click();
+    await expect(channelOptions(page)).toBeVisible();
+}
+
+async function dismissProblem(page: Page, message: string, title = 'Cannot Save Channel') {
+    const problem = dialog(page, title);
     await expect(problem).toContainText(message);
-    await problem.getByRole('button', { name: guided ? 'Close' : 'OK', exact: true }).last().click();
+    await button(problem, title === 'Cannot Save Channel' ? 'OK' : 'Close').last().click();
 }
 
 async function openChannel(page: Page, channel: ReturnType<typeof makeChannel>, surface = 'edit', routes = {}) {
@@ -109,12 +114,12 @@ async function openChannel(page: Page, channel: ReturnType<typeof makeChannel>, 
     return writes;
 }
 
+const metadataPanel = (page: Page) => page.locator('.panel').filter({ has: button(page, 'Revert') });
 const lossWarning = (page: Page) => dialog(page, 'Custom Metadata Data Loss');
 
 async function revert(page: Page) {
     await button(page, 'Revert').click();
-    await dialog(page, 'Revert Custom Metadata')
-        .getByRole('button', { name: 'Revert', exact: true }).click();
+    await button(dialog(page, 'Revert Custom Metadata'), 'Revert').click();
 }
 
 const invalidMetadataPlaceholder = '<channel version="4.6.0"><id>metadata</id><name>Missing JMS</name><revision>3</revision>'
@@ -150,8 +155,8 @@ test('an invalid channel with an old blank column can be repaired without losing
         'POST /channels/metadata/_deploy': () => { deploys++; return ''; },
     });
     await page.goto('/channels/metadata/edit');
-    const metadata = page.locator('.panel').filter({ has: button(page, 'Revert') });
-    await metadata.getByRole('button', { name: 'Add', exact: true }).click();
+    const metadata = metadataPanel(page);
+    await button(metadata, 'Add').click();
     await metadata.locator('input[type=text]').first().fill('ROUTE');
     await metadata.locator('input[type=text]').last().fill('mirth_route');
     // Keep the placeholder's identity and exercise the shared save path with usable connectors.
@@ -162,16 +167,14 @@ test('an invalid channel with an old blank column can be repaired without losing
     await saveAndDeploy(page);
     const warning = lossWarning(page);
     await expect(warning).toContainText('SOURCE (STRING, removed)');
-    await warning.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await button(warning, 'Cancel').click();
     expect({ reads, writes, deploys }).toEqual({ reads: 2, writes: 0, deploys: 0 });
 
     await revert(page);
     await expect(metadata.locator('input[value=SOURCE]')).toBeVisible();
     await expect(metadata.locator('input[value=mirth_source]')).toBeVisible();
     await save(page).click();
-    const error = dialog(page, 'Error');
-    await expect(error).toContainText('Custom metadata column names cannot be blank');
-    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await dismissProblem(page, 'Custom metadata column names cannot be blank', 'Error');
     expect(writes).toBe(0);
     await metadata.getByTitle('Remove column', { exact: true }).last().click();
     await save(page).click();
@@ -241,25 +244,23 @@ test('metadata loss warnings and Revert survive editor handoff and failed save',
     await page.route('**/api/channels/metadata*', route => route.request().method() === 'PUT' && ++attempts === 1
         ? route.fulfill({ status: 503, json: { error: 'Save unavailable' } }) : route.fallback());
     await page.locator('input[value=SOURCE]').fill('ROUTE');
-    await button(page, 'Open in Wizard').click();
+    await openWizard(page);
     await channelOptions(page).click();
     const fields = page.locator('.panel').filter({ has: button(page, 'Add column') });
     await fields.getByRole('combobox').nth(1).selectOption('NUMBER');
     await fields.locator('button.btn-danger').last().click();
 
     const warning = lossWarning(page);
-    const confirm = warning.getByRole('button', { name: 'Save Anyway', exact: true });
+    const confirm = button(warning, 'Save Anyway');
     const losses = ['SOURCE (STRING, removed)', 'TYPE (STRING → NUMBER)', 'ARCHIVE (STRING, removed)'];
     await save(page).click();
     for (const loss of losses) await expect(warning).toContainText(loss);
-    await warning.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await button(warning, 'Cancel').click();
     expect(attempts).toBe(0);
 
     await save(page).click();
     await confirm.click();
-    const error = dialog(page, 'Error');
-    await expect(error).toContainText('Save unavailable');
-    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await dismissProblem(page, 'Save unavailable', 'Error');
 
     await button(page, 'Classic editor').click();
     await save(page).click();
@@ -268,7 +269,7 @@ test('metadata loss warnings and Revert survive editor handoff and failed save',
     await expect.poll(() => writes.length).toBe(1);
     await expect(save(page)).toBeHidden();
 
-    const metadata = page.locator('.panel').filter({ has: button(page, 'Revert') });
+    const metadata = metadataPanel(page);
     const type = metadata.getByRole('combobox').last();
     await type.selectOption('STRING');
     await metadata.getByTitle('Remove column', { exact: true }).first().click();
@@ -301,8 +302,7 @@ test('empty metadata stays empty across guided handoff, failed readback and Reve
     await save(page).click();
     await expect.poll(() => writes).toBe(1);
     await expect(save(page)).toBeHidden();
-    const panel = page.locator('.panel').filter({ has: button(page, 'Revert') });
-    await panel.getByRole('button', { name: 'Add', exact: true }).click();
+    await button(metadataPanel(page), 'Add').click();
     await expect(page.getByTitle('Remove column', { exact: true })).toBeVisible();
     await revert(page);
     await expect(empty).toBeVisible();
@@ -340,14 +340,14 @@ for (const guided of [false, true]) {
         const writes = await openChannel(page, retentionChannel());
         const age = guided ? contentAge(page) : metadataAge(page);
         await age.fill('');
-        if (guided) await button(page, 'Open in Wizard').click();
+        if (guided) await openWizard(page);
         await save(page).click();
-        await dismissProblem(page, `${field} pruning age cannot be blank`, guided);
+        await dismissProblem(page, `${field} pruning age cannot be blank`, guided ? 'Warning' : undefined);
         await expect(age).toBeEnabled();
         await expect(age).toHaveValue('');
         await age.fill(guided ? '31' : '2');
         await save(page).click();
-        await dismissProblem(page, retentionOrderError, guided);
+        await dismissProblem(page, retentionOrderError, guided ? 'Warning' : undefined);
         expect(writes).toEqual([]);
 
         if (guided) {
@@ -387,7 +387,12 @@ async function importFile(page: Page, kind: 'Channel' | 'Connector', model: unkn
 
 async function saveAndDeploy(page: Page) {
     await button(page, 'Deploy Channel').click();
-    await dialog(page, 'Deploy Channel').getByRole('button', { name: 'Save and Deploy', exact: true }).click();
+    await button(dialog(page, 'Deploy Channel'), 'Save and Deploy').click();
+}
+
+async function saveOnExit(page: Page) {
+    await button(page, 'Channels').click();
+    await button(page.getByRole('dialog'), 'Save').click();
 }
 
 const typedTrue = { '@class': 'boolean', $: 'true' };
@@ -445,9 +450,7 @@ for (const tab of ['Source', 'Destinations'] as const) {
 
             for (const action of [save, deploy, button(page, 'Debug Channel')]) {
                 await action.click();
-                const warning = dialog(page, 'Warning');
-                await expect(warning).toContainText('Wait for the connector import to finish, then try again.');
-                await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+                await dismissProblem(page, 'Wait for the connector import to finish, then try again.', 'Warning');
             }
             expect(mutations).toEqual([]);
             expect(saving).toBe(false);
@@ -476,7 +479,7 @@ for (const tab of ['Source', 'Destinations'] as const) {
                 const numbers = settings.getByRole('spinbutton');
                 await numbers.nth(1).fill('10000');
                 await numbers.nth(2).fill('2');
-                await settings.getByRole('button', { name: 'OK', exact: true }).click();
+                await button(settings, 'OK').click();
             }
             await saveAndDeploy(page);
             await expect.poll(() => saving).toBe(true);
@@ -532,11 +535,11 @@ test('a disabled imported destination with singleton queue settings blocks guide
     await expect(page.getByRole('row', { name: /Imported queue/ })).toContainText('Disabled');
     await page.getByRole('row', { name: /Destination 1/ }).click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Delete Destination', exact: true }).click();
-    await dismissProblem(page, 'At least one destination must be enabled', true);
+    await dismissProblem(page, 'At least one destination must be enabled', 'Warning');
 
-    await button(page, 'Open in Wizard').click();
+    await openWizard(page);
     await button(page, 'Save & Deploy').click();
-    await dismissProblem(page, 'Disable destination queueing before using Raw message storage (Imported queue).', true);
+    await dismissProblem(page, 'Disable destination queueing before using Raw message storage (Imported queue).', 'Warning');
     expect(writes).toEqual([]);
     expect(deployments()).toBe(0);
     await page.locator('.wiz-step', { hasText: 'Destinations' }).click();
@@ -546,10 +549,9 @@ test('a disabled imported destination with singleton queue settings blocks guide
     await page.getByRole('radio', { name: 'Never', exact: true }).check();
 
     await button(page, 'Save & Deploy').click();
-    await dismissProblem(page, 'At least one destination must be enabled', true);
-    await button(page, 'Channels').click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
-    await dismissProblem(page, 'At least one destination must be enabled', true);
+    await dismissProblem(page, 'At least one destination must be enabled', 'Warning');
+    await saveOnExit(page);
+    await dismissProblem(page, 'At least one destination must be enabled', 'Warning');
     expect(writes).toEqual([]);
     expect(deployments()).toBe(0);
 
@@ -621,11 +623,7 @@ for (const surface of ['source', 'destination', 'guided'] as const) {
             },
             'POST /channels/wrapped-storage/_deploy': () => { deployments++; return ''; }
         });
-        const saveImportedChannel = async () => {
-            if (!guided) return saveAndDeploy(page);
-            await button(page, 'Channels').click();
-            await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
-        };
+        const saveImportedChannel = guided ? saveOnExit : saveAndDeploy;
         await page.goto('/channels');
         await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
         await importFile(page, 'Channel', channel, 'json');
@@ -634,9 +632,9 @@ for (const surface of ['source', 'destination', 'guided'] as const) {
         const problem = source
             ? 'Disable source connector queueing before using Disabled message storage.'
             : 'Disable destination queueing before using Raw message storage (Destination 1).';
-        if (guided) await button(page, 'Open in Wizard').click();
-        await saveImportedChannel();
-        await dismissProblem(page, problem, guided);
+        if (guided) await openWizard(page);
+        await saveImportedChannel(page);
+        await dismissProblem(page, problem, guided ? 'Warning' : undefined);
         expect(saved).toBeUndefined();
         expect(deployments).toBe(0);
 
@@ -654,8 +652,8 @@ for (const surface of ['source', 'destination', 'guided'] as const) {
             const interval = page.getByRole('spinbutton', { name: 'Retry interval (ms)', exact: true });
             await expect(workers).toHaveValue('0');
             await expect(interval).toHaveValue('0');
-            await saveImportedChannel();
-            await dismissProblem(page, 'Queue threads must be greater than zero (Destination 1).', true);
+            await saveImportedChannel(page);
+            await dismissProblem(page, 'Queue threads must be greater than zero (Destination 1).', 'Warning');
             expect(saved).toBeUndefined();
             await workers.fill('1');
             await interval.fill('10000');
@@ -673,7 +671,7 @@ for (const surface of ['source', 'destination', 'guided'] as const) {
             const workers = settings.getByRole('spinbutton').nth(2);
             await expect(workers).toHaveValue('0');
             await workers.fill('3');
-            await settings.getByRole('button', { name: 'OK', exact: true }).click();
+            await button(settings, 'OK').click();
             await expect(page.getByText('Interval 30000 ms / 3 Threads / Group By deployment', { exact: true })).toBeVisible();
             await page.getByRole('radio', { name: 'Never', exact: true }).check();
             const destination = page.getByRole('row', { name: /Destination 1/ });
@@ -687,7 +685,7 @@ for (const surface of ['source', 'destination', 'guided'] as const) {
             await page.getByRole('menuitem', { name: 'Enable Destination', exact: true }).click();
             await expect(destination).toContainText('Enabled');
         }
-        await saveImportedChannel();
+        await saveImportedChannel(page);
         await expect.poll(() => saved).toBeDefined();
         if (guided) await expect(page).toHaveURL(/\/channels$/);
         else await expect.poll(() => deployments).toBe(1);

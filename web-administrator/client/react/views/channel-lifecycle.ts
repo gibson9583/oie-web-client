@@ -1,5 +1,6 @@
 import { h, modal, toast } from '@oie/web-ui';
 import api from '@oie/web-api';
+import { captureEngineSession } from '../../core/engine-fetch.js';
 import { acknowledgedEnabledWrites, hasLocalChannelDisable, pendingChannelEditor, withDeployBlockedChannels } from '../channel-persistence.js';
 
 export type LifecycleAction = 'deploy' | 'start' | 'stop' | 'pause' | 'halt' | 'undeploy';
@@ -88,13 +89,14 @@ function promptForRelated(action: LifecycleAction, ids: string[], statuses: any[
     }));
 }
 
-export function runLifecycle(action: LifecycleAction, selectedIds: string[]): Promise<boolean> {
+export function runLifecycle(action: LifecycleAction, selectedIds: string[], onDeployTarget?: (target: string) => void): Promise<boolean> {
     return action === 'deploy'
-        ? withDeployBlockedChannels(blocked => applyLifecycle(action, selectedIds, blocked))
+        ? withDeployBlockedChannels(blocked => applyLifecycle(action, selectedIds, blocked, onDeployTarget))
         : applyLifecycle(action, selectedIds);
 }
 
-async function applyLifecycle(action: LifecycleAction, selectedIds: string[], blocked?: ReadonlySet<string>): Promise<boolean> {
+async function applyLifecycle(action: LifecycleAction, selectedIds: string[], blocked?: ReadonlySet<string>,
+    onDeployTarget?: (target: string) => void): Promise<boolean> {
     if (!selectedIds.length) return false;
     if (action === 'halt') {
         await api.status.haltMany(selectedIds);
@@ -102,13 +104,15 @@ async function applyLifecycle(action: LifecycleAction, selectedIds: string[], bl
     }
 
     // Re-read at click time: a poll or dependency edit may land while a menu is open.
+    const assertDeploySession = action === 'deploy' ? captureEngineSession() : undefined;
     const acknowledgedBeforeRead = action === 'deploy' ? acknowledgedEnabledWrites() : undefined;
     const [statuses, dependencies, channels] = await Promise.all([
         api.status.list(),
         api.server.channelDependencies(),
         action === 'deploy' ? api.channels.list() : Promise.resolve([])
     ]);
-    const enabled = new Map(channels.map(channel => [String(channel.id), channel?.exportData?.metadata?.enabled]));
+    const enabledById = (rows: typeof channels) => new Map(rows.map(channel => [String(channel.id), channel?.exportData?.metadata?.enabled]));
+    let enabled = enabledById(channels);
     const canDeploy = (id: string) => {
         const saved = enabled.get(id);
         const observedWrite = saved === true ? acknowledgedBeforeRead?.get(id) : undefined;
@@ -132,14 +136,25 @@ async function applyLifecycle(action: LifecycleAction, selectedIds: string[], bl
     }
 
     if (action === 'deploy') {
-        // A Disable or editor save may still be pending when the operator confirms.
-        const enabledIds = ids.filter(canDeploy);
+        // The confirmation and the preceding dependency reads may outlive the first channel list.
+        assertDeploySession?.();
+        const latest = await api.channels.list(ids.length <= 50 ? ids : undefined);
+        assertDeploySession?.();
+        enabled = enabledById(latest);
+        const availableIds = ids.filter(id => enabled.has(id));
+        if (availableIds.length !== ids.length) toast('Unavailable channels will not be deployed.', 'warn');
+
+        // Keep the initial write snapshot so a Disable acknowledged during this action still blocks it.
+        const enabledIds = availableIds.filter(canDeploy);
         const deployIds = enabledIds.filter(id => pendingChannelEditor(id)?.kind !== 'save');
         if (deployIds.length !== enabledIds.length) {
-            toast(enabledIds.length === ids.length ? 'Channels with a pending save will not be deployed.'
+            toast(enabledIds.length === availableIds.length ? 'Channels with a pending save will not be deployed.'
                 : 'Disabled channels and channels with a pending save will not be deployed.', 'warn');
-        } else if (deployIds.length !== ids.length) toast('Disabled channels will not be deployed.', 'warn');
+        } else if (deployIds.length !== availableIds.length) toast('Disabled channels will not be deployed.', 'warn');
         if (!deployIds.length) return false;
+        onDeployTarget?.(deployIds.length === 1
+            ? latest.find(channel => String(channel.id) === deployIds[0])?.name || deployIds[0]
+            : `${deployIds.length} channels`);
         await api.engine.deployMany(deployIds);
     } else if (action === 'undeploy') await api.engine.undeployMany(ids);
     else if (action === 'start') {
