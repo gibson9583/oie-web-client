@@ -56,7 +56,7 @@ function normalizeImportedChannelMetadata(channel: OieObject): void {
     // record defaults to enabled.
     metadata.enabled = isXStreamBooleanTrue(singleImportElement(metadata.enabled, 'enabled'));
     const pruning = normalizeImportedRecord(metadata, 'pruningSettings');
-    if (!pruning) return;
+    if (!pruning || Object.hasOwn(pruning, '@reference')) return;
     for (const field of ['pruneMetaDataDays', 'pruneContentDays']) {
         const age = singleImportElement(pruning[field], field);
         if (age === undefined || (age as OieObject | null)?.['@class'] === 'null') {
@@ -69,6 +69,11 @@ function normalizeImportedChannelMetadata(channel: OieObject): void {
         pruning[field] = typeof text === 'string' && /^0\d+$/.test(text) && Number.isSafeInteger(Number(text))
             ? Number(text) : text;
     }
+    const archiveEnabled = singleImportElement(pruning.archiveEnabled, 'archiveEnabled');
+    const emptySettings = Object.keys(pruning).every(field => field === 'archiveEnabled' || field === '$' || field.startsWith('@'));
+    // An empty record keeps the classic editor's checked default. The engine
+    // reads an omitted archive flag in other settings records as false.
+    pruning.archiveEnabled = archiveEnabled === undefined ? emptySettings : isXStreamBooleanTrue(archiveEnabled);
 }
 
 /** Normalize editable imports without replacing XML records tracked by the draft serializer. */

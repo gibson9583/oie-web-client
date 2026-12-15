@@ -2795,21 +2795,25 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
             return false;
         }
         clearFieldHighlights();
-        // Swing parity (Frame.checkChannelName, run from saveChanges): block the
-        // save on a too-long / illegal / duplicate channel name.
-        const nameError = await checkChannelName();
-        if (!isCurrent()) return false;
-        if (nameError) {
-            modal({ title: 'Cannot Save Channel', body: h('div', nameError), buttons: [{ label: 'OK' }] });
-            return false;
-        }
+        let nameValidated = false;
         try {
-            // Reconcile tag membership into the channel itself so the PUT attaches
-            // them (idempotent — survives a follow-up Deploy that re-saves).
-            await ensureTags(tagState, channel);
-            if (!isCurrent()) return false;
-            applyTagsToChannel(tagState, channel, version);
-            const saved = await persistChannelEdits(channel);
+            const saved = await persistChannelEdits(channel, async () => {
+                // Swing parity (Frame.checkChannelName, run from saveChanges): block the
+                // save on a too-long / illegal / duplicate channel name.
+                const nameError = await checkChannelName();
+                if (!isCurrent()) return false;
+                if (nameError) {
+                    modal({ title: 'Cannot Save Channel', body: h('div', nameError), buttons: [{ label: 'OK' }] });
+                    return false;
+                }
+                nameValidated = true;
+                // Reconcile tag membership into the channel itself so the PUT attaches
+                // them (idempotent — survives a follow-up Deploy that re-saves).
+                await ensureTags(tagState, channel);
+                if (!isCurrent()) return false;
+                applyTagsToChannel(tagState, channel, version);
+                return true;
+            });
             if (!isCurrent() || !saved) return false;
             store.setState('editingChannelDirty', false);
             notifyChannelSaved(channel);
@@ -2819,7 +2823,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
             return false;
         } finally {
             // Creation may succeed before a related dependency write fails.
-            if (isCurrent() && mountedRef.current) { onTasksChange(); bumpRev(); }
+            if (nameValidated && isCurrent() && mountedRef.current) { onTasksChange(); bumpRev(); }
         }
     }
 

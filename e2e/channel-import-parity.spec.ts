@@ -183,9 +183,11 @@ for (const [shape, collection] of [['empty object', {}], ['linked list', { '@cla
 for (const format of ['json', 'xml'] as const) {
     test(`${format.toUpperCase()} import keeps wrapped storage and normalizes padded pruning ages`, async ({ page }) => {
         const channel = makeChannel('pruning-record');
+        const archiveEnabled = format === 'xml';
         channel.properties.messageStorageMode = { '@class': 'com.mirth.connect.model.MessageStorageMode', $: 'DISABLED' };
         channel.exportData = { metadata: { enabled: true, pruningSettings: [{
-            pruneMetaDataDays: ['010'], pruneContentDays: [{ '@class': 'int', $: '060' }], archiveEnabled: false
+            pruneMetaDataDays: ['010'], pruneContentDays: [{ '@class': 'int', $: '060' }],
+            archiveEnabled: [{ '@class': 'boolean', $: String(archiveEnabled) }]
         }] } };
         const data = format === 'xml' ? fixtureXml('channel', channel) : JSON.stringify({ channel });
         const { writes, save } = await importNewDraft(page, channel.id, data);
@@ -194,6 +196,7 @@ for (const format of ['json', 'xml'] as const) {
         const content = page.getByRole('spinbutton', { name: 'Content pruning age (days)' });
         await expect(metadata).toHaveValue('10');
         await expect(content).toHaveValue('60');
+        await expect(page.getByRole('checkbox', { name: 'Allow message archiving' })).toBeChecked({ checked: archiveEnabled });
         await content.fill('9');
         await page.getByRole('button', { name: 'Open in Wizard', exact: true }).click();
         const next = page.getByRole('button', { name: 'Next', exact: true });
@@ -205,9 +208,31 @@ for (const format of ['json', 'xml'] as const) {
         if (format === 'xml') {
             expect(writes[0].postData()).toContain('<pruneMetaDataDays>10</pruneMetaDataDays>');
             expect(writes[0].postData()).toContain('<pruneContentDays>9</pruneContentDays>');
+            expect(writes[0].postData()).toContain('<archiveEnabled>true</archiveEnabled>');
         } else {
             expect(writes[0].postDataJSON().channel.exportData.metadata.pruningSettings).toMatchObject({
                 pruneMetaDataDays: 10, pruneContentDays: 9, archiveEnabled: false
+            });
+        }
+    });
+
+    test(`${format.toUpperCase()} import retains archiving when enabling pruning on empty settings`, async ({ page }) => {
+        const channel = makeChannel('empty-pruning-settings');
+        channel.exportData = { metadata: { enabled: true, pruningSettings: null } };
+        const data = format === 'xml' ? fixtureXml('channel', channel) : JSON.stringify({ channel });
+        const { writes, save } = await importNewDraft(page, channel.id, data);
+
+        await page.getByRole('radio', { name: 'Prune metadata older than' }).check();
+        await page.getByRole('spinbutton', { name: 'Metadata pruning age (days)' }).fill('10');
+        await expect(page.getByRole('checkbox', { name: 'Allow message archiving' })).toBeChecked();
+        await save.click();
+        await expect.poll(() => writes.length).toBe(1);
+        if (format === 'xml') {
+            expect(writes[0].postData()).toContain('<pruneMetaDataDays>10</pruneMetaDataDays>');
+            expect(writes[0].postData()).toContain('<archiveEnabled>true</archiveEnabled>');
+        } else {
+            expect(writes[0].postDataJSON().channel.exportData.metadata.pruningSettings).toMatchObject({
+                pruneMetaDataDays: 10, archiveEnabled: true
             });
         }
     });
@@ -219,17 +244,19 @@ for (const field of ['exportData', 'metadata'] as const) {
         const typedScript = { '@class': 'string', $: invalidLifecycleScript };
         channel.deployScript = field === 'exportData' ? [typedScript] : typedScript;
         channel.undeployScript = [];
-        channel.exportData = { metadata: { enabled: true, pruningSettings: { pruneMetaDataDays: 10 } } };
+        channel.exportData = { metadata: { enabled: true, pruningSettings: [{ pruneMetaDataDays: 10 }] } };
         if (field === 'exportData') channel.exportData = [channel.exportData];
         else channel.exportData.metadata = [channel.exportData.metadata];
         const { writes, save } = await importNewDraft(page, channel.id, JSON.stringify({ channel }));
+        await expect(page.getByRole('spinbutton', { name: 'Metadata pruning age (days)' })).toHaveValue('10');
+        await expect(page.getByRole('checkbox', { name: 'Allow message archiving' })).not.toBeChecked();
         await save.click();
         const warning = page.getByRole('dialog', { name: 'Warning', exact: true });
         await expect(warning).toContainText('Channel saved disabled');
         expect(writes).toHaveLength(1);
         expect(writes[0].postDataJSON().channel).toMatchObject({
             deployScript: invalidLifecycleScript, undeployScript: '',
-            exportData: { metadata: { enabled: false, pruningSettings: { pruneMetaDataDays: 10 } } }
+            exportData: { metadata: { enabled: false, pruningSettings: { pruneMetaDataDays: 10, archiveEnabled: false } } }
         });
     });
 }

@@ -256,9 +256,12 @@ export async function deploySavedChannel(channelId: string, isCurrent: () => boo
     });
 }
 
-export async function persistChannelModel(channel: any): Promise<boolean> {
+export async function persistChannelModel(channel: any, prepare?: () => Promise<boolean>): Promise<boolean> {
     const assertSession = captureEngineSession();
-    return runChannelEditorOperation(channel.id, 'save', assertSession, release => saveEditorChannel(channel, assertSession, release));
+    return runChannelEditorOperation(channel.id, 'save', assertSession, async release => {
+        if (prepare && !await prepare()) return false;
+        return saveEditorChannel(channel, assertSession, release);
+    });
 }
 
 function skipEnabledIntentAfterSave(intent: ChannelEnabledIntent, reason: string) {
@@ -351,10 +354,10 @@ async function saveEditorChannel(channel: any, assertSession: () => void, releas
 }
 
 /** Classic/subeditor saves also finish shared writes carried from the wizard. */
-export async function persistChannelEdits(channel: any): Promise<boolean> {
+export async function persistChannelEdits(channel: any, prepare?: () => Promise<boolean>): Promise<boolean> {
     const assertSession = captureEngineSession();
     assertSession();
-    const saved = await persistChannelModel(channel);
+    const saved = await persistChannelModel(channel, prepare);
     assertSession();
     if (!saved) return false;
     const pending = channelDependencyState(channel);
