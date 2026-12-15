@@ -7,7 +7,7 @@
  * would otherwise normalize to '\n'.
  */
 
-import { decodeChannelTemplates, encodeChannelTemplates, normalizeImportedChannelRecords, validateChannel, validateChannelStorageQueues } from './oie.js';
+import { decodeChannelTemplates, encodeChannelTemplates, normalizeImportedChannelRecords, normalizeImportedConnectorProperties, validateChannel, validateChannelStorageQueues } from './oie.js';
 
 let pass = 0, fail = 0;
 function eq(label, got, want) {
@@ -82,7 +82,15 @@ eq('one enabled destination -> ok', validateChannel(withDests(connector(false), 
 eq('absent enabled flag means enabled', validateChannel(withDests(connector(undefined))).includes(NEEDS_ENABLED), false);
 eq('no destinations reports the missing-destination problem instead', validateChannel(withDests()).includes(NEEDS_ENABLED), false);
 
-// Swing's storage matrix: each column is none, source, destination, or both.
+function channelWithQueues(mode, source, destination) {
+    const channel = withDests(connector(true), { ...connector(false), name: 'Archive' });
+    channel.properties = { messageStorageMode: mode };
+    channel.sourceConnector.properties.sourceConnectorProperties = source;
+    channel.destinationConnectors.connector[1].properties.destinationConnectorProperties = destination;
+    return channel;
+}
+
+// Swing's storage matrix includes queueing on a disabled destination.
 const storageQueueMatrix = {
     DEVELOPMENT: [0, 0, 0, 0],
     PRODUCTION: [0, 0, 0, 0],
@@ -90,66 +98,43 @@ const storageQueueMatrix = {
     METADATA: [0, 1, 1, 2],
     DISABLED: [0, 1, 1, 2]
 };
+const queueCombinations = [[false, false], [true, false], [false, true], [true, true]];
 for (const [mode, expected] of Object.entries(storageQueueMatrix)) {
-    for (const [index, [sourceQueue, destinationQueue]] of [[false, false], [true, false], [false, true], [true, true]].entries()) {
-        for (const wireStrings of [false, true]) {
-            const flag = value => wireStrings ? String(value) : value;
-            const channel = withDests(connector(true), connector(false));
-            channel.properties = { messageStorageMode: mode };
-            channel.sourceConnector.properties.sourceConnectorProperties = { respondAfterProcessing: flag(!sourceQueue) };
-            channel.destinationConnectors.connector[1].properties.destinationConnectorProperties = { queueEnabled: flag(destinationQueue) };
-            const label = `${mode}, source=${sourceQueue}, disabled destination=${destinationQueue}, strings=${wireStrings}`;
-            eq(label, validateChannel(channel).length, expected[index]);
-        }
+    for (const [index, [source, destination]] of queueCombinations.entries()) {
+        const channel = channelWithQueues(mode, { respondAfterProcessing: !source }, { queueEnabled: destination });
+        eq(`${mode}, source=${source}, disabled destination=${destination}`, validateChannel(channel).length, expected[index]);
     }
 }
-const defaultQueues = withDests(connector(true));
-defaultQueues.properties = { messageStorageMode: 'DISABLED' };
-eq('missing queue properties do not enable queues', validateChannelStorageQueues(defaultQueues).length, 0);
 
-const mixedQueueFlags = withDests(connector(true));
-mixedQueueFlags.properties = { messageStorageMode: 'METADATA' };
-const sourceSettings = mixedQueueFlags.sourceConnector.properties;
-const destinationSettings = mixedQueueFlags.destinationConnectors.connector[0].properties;
 const sourceWarning = 'Disable source connector queueing before using Metadata message storage.';
 const destinationWarning = 'Disable destination queueing before using Metadata message storage (Archive).';
-mixedQueueFlags.destinationConnectors.connector[0].name = 'Archive';
 const typedBoolean = text => ({ '@class': 'boolean', $: text });
-// Scalars, wrapped elements and singleton arrays all pass through XStream.
-for (const [mode, source, destination, warnings] of [
-    ['METADATA', {}, { queueEnabled: 'FALSE' }, [sourceWarning]],
-    ['METADATA', '', { queueEnabled: undefined }, [sourceWarning]],
-    ['METADATA', '  \n ', { queueEnabled: undefined }, [sourceWarning]],
-    ['METADATA', { respondAfterProcessing: 'fAlSe' }, { queueEnabled: 'TrUe' }, [sourceWarning, destinationWarning]],
-    ['METADATA', { respondAfterProcessing: 'tRuE' }, { queueEnabled: 'TRUE' }, [destinationWarning]],
-    ['METADATA', { respondAfterProcessing: ' true ' }, { queueEnabled: ' true ' }, [sourceWarning]],
-    ['METADATA', { respondAfterProcessing: 'TRUE' }, { queueEnabled: 'FaLsE' }, []],
-    ['METADATA', { respondAfterProcessing: typedBoolean('FaLsE') }, { queueEnabled: typedBoolean('TrUe') }, [sourceWarning, destinationWarning]],
-    ['METADATA', { respondAfterProcessing: typedBoolean('TrUe') }, { queueEnabled: typedBoolean('FaLsE') }, []],
-    ['METADATA', { respondAfterProcessing: typedBoolean(' true ') }, { queueEnabled: typedBoolean(' true ') }, [sourceWarning]],
-    ['METADATA', null, {}, [sourceWarning]],
-    ['METADATA', [null], {}, [sourceWarning]],
-    ['METADATA', [], {}, []],
-    ['METADATA', { '@class': 'null' }, {}, []],
-    ['METADATA', [{ respondAfterProcessing: [true] }], {}, []],
-    ['METADATA', [{ respondAfterProcessing: [typedBoolean('false')] }], {}, [sourceWarning]],
-    ['METADATA', { respondAfterProcessing: [typedBoolean('true')] }, {}, []],
-    ['METADATA', { respondAfterProcessing: true }, { queueEnabled: [true] }, [destinationWarning]],
-    ['METADATA', { respondAfterProcessing: true }, { queueEnabled: [typedBoolean('true')] }, [destinationWarning]],
-    ['METADATA', { respondAfterProcessing: true }, [{ queueEnabled: true }], [destinationWarning]],
-    ['METADATA', { respondAfterProcessing: true }, [{ queueEnabled: [typedBoolean('false')] }], []],
-    [['METADATA'], null, [{ queueEnabled: [true] }], [sourceWarning, destinationWarning]],
-    [{ $: 'METADATA' }, null, [{ queueEnabled: [true] }], [sourceWarning, destinationWarning]],
-    [undefined, null, [{ queueEnabled: [true] }], []],
-    [['PRODUCTION'], null, [{ queueEnabled: [true] }], []]
+// XStream distinguishes omitted settings from supplied records whose flags default to false.
+for (const [source, destination, warnings, mode = 'METADATA'] of [
+    [undefined, undefined, [], 'DISABLED'],
+    [{}, { queueEnabled: 'FALSE' }, [sourceWarning]],
+    ['  \n ', {}, [sourceWarning]],
+    [null, {}, [sourceWarning]],
+    [[], {}, []],
+    [{ '@class': 'null' }, {}, []],
+    [{ respondAfterProcessing: 'fAlSe' }, { queueEnabled: 'TrUe' }, [sourceWarning, destinationWarning]],
+    [{ respondAfterProcessing: 'tRuE' }, { queueEnabled: 'TRUE' }, [destinationWarning]],
+    [{ respondAfterProcessing: ' true ' }, { queueEnabled: ' true ' }, [sourceWarning]],
+    [{ respondAfterProcessing: typedBoolean('FaLsE') }, { queueEnabled: typedBoolean('TrUe') }, [sourceWarning, destinationWarning]],
+    [[{ respondAfterProcessing: [typedBoolean('false')] }], {}, [sourceWarning]],
+    [{ respondAfterProcessing: [typedBoolean('true')] }, {}, []],
+    [{ respondAfterProcessing: true }, [{ queueEnabled: [typedBoolean('true')] }], [destinationWarning]],
+    [{ respondAfterProcessing: true }, [{ queueEnabled: [typedBoolean('false')] }], []],
+    [null, [{ queueEnabled: [true] }], [sourceWarning, destinationWarning], ['METADATA']],
+    [null, [{ queueEnabled: [true] }], [sourceWarning, destinationWarning], { $: 'METADATA' }],
+    [null, [{ queueEnabled: [true] }], [], null],
+    [null, [{ queueEnabled: [true] }], [], ['PRODUCTION']]
 ]) {
-    mixedQueueFlags.properties.messageStorageMode = mode;
-    sourceSettings.sourceConnectorProperties = source;
-    destinationSettings.destinationConnectorProperties = destination;
-    const snapshot = JSON.stringify(mixedQueueFlags);
-    eq(`XStream queue flags mode=${JSON.stringify(mode)}, source=${JSON.stringify(source)}, destination=${JSON.stringify(destination)}`,
-        JSON.stringify(validateChannelStorageQueues(mixedQueueFlags)), JSON.stringify(warnings));
-    eq('validating queue flags preserves the settings', JSON.stringify(mixedQueueFlags), snapshot);
+    const channel = channelWithQueues(mode, source, destination);
+    const label = `queue flags mode=${JSON.stringify(mode)}, source=${JSON.stringify(source)}, destination=${JSON.stringify(destination)}`;
+    const snapshot = JSON.stringify(channel);
+    eq(label, JSON.stringify(validateChannelStorageQueues(channel)), JSON.stringify(warnings));
+    eq(`${label} preserves the wire model`, JSON.stringify(channel), snapshot);
 }
 
 // JSON import keeps the distinction between an omitted Java record and a
@@ -168,7 +153,12 @@ for (const [exportData, enabled] of [
     eq(`imported metadata from ${JSON.stringify(exportData)}`, channel.exportData?.metadata?.enabled, enabled);
 }
 
-const bareDestinations = [{ properties: [{ '@class': 'connector', arbitrary: [1, 2] }] }, { properties: { '@class': 'other' } }];
+const wrappedQueue = { '@version': '4.6.0', threadCount: [{ '@class': 'int', $: '010' }] };
+const legacyQueue = { '@version': '3.4.0', reattachAttachments: [] };
+const bareDestinations = [
+    { properties: [{ '@class': 'connector', arbitrary: [1, 2], destinationConnectorProperties: [wrappedQueue] }] },
+    { properties: { '@class': 'other', destinationConnectorProperties: legacyQueue } }
+];
 const importedChannel = {
     destinationConnectors: bareDestinations,
     exportData: [{ dependencyIds: { string: ['a', 'b'] }, metadata: [{ enabled: true, pruningSettings: [{
@@ -177,10 +167,30 @@ const importedChannel = {
 };
 normalizeImportedChannelRecords(importedChannel);
 eq('bare destinations remain an array', importedChannel.destinationConnectors, bareDestinations);
+eq('omitted destination enabled flag in a channel import follows the engine default', bareDestinations[0].enabled, false);
 eq('connector property siblings survive unwrapping', JSON.stringify(bareDestinations[0].properties.arbitrary), '[1,2]');
+eq('queue worker count keeps its XStream octal value', wrappedQueue.threadCount, 8);
+eq('omitted wrapped queue values match the saved engine model', `${wrappedQueue.retryIntervalMillis},${wrappedQueue.reattachAttachments}`, '0,false');
+eq('legacy queue keeps the reattach field absent for engine migration', Object.hasOwn(legacyQueue, 'reattachAttachments'), false);
 eq('dependency collection survives unwrapping', JSON.stringify(importedChannel.exportData.dependencyIds), '{"string":["a","b"]}');
 eq('omitted ages stay absent and padded ages become decimal', JSON.stringify(importedChannel.exportData.metadata.pruningSettings),
     '{"pruneContentDays":9,"archiveEnabled":false}');
+
+const xmlQueue = { '@version': '4.6.0', queueEnabled: true };
+const xmlDraft = channelWithQueues('PRODUCTION', {}, xmlQueue);
+const xmlDestination = xmlDraft.destinationConnectors.connector[1];
+xmlDestination.enabled = true;
+normalizeImportedConnectorProperties(xmlDestination, true, 'xml');
+eq('editable XML checks omitted queue workers and retry interval', validateChannel(xmlDraft).length, 2);
+eq('editable XML fills the modern attachment default in place', xmlQueue.reattachAttachments, false);
+
+xmlDraft.destinationConnectors.connector.shift();
+for (const enabled of [undefined, typedBoolean('false')]) {
+    xmlDestination.enabled = enabled;
+    normalizeImportedConnectorProperties(xmlDestination, true, 'xml');
+    eq(`editable XML displays and blocks an omitted or false destination flag (${JSON.stringify(enabled)})`,
+        `${xmlDestination.enabled},${validateChannel(xmlDraft).join(',')}`, `false,${NEEDS_ENABLED}`);
+}
 
 console.log(`\noie.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -417,7 +417,8 @@ function singleXStreamElement(value: unknown): unknown {
     return Array.isArray(value) ? (value.length === 1 ? value[0] : undefined) : value;
 }
 
-function xStreamText(value: unknown): unknown {
+/** Read the scalar value of a single XStream element. */
+export function xStreamText(value: unknown): unknown {
     const element = singleXStreamElement(value);
     return element !== null && typeof element === 'object' ? (element as OieObject).$ : element;
 }
@@ -453,9 +454,33 @@ function normalizeImportedRecord(parent: OieObject | undefined, field: string): 
     return record;
 }
 
-/** Convert a connector's single properties record before opening its editor. */
-export function normalizeImportedConnectorProperties(connector: OieObject | undefined): OieObject | undefined {
-    return normalizeImportedRecord(connector, 'properties');
+/** Apply import defaults and normalize JSON connector records. */
+export function normalizeImportedConnectorProperties(connector: OieObject | undefined, isDestination = false, format: 'json' | 'xml' = 'json'): OieObject | undefined {
+    const properties = format === 'json' ? normalizeImportedRecord(connector, 'properties') : connector?.properties;
+    if (!isDestination || !connector || typeof connector !== 'object'
+        || connector['@reference'] || connector.enabled?.['@reference']) return properties;
+
+    assertSingleImportElement(connector.enabled, 'enabled');
+    connector.enabled = isXStreamBooleanTrue(connector.enabled);
+    const settings = xStreamConnectorSettings(properties?.destinationConnectorProperties);
+    if (!settings || Object.hasOwn(settings, '@reference')) return properties;
+
+    // Before 3.5, the engine adds the reattach flag if the field is absent.
+    const [major, minor] = String(settings['@version'] ?? '').split('.').map(Number);
+    const reattach = major > 3 || (major === 3 && minor >= 5) ? false : undefined;
+    for (const [field, value] of Object.entries({ threadCount: 0, retryIntervalMillis: 0, reattachAttachments: reattach })) {
+        const current = settings[field];
+        if (current !== undefined && !(Array.isArray(current) && current.length === 0)) continue;
+        if (value === undefined) delete settings[field];
+        else settings[field] = value;
+    }
+    if (format === 'xml') return properties;
+    for (const field of ['threadCount', 'retryCount', 'retryIntervalMillis', 'queueBufferSize']) {
+        const text = xStreamText(settings[field]);
+        // XStream's IntegerConverter uses Integer.decode, including octal prefixes.
+        if (typeof text === 'string' && /^[+-]?0[0-7]+$/.test(text)) settings[field] = Number.parseInt(text, 8);
+    }
+    return properties;
 }
 
 const MAX_PRUNING_DAYS = 2147483647;
@@ -498,7 +523,7 @@ export function normalizeImportedChannelRecords(channel: OieObject): void {
         normalizeImportedRecord(channel, 'destinationConnectors');
     }
     normalizeImportedConnectorProperties(channel.sourceConnector);
-    for (const destination of destinationsOf(channel)) normalizeImportedConnectorProperties(destination);
+    for (const destination of destinationsOf(channel)) normalizeImportedConnectorProperties(destination, true);
 }
 
 /** Read the effective storage mode without changing the channel's wire representation. */
@@ -530,6 +555,17 @@ export function validateChannelStorageQueues(channel: OieObject): string[] {
         problems.push(`Disable destination queueing before using ${storage} message storage (${names.join(', ')}).`);
     }
     return problems;
+}
+
+export function validateDestinationQueue(destination: WireConnector): string[] {
+    const settings = xStreamConnectorSettings((destination?.properties as OieObject | undefined)?.destinationConnectorProperties);
+    if (destination?.enabled === false || (destination?.enabled as unknown) === 'false' || !isXStreamBooleanTrue(settings?.queueEnabled)) return [];
+
+    const name = destination.name || `Destination ${destination.metaDataId}`;
+    return [
+        Number(xStreamText(settings?.threadCount) ?? 1) <= 0 && 'Queue threads',
+        Number(xStreamText(settings?.retryIntervalMillis) ?? 1) <= 0 && 'Retry interval'
+    ].filter(Boolean).map(label => `${label} must be greater than zero (${name}).`);
 }
 
 /** ChannelSetup validates only the enabled pruning ages before saving. */
@@ -566,6 +602,7 @@ export function validateChannel(channel: OieObject | null | undefined): string[]
     else if (!dests.some(d => d && d.enabled !== false && (d.enabled as unknown) !== 'false')) {
         problems.push('At least one destination must be enabled');
     }
+    problems.push(...dests.flatMap(validateDestinationQueue));
     dests.forEach((d, i) => connectorProblems(d, d && (d.name || `Destination ${d.metaDataId ?? i + 1}`), problems));
     return problems;
 }

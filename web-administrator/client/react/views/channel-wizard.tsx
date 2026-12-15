@@ -581,13 +581,14 @@ function handlingSummary(connector: any) {
 }
 
 const STATE_LABELS = { STARTED: 'Started', PAUSED: 'Paused', STOPPED: 'Stopped' };
-const STORAGE_LABELS = { DEVELOPMENT: 'Development', PRODUCTION: 'Production', RAW: 'Raw', METADATA: 'Metadata', DISABLED: 'Disabled' };
+const STORAGE_LABELS: Record<string, string> = { DEVELOPMENT: 'Development', PRODUCTION: 'Production', RAW: 'Raw', METADATA: 'Metadata', DISABLED: 'Disabled' };
 
 function ReviewStep({ channel, inbound, outbound }: any) {
     const dests = oie.destinationsOf(channel);
     const label = (n: any) => (dataTypeList().find((t: any) => t.name === n) || {}).label || n;
     const p = channel.properties || {};
     const prune = (channel.exportData && channel.exportData.metadata && channel.exportData.metadata.pruningSettings) || {};
+    const storageMode = oie.channelMessageStorageMode(channel) ?? 'DEVELOPMENT';
     const scripts = channelScripts(channel).filter(script => script.text.trim()).map(script => script.label);
     const cols = metaDataColumns(channel).map(column => column?.name).filter(Boolean);
     const encFlags = [
@@ -607,7 +608,7 @@ function ReviewStep({ channel, inbound, outbound }: any) {
                 <ReviewLine label="Data types" value={`${label(inbound)} → ${label(outbound)}`} />
                 <ReviewLine label="Initial state" value={(STATE_LABELS as any)[p.initialState] || 'Started'} />
                 <ReviewLine label="Message storage" value={
-                    <span>{(STORAGE_LABELS as any)[p.messageStorageMode] || 'Development'}{encFlags.length ? <span className="hint"> · encrypting {encFlags.join(', ')}</span> : null}</span>} />
+                    <span>{STORAGE_LABELS[storageMode] || 'Development'}{encFlags.length ? <span className="hint"> · encrypting {encFlags.join(', ')}</span> : null}</span>} />
                 <ReviewLine label="Pruning" value={pruningProblems.length ? <span className="text-err">{pruningProblems.join(' ')}</span> : pruneText} />
                 {attType && attType !== 'None' ? <ReviewLine label="Attachments" value={attType} /> : null}
                 {tags.length ? <ReviewLine label="Tags" value={tags.join(', ')} /> : null}
@@ -754,7 +755,9 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
         if (name === 'Basics') return nameError() ? [nameError()] : [];
         if (name === 'Channel Options') return [...oie.validateChannelStorageQueues(channel), ...oie.validateChannelPruning(channel)];
         if (name === 'Source') return connectorProblems(channel.sourceConnector, 'SOURCE', 'Source');
-        if (name === 'Destinations') return oie.destinationsOf(channel).flatMap((d: any) => connectorProblems(d, 'DESTINATION', d.name || 'Destination'));
+        if (name === 'Destinations') return oie.destinationsOf(channel).flatMap(d => [
+            ...connectorProblems(d, 'DESTINATION', d.name || 'Destination'), ...oie.validateDestinationQueue(d)
+        ]);
         return [];
     }
     // First step (by index) with a problem — used to jump the user there on Create.

@@ -43,12 +43,14 @@ export declare function setDestinations(channel: OieObject, destinations: OieObj
 export declare function decodeChannelTemplates<T>(channel: T): T;
 /** Re-encode plain-text template fields to the engine's base64 wrapper form. */
 export declare function encodeChannelTemplates<T>(channel: T): T;
+/** Read the scalar value of a single XStream element. */
+export declare function xStreamText(value: unknown): unknown;
 /** Read XStream boolean text from a scalar, wrapped element or singleton array. */
 export declare function isXStreamBooleanTrue(value: unknown): boolean;
 /** View supplied connector settings. A scalar (including JSON null) creates an empty settings object. */
 export declare function xStreamConnectorSettings(value: unknown): OieObject | undefined;
-/** Convert a connector's single properties record before opening its editor. */
-export declare function normalizeImportedConnectorProperties(connector: OieObject | undefined): OieObject | undefined;
+/** Apply import defaults and normalize JSON connector records. */
+export declare function normalizeImportedConnectorProperties(connector: OieObject | undefined, isDestination?: boolean, format?: 'json' | 'xml'): OieObject | undefined;
 /** Normalize editable export metadata while retaining the other imported fields. */
 export declare function normalizeImportedChannelMetadata(channel: OieObject): void;
 /** Align single-record JSON import fields with the model used by editor saves. */
@@ -57,6 +59,7 @@ export declare function normalizeImportedChannelRecords(channel: OieObject): voi
 export declare function channelMessageStorageMode(channel: OieObject): string | undefined;
 /** Match the storage requirements checked by Swing ChannelSetup on save. */
 export declare function validateChannelStorageQueues(channel: OieObject): string[];
+export declare function validateDestinationQueue(destination: WireConnector): string[];
 /** ChannelSetup validates only the enabled pruning ages before saving. */
 export declare function validateChannelPruning(channel: OieObject): string[];
 export declare function validateChannel(channel: OieObject | null | undefined): string[];

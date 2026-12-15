@@ -110,23 +110,24 @@ import { ConnectorMappingProvider } from '../../connectors/react-forms.js';
 function advancedQueueSummary(dcp: any) {
     const parts: any[] = [];
     const queueEnabled = oie.isXStreamBooleanTrue(dcp.queueEnabled);
-    const sendFirst = queueEnabled && !!dcp.sendFirst;
-    const retryCount = Number(dcp.retryCount) || 0;
-    const interval = Number(dcp.retryIntervalMillis) || 0;
-    const threads = Number(dcp.threadCount) || 1;
+    const sendFirst = queueEnabled && oie.isXStreamBooleanTrue(dcp.sendFirst);
+    const retryCount = Number(oie.xStreamText(dcp.retryCount)) || 0;
+    const interval = Number(oie.xStreamText(dcp.retryIntervalMillis)) || 0;
+    const threads = Number(oie.xStreamText(dcp.threadCount)) || 1;
+    const assignment = oie.xStreamText(dcp.threadAssignmentVariable);
     const retries = `${retryCount} ${retryCount === 1 ? 'Retry' : 'Retries'}`;
     if (!queueEnabled) {
         parts.push(retries);
         if (retryCount > 0) parts.push(`Interval ${interval} ms`);
     } else {
-        if (dcp.regenerateTemplate) parts.push('Regenerate');
-        if (dcp.rotate) parts.push('Rotate');
-        if (dcp.includeFilterTransformer) parts.push('Including Transformer');
+        if (oie.isXStreamBooleanTrue(dcp.regenerateTemplate)) parts.push('Regenerate');
+        if (oie.isXStreamBooleanTrue(dcp.rotate)) parts.push('Rotate');
+        if (oie.isXStreamBooleanTrue(dcp.includeFilterTransformer)) parts.push('Including Transformer');
         if (sendFirst) parts.push(retries);
         parts.push(`Interval ${interval} ms`);
         if (threads > 1) {
             parts.push(`${threads} Threads`);
-            if (dcp.threadAssignmentVariable) parts.push(`Group By ${dcp.threadAssignmentVariable}`);
+            if (assignment) parts.push(`Group By ${assignment}`);
         }
     }
     return parts.join(' / ');
@@ -1009,16 +1010,16 @@ async function openDependenciesModal(channel: any, version: any, markDirty: any)
    DestinationSettingsPanel.updateComponentsEnabled(). */
 function openAdvancedQueueSettings(dcp: any, markDirty: any, onDone: any) {
     const queueEnabled = oie.isXStreamBooleanTrue(dcp.queueEnabled);
-    const sendFirst = queueEnabled && !!dcp.sendFirst;
+    const sendFirst = queueEnabled && oie.isXStreamBooleanTrue(dcp.sendFirst);
     const draft = {
-        retryCount: Number(dcp.retryCount) || 0,
-        retryIntervalMillis: Number(dcp.retryIntervalMillis) || 10000,
-        regenerateTemplate: !!dcp.regenerateTemplate,
-        rotate: !!dcp.rotate,
-        includeFilterTransformer: !!dcp.includeFilterTransformer,
-        threadCount: Number(dcp.threadCount) || 1,
-        threadAssignmentVariable: String(dcp.threadAssignmentVariable ?? ''),
-        queueBufferSize: Number(dcp.queueBufferSize) || 0
+        retryCount: Number(oie.xStreamText(dcp.retryCount)) || 0,
+        retryIntervalMillis: Number(oie.xStreamText(dcp.retryIntervalMillis) ?? 10000),
+        regenerateTemplate: oie.isXStreamBooleanTrue(dcp.regenerateTemplate),
+        rotate: oie.isXStreamBooleanTrue(dcp.rotate),
+        includeFilterTransformer: oie.isXStreamBooleanTrue(dcp.includeFilterTransformer),
+        threadCount: Number(oie.xStreamText(dcp.threadCount) ?? 1),
+        threadAssignmentVariable: String(oie.xStreamText(dcp.threadAssignmentVariable) ?? ''),
+        queueBufferSize: Number(oie.xStreamText(dcp.queueBufferSize)) || 0
     };
 
     function ynGroup(name: any, value: any, onChange: any) {
@@ -1670,7 +1671,7 @@ function importDataTypeDefaults(type: string, version: string) {
 
 async function prepareConnectorImport(text: string, mode: 'SOURCE' | 'DESTINATION', version: string) {
     const imported = parseConnectorImport(text, mode, version);
-    if (!text.trimStart().startsWith('<') && !oie.normalizeImportedConnectorProperties(imported)) {
+    if (!text.trimStart().startsWith('<') && !oie.normalizeImportedConnectorProperties(imported, mode === 'DESTINATION')) {
         throw new Error('File is not a connector export');
     }
     const definition = platform.connectorPanel(imported.transportName, mode);
@@ -2033,7 +2034,9 @@ function DestinationSettings({ dcp, markDirty }: any) {
     //   Never      → queueEnabled=false, sendFirst=false
     //   On Failure → queueEnabled=true,  sendFirst=true
     //   Always     → queueEnabled=true,  sendFirst=false
-    const mode = !oie.isXStreamBooleanTrue(dcp.queueEnabled) ? 'never' : (dcp.sendFirst ? 'failure' : 'always');
+    const mode = !oie.isXStreamBooleanTrue(dcp.queueEnabled) ? 'never' : (oie.isXStreamBooleanTrue(dcp.sendFirst) ? 'failure' : 'always');
+    const reattach = dcp.reattachAttachments;
+    const reattachAttachments = reattach === undefined || oie.isXStreamBooleanTrue(reattach);
     const queueRadio = (value: any, label: any) => (
         <label className="check" key={value}>
             <input type="radio" name="dest-queue-mode" checked={mode === value}
@@ -2075,12 +2078,12 @@ function DestinationSettings({ dcp, markDirty }: any) {
                     </div>
                     <div className="field">
                         <label>Validate Response</label>
-                        {ynRadios('dest-validate-response', !!dcp.validateResponse,
+                        {ynRadios('dest-validate-response', oie.isXStreamBooleanTrue(dcp.validateResponse),
                             (v: any) => { dcp.validateResponse = v; markDirty(); bump(); })}
                     </div>
                     <div className="field">
                         <label>Reattach Attachments</label>
-                        {ynRadios('dest-reattach-attachments', dcp.reattachAttachments !== false,
+                        {ynRadios('dest-reattach-attachments', reattachAttachments,
                             (v: any) => { dcp.reattachAttachments = v; markDirty(); bump(); })}
                     </div>
                 </div>
