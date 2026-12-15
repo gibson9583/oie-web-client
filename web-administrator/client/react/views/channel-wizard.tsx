@@ -826,8 +826,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
     function saveChannel(deploy: any) { return withEditorSave(() => saveChannelUnlocked(deploy)); }
 
     async function saveChannelUnlocked(deploy: any) {
-        const sessionActive = channelSessionActive();
-        const isCurrent = () => sessionActive() && isEditorActive();
+        const isCurrent = channelSessionActive(isEditorActive);
         if (!isCurrent()) return false;
         const probs = allProblems();
         if (probs.length) {
@@ -878,8 +877,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
     const busy = saving || deploying;
     const deployLabel = stageFailure?.stage === 'deployment' ? 'Retry Deploy' : 'Deploy';
     async function finish(deploy: any) {
-        const sessionActive = channelSessionActive();
-        const isCurrent = () => sessionActive() && isEditorActive();
+        const isCurrent = channelSessionActive(isEditorActive);
         if (!isCurrent()) return;
         if (actionRef.current || store.getState('editorSave')) return;
         actionRef.current = true;
@@ -904,8 +902,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
 
     // Retrying a failed deployment must not repeat accepted persistence stages.
     async function deployOnly() {
-        const sessionActive = channelSessionActive();
-        const isCurrent = () => sessionActive() && isEditorActive();
+        const isCurrent = channelSessionActive(isEditorActive);
         if (!isCurrent()) return;
         if (actionRef.current || store.getState('editorSave')) return;
         actionRef.current = true;

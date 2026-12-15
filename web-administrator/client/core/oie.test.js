@@ -99,8 +99,7 @@ for (const [mode, expected] of Object.entries(storageQueueMatrix)) {
             channel.sourceConnector.properties.sourceConnectorProperties = { respondAfterProcessing: flag(!sourceQueue) };
             channel.destinationConnectors.connector[1].properties.destinationConnectorProperties = { queueEnabled: flag(destinationQueue) };
             const label = `${mode}, source=${sourceQueue}, disabled destination=${destinationQueue}, strings=${wireStrings}`;
-            eq(label, validateChannelStorageQueues(channel).length, expected[index]);
-            eq(`save validates ${label}`, validateChannel(channel).length, expected[index]);
+            eq(label, validateChannel(channel).length, expected[index]);
         }
     }
 }
@@ -116,26 +115,18 @@ const sourceWarning = 'Disable source connector queueing before using Metadata m
 const destinationWarning = 'Disable destination queueing before using Metadata message storage (Archive).';
 mixedQueueFlags.destinationConnectors.connector[0].name = 'Archive';
 const typedBoolean = text => ({ '@class': 'boolean', $: text });
-for (const [source, destination, warnings] of [
-    [{}, 'FALSE', [sourceWarning]],
-    ['', undefined, [sourceWarning]],
-    ['  \n ', undefined, [sourceWarning]],
-    [{ respondAfterProcessing: 'fAlSe' }, 'TrUe', [sourceWarning, destinationWarning]],
-    [{ respondAfterProcessing: 'tRuE' }, 'TRUE', [destinationWarning]],
-    [{ respondAfterProcessing: ' true ' }, ' true ', [sourceWarning]],
-    [{ respondAfterProcessing: 'TRUE' }, 'FaLsE', []],
-    [{ respondAfterProcessing: typedBoolean('FaLsE') }, typedBoolean('TrUe'), [sourceWarning, destinationWarning]],
-    [{ respondAfterProcessing: typedBoolean('TrUe') }, typedBoolean('FaLsE'), []],
-    [{ respondAfterProcessing: typedBoolean(' true ') }, typedBoolean(' true '), [sourceWarning]]
-]) {
-    sourceSettings.sourceConnectorProperties = source;
-    destinationSettings.destinationConnectorProperties = { queueEnabled: destination };
-    eq(`XStream queue flags source=${JSON.stringify(source)}, destination=${JSON.stringify(destination)}`,
-        JSON.stringify(validateChannelStorageQueues(mixedQueueFlags)), JSON.stringify(warnings));
-}
-
-// The engine decodes one-element JSON arrays as a single XML element.
+// Scalars, wrapped elements and singleton arrays all pass through XStream.
 for (const [mode, source, destination, warnings] of [
+    ['METADATA', {}, { queueEnabled: 'FALSE' }, [sourceWarning]],
+    ['METADATA', '', { queueEnabled: undefined }, [sourceWarning]],
+    ['METADATA', '  \n ', { queueEnabled: undefined }, [sourceWarning]],
+    ['METADATA', { respondAfterProcessing: 'fAlSe' }, { queueEnabled: 'TrUe' }, [sourceWarning, destinationWarning]],
+    ['METADATA', { respondAfterProcessing: 'tRuE' }, { queueEnabled: 'TRUE' }, [destinationWarning]],
+    ['METADATA', { respondAfterProcessing: ' true ' }, { queueEnabled: ' true ' }, [sourceWarning]],
+    ['METADATA', { respondAfterProcessing: 'TRUE' }, { queueEnabled: 'FaLsE' }, []],
+    ['METADATA', { respondAfterProcessing: typedBoolean('FaLsE') }, { queueEnabled: typedBoolean('TrUe') }, [sourceWarning, destinationWarning]],
+    ['METADATA', { respondAfterProcessing: typedBoolean('TrUe') }, { queueEnabled: typedBoolean('FaLsE') }, []],
+    ['METADATA', { respondAfterProcessing: typedBoolean(' true ') }, { queueEnabled: typedBoolean(' true ') }, [sourceWarning]],
     ['METADATA', null, {}, [sourceWarning]],
     ['METADATA', [null], {}, [sourceWarning]],
     ['METADATA', [], {}, []],
@@ -156,7 +147,7 @@ for (const [mode, source, destination, warnings] of [
     sourceSettings.sourceConnectorProperties = source;
     destinationSettings.destinationConnectorProperties = destination;
     const snapshot = JSON.stringify(mixedQueueFlags);
-    eq(`JSON queue flags mode=${JSON.stringify(mode)}, source=${JSON.stringify(source)}, destination=${JSON.stringify(destination)}`,
+    eq(`XStream queue flags mode=${JSON.stringify(mode)}, source=${JSON.stringify(source)}, destination=${JSON.stringify(destination)}`,
         JSON.stringify(validateChannelStorageQueues(mixedQueueFlags)), JSON.stringify(warnings));
     eq('validating queue flags preserves the settings', JSON.stringify(mixedQueueFlags), snapshot);
 }
@@ -181,15 +172,15 @@ const bareDestinations = [{ properties: [{ '@class': 'connector', arbitrary: [1,
 const importedChannel = {
     destinationConnectors: bareDestinations,
     exportData: [{ dependencyIds: { string: ['a', 'b'] }, metadata: [{ enabled: true, pruningSettings: [{
-        pruneMetaDataDays: [], pruneContentDays: [{ '@class': 'int', $: 2 }], archiveEnabled: false
+        pruneMetaDataDays: [], pruneContentDays: [{ '@class': 'int', $: '09' }], archiveEnabled: false
     }] }] }]
 };
 normalizeImportedChannelRecords(importedChannel);
 eq('bare destinations remain an array', importedChannel.destinationConnectors, bareDestinations);
 eq('connector property siblings survive unwrapping', JSON.stringify(bareDestinations[0].properties.arbitrary), '[1,2]');
 eq('dependency collection survives unwrapping', JSON.stringify(importedChannel.exportData.dependencyIds), '{"string":["a","b"]}');
-eq('omitted and singleton ages keep their engine values', JSON.stringify(importedChannel.exportData.metadata.pruningSettings),
-    '{"pruneContentDays":2,"archiveEnabled":false}');
+eq('omitted ages stay absent and padded ages become decimal', JSON.stringify(importedChannel.exportData.metadata.pruningSettings),
+    '{"pruneContentDays":9,"archiveEnabled":false}');
 
 console.log(`\noie.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

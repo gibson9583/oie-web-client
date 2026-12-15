@@ -49,6 +49,8 @@ export declare function isXStreamBooleanTrue(value: unknown): boolean;
 export declare function xStreamConnectorSettings(value: unknown): OieObject | undefined;
 /** Convert a connector's single properties record before opening its editor. */
 export declare function normalizeImportedConnectorProperties(connector: OieObject | undefined): OieObject | undefined;
+/** Normalize editable export metadata while retaining the other imported fields. */
+export declare function normalizeImportedChannelMetadata(channel: OieObject): void;
 /** Align single-record JSON import fields with the model used by editor saves. */
 export declare function normalizeImportedChannelRecords(channel: OieObject): void;
 /** Read the effective storage mode without changing the channel's wire representation. */

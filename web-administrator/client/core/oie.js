@@ -438,28 +438,38 @@ function normalizeImportedRecord(parent, field) {
 export function normalizeImportedConnectorProperties(connector) {
     return normalizeImportedRecord(connector, 'properties');
 }
+const MAX_PRUNING_DAYS = 2147483647;
+/** Normalize editable export metadata while retaining the other imported fields. */
+export function normalizeImportedChannelMetadata(channel) {
+    const exportData = normalizeImportedRecord(channel, 'exportData');
+    const metadata = normalizeImportedRecord(exportData, 'metadata');
+    if (!metadata)
+        return;
+    // An existing record has a primitive enabled flag. Only an absent
+    // record defaults to enabled.
+    assertSingleImportElement(metadata.enabled, 'enabled');
+    metadata.enabled = isXStreamBooleanTrue(metadata.enabled);
+    const pruning = normalizeImportedRecord(metadata, 'pruningSettings');
+    if (!pruning)
+        return;
+    for (const field of ['pruneMetaDataDays', 'pruneContentDays']) {
+        assertSingleImportElement(pruning[field], field);
+        const age = singleXStreamElement(pruning[field]);
+        if (age === undefined || age?.['@class'] === 'null') {
+            delete pruning[field];
+            continue;
+        }
+        // XStream reads zero-prefixed integers as octal. Keep the decimal
+        // value shown in the editor and leave invalid input for validation.
+        const text = xStreamText(age) ?? '';
+        pruning[field] = typeof text === 'string' && /^0\d+$/.test(text) && Number(text) <= MAX_PRUNING_DAYS
+            ? Number(text) : text;
+    }
+}
 /** Align single-record JSON import fields with the model used by editor saves. */
 export function normalizeImportedChannelRecords(channel) {
     normalizeImportedRecord(channel, 'properties');
-    const exportData = normalizeImportedRecord(channel, 'exportData');
-    const metadata = normalizeImportedRecord(exportData, 'metadata');
-    if (metadata) {
-        // An existing Java metadata record has a primitive enabled field.
-        // When the entire record is absent, the engine creates an enabled one.
-        assertSingleImportElement(metadata.enabled, 'enabled');
-        metadata.enabled = isXStreamBooleanTrue(metadata.enabled);
-        const pruning = normalizeImportedRecord(metadata, 'pruningSettings');
-        if (pruning) {
-            for (const field of ['pruneMetaDataDays', 'pruneContentDays']) {
-                assertSingleImportElement(pruning[field], field);
-                const age = singleXStreamElement(pruning[field]);
-                if (age === undefined || age?.['@class'] === 'null')
-                    delete pruning[field];
-                else
-                    pruning[field] = xStreamText(age) ?? '';
-            }
-        }
-    }
+    normalizeImportedChannelMetadata(channel);
     const destinations = channel.destinationConnectors;
     // A wrapper has a connector member. Preserve bare arrays of connectors.
     if (Array.isArray(destinations) && destinations.length === 1
@@ -510,7 +520,7 @@ export function validateChannelPruning(channel) {
         if (age === '') {
             problems.push(`${label} pruning age cannot be blank when enabled.`);
         }
-        else if (!/^\d+$/.test(String(age)) || Number(age) > 2147483647) {
+        else if (!/^\d+$/.test(String(age)) || Number(age) > MAX_PRUNING_DAYS) {
             problems.push(`${label} pruning age must be a whole number of days from 0 to 2147483647.`);
         }
     }

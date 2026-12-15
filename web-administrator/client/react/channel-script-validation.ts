@@ -9,6 +9,21 @@ export const CHANNEL_SCRIPTS = [
     { key: 'postprocessingScript', label: 'Postprocessor', hint: 'Runs after every message is processed', context: 'CHANNEL_POSTPROCESSOR' }
 ];
 
+// Editable imports may carry XStream text elements with type attributes.
+export function normalizeImportedChannelScripts(channel: OieObject): void {
+    for (const { key } of CHANNEL_SCRIPTS) {
+        const raw = channel[key];
+        const script = Array.isArray(raw) && raw.length <= 1 ? raw[0] ?? '' : raw;
+        if (script == null || Array.isArray(script)) continue;
+        if (typeof script !== 'object') {
+            channel[key] = String(script);
+        } else if (!Object.hasOwn(script, '@reference') && Object.keys(script).every(k => k.startsWith('@') || k === '$')) {
+            if (script['@class'] === 'null') delete channel[key];
+            else channel[key] = String(script.$ ?? '');
+        }
+    }
+}
+
 export function channelScripts(channel: OieObject) {
     return CHANNEL_SCRIPTS.map(({ key, label }) => ({ key, label, text: String(channel[key] ?? '') }));
 }

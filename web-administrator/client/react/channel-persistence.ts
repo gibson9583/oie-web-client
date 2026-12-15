@@ -10,7 +10,6 @@ import { channelScripts, validateChannelScripts } from './channel-script-validat
 import { channelDependencyState, persistLibraryAssociations, persistChannelDependencies } from '../core/channel-dependencies.js';
 
 export type ChannelEnabledIntent = {
-    batch: symbol;
     enabled: boolean;
     isCurrent: () => boolean;
     write?: ChannelEnabledWrite;
@@ -70,12 +69,16 @@ export async function writeChannelEnabled(id: string, intent: ChannelEnabledInte
     }
 }
 
+function isQueued(intent?: ChannelEnabledIntent): intent is ChannelEnabledIntent {
+    return !!intent && !intent.write && !intent.skip && intent.isCurrent();
+}
+
 export function recordChannelEnabledChoice(channel: { id: string }, enabled: boolean) {
     const write = localEnabledWrite(channel.id);
     const disable = enabled ? (write?.enabled === false ? write : write?.previousDisable) : undefined;
     const pending = channelEnabledIntents.get(channel.id);
     // Bind the choice to the opposing action that was already pending.
-    const intent = pending && pending.enabled !== enabled && !pending.write && !pending.skip && pending.isCurrent() ? pending : undefined;
+    const intent = isQueued(pending) && pending.enabled !== enabled ? pending : undefined;
     if (disable || intent) editorEnabledChoices.set(channel, { disable, intent });
     else editorEnabledChoices.delete(channel);
 }
@@ -133,13 +136,13 @@ async function runChannelEditorOperation(id: string, assertSession: () => void,
 }
 
 /** UI continuations must stop quietly when their initiating session has ended. */
-export function channelSessionActive(): () => boolean {
+export function channelSessionActive(isActive?: () => boolean): () => boolean {
     let assertSession: () => void;
     try { assertSession = captureEngineSession(); }
     catch { return () => false; }
     return () => {
-        try { assertSession(); return true; }
-        catch { return false; }
+        try { assertSession(); } catch { return false; }
+        return isActive?.() ?? true;
     };
 }
 
@@ -186,7 +189,7 @@ export async function deploySavedChannel(channelId: string, isCurrent: () => boo
     const queued = channelEnabledIntents.get(channelId);
     // Let an earlier queued Disable finish before starting a deployment. An
     // accepted editor Enable may have already superseded that intent.
-    if (queued?.enabled === false && !queued.write && !queued.skip && queued.isCurrent()) {
+    if (isQueued(queued) && !queued.enabled) {
         toast('A Disable action is pending for this channel. Check its state before deploying.', 'warn');
         return false;
     }
@@ -237,8 +240,7 @@ async function saveEditorChannel(channel: any, assertSession: () => void, releas
     const disable = acknowledgedChannelDisable(channel.id);
     const enableAfterDisable = disable !== undefined
         && (choice?.disable === disable || choice?.intent?.write === disable);
-    const conflictingIntent = earlierIntent && earlierIntent === choice?.intent
-        && !earlierIntent.write && !earlierIntent.skip && earlierIntent.isCurrent() ? earlierIntent : undefined;
+    const conflictingIntent = earlierIntent === choice?.intent && isQueued(earlierIntent) ? earlierIntent : undefined;
     let scriptWarnings: string[] = [];
     const saved = await saveChannelModel(channel, {
         localDisable: enableAfterDisable ? 'enable' : disable ? () => confirmChannelEnabledState(channel) : undefined,
@@ -261,9 +263,9 @@ async function saveEditorChannel(channel: any, assertSession: () => void, releas
                 const conflicts = intent === earlierIntent && enabledChoice === !intent.enabled;
                 // A lost response only needs reconciliation for a conflicting older action.
                 const outcome = verify && conflicts ? await verify() : 'changed';
-                if (!intent.isCurrent() || channelEnabledIntents.get(channel.id) !== intent) return;
-                if (outcome !== 'unchanged') intent.saveVersion++;
-                if (conflicts && outcome !== 'unchanged') {
+                if (outcome === 'unchanged' || !intent.isCurrent() || channelEnabledIntents.get(channel.id) !== intent) return;
+                intent.saveVersion++;
+                if (conflicts) {
                     const reason = outcome === 'changed' ? 'The saved channel changed.' : 'The channel save could not be verified.';
                     skipEnabledIntentAfterSave(intent, reason);
                 }

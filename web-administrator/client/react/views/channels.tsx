@@ -31,11 +31,11 @@ import * as store from '../../core/store.js';
 import { captureEngineSession } from '../../core/engine-fetch.js';
 import { channelDraftFromXml } from '../../core/channel-draft-xml.js';
 import { isInvalidChannelPlaceholder } from '../../core/channel-xml.js';
-import { decodeChannelTemplates, normalizeImportedChannelRecords } from '../../core/oie.js';
+import { decodeChannelTemplates, normalizeImportedChannelMetadata, normalizeImportedChannelRecords } from '../../core/oie.js';
 import { beginImportedChannelEdit, channelEditState, readOriginalInvalidChannels, updateChannelWithConflict } from '../../core/channel-save.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
 import { channelEnabledIntents, confirmChannelOverwrite, enabledWrites, isChannelDisabled, localEnabledWrite, pendingChannelEditor, readSavedChannel, writeChannelEnabled, type ChannelEnabledIntent } from '../channel-persistence.js';
-import { channelScripts, channelScriptsMatch, validateChannelScripts } from '../channel-script-validation.js';
+import { channelScripts, channelScriptsMatch, normalizeImportedChannelScripts, validateChannelScripts } from '../channel-script-validation.js';
 import * as router from '../../core/router.js';
 import { getPref, setPrefs } from '../../core/prefs.js';
 import { checkImportVersion, checkImportVersionFromDoc, compareVersions } from '../../core/import-guard.js';
@@ -571,7 +571,9 @@ async function importChannelElement(channelEl: Element, existing: any, {
 
     if (openEditor && !saveAndOpen) {
         migrateDraftSmbSettings(channelEl);
-        return { ...resolved, draft: channelDraftFromXml(channelEl) };
+        const draft = channelDraftFromXml(channelEl);
+        normalizeImportedChannelMetadata(draft.model);
+        return { ...resolved, draft };
     }
     const body = serializeChannelExport(channelEl);
     if (saveAndOpen) {
@@ -1491,6 +1493,7 @@ export function ChannelsView() {
             if (draft) {
                 assertSession();
                 if (!mountedRef.current) return;
+                normalizeImportedChannelScripts(draft.model);
                 beginImportedChannelEdit(draft.model, draft.serialize);
                 store.setState('editingChannel', draft.model);
                 store.setState('editingChannelDirty', true);
@@ -1604,9 +1607,8 @@ export function ChannelsView() {
         const currentIds = new Set(dataRef.current.channels.map(channel => channel.id));
         let sharedTags: ReturnType<typeof sharedChannelTags> | undefined;
         const resolveTags = () => sharedTags ??= sharedChannelTags(dataRef.current.channels);
-        const batch = Symbol();
         const targets = rows.filter(row => currentIds.has(row.id)).map(row => {
-            const intent: ChannelEnabledIntent = { batch, enabled, isCurrent, saveVersion: 0 };
+            const intent: ChannelEnabledIntent = { enabled, isCurrent, saveVersion: 0 };
             return {
                 row,
                 intent,
@@ -1616,25 +1618,28 @@ export function ChannelsView() {
         });
         // Claim the entire batch before awaiting validation or engine writes.
         for (const { row, intent } of targets) channelEnabledIntents.set(row.id, intent);
-        const canActOn = (id: string) => channelEnabledIntents.get(id)?.batch === batch && isCurrent();
+        type Target = typeof targets[number];
+        const owns = ({ row, intent }: Target) => channelEnabledIntents.get(row.id) === intent;
         const canceled = new Error('The channel enable action is no longer current.');
-        const skipped = new Map<string, string>();
-        const apply = async ({ row, intent, selected, priorWrite }: typeof targets[number]) => {
+        const skipped = new Map<Target, string>();
+        const apply = async (target: Target) => {
+            const { row, intent, selected, priorWrite } = target;
+            const canAct = () => owns(target) && isCurrent();
             try {
                 const pending = localEnabledWrite(row.id);
                 if (pending && !pending.acknowledged) await pending.request.catch(() => {});
-                while (canActOn(row.id)) {
+                while (canAct()) {
                     if (intent.skip) {
-                        skipped.set(row.id, `${row.name}: ${intent.skip}`);
+                        skipped.set(target, `${row.name}: ${intent.skip}`);
                         return;
                     }
                     const editor = pendingChannelEditor(row.id);
                     if (editor) return editor;
                     const version = intent.saveVersion;
                     if (selected) await validateChannelForEnable(row.id, selected, priorWrite, () => {
-                        if (!canActOn(row.id)) throw canceled;
+                        if (!canAct()) throw canceled;
                     });
-                    if (!canActOn(row.id)) return;
+                    if (!canAct()) return;
                     // The final verification response may predate a save. Check
                     // again in the same turn that sends the enabled write.
                     if (pendingChannelEditor(row.id) || version !== intent.saveVersion) continue;
@@ -1642,18 +1647,18 @@ export function ChannelsView() {
                     return;
                 }
             } catch (e: any) {
-                if (e === canceled || !canActOn(row.id)) return;
-                if (enabled) skipped.set(row.id, `${row.name}: ${intent.skip ?? e.message}`);
+                if (e === canceled || !canAct()) return;
+                if (enabled) skipped.set(target, `${row.name}: ${intent.skip ?? e.message}`);
                 else toast(e.message, 'error');
             }
         };
         try {
             let remaining = targets;
             while (remaining.length) {
-                const deferred: { target: typeof targets[number]; done: Promise<void> }[] = [];
+                const deferred: { target: Target; done: Promise<void> }[] = [];
                 for (const target of remaining) {
                     if (!isCurrent()) return;
-                    if (!canActOn(target.row.id)) continue;
+                    if (!owns(target)) continue;
                     const editor = await apply(target);
                     if (editor) deferred.push({ target, done: editor.done });
                 }
@@ -1663,13 +1668,11 @@ export function ChannelsView() {
                 remaining = deferred.map(item => item.target);
             }
             if (!isCurrent()) return;
-            const problems = [...skipped].filter(([id]) => canActOn(id)).map(([, message]) => message);
+            const problems = [...skipped].filter(([target]) => owns(target)).map(([, message]) => message);
             if (problems.length) toast(`Could not ${enabled ? 'enable' : 'disable'} these channels.\n${problems.join('\n')}`, 'warn');
             platform.events.emit('channels:changed');
         } finally {
-            for (const { row } of targets) {
-                if (channelEnabledIntents.get(row.id)?.batch === batch) channelEnabledIntents.delete(row.id);
-            }
+            for (const target of targets) if (owns(target)) channelEnabledIntents.delete(target.row.id);
         }
     }
 

@@ -1112,8 +1112,7 @@ function openAdvancedQueueSettings(dcp: any, markDirty: any, onDone: any) {
    connector, destination response transformer
    (DebuggerUtil.parseDebugOptions). */
 function openDebugDeployModal(channel: any, save: () => Promise<boolean>, isEditorActive: () => boolean) {
-    const sessionActive = channelSessionActive();
-    const isCurrent = () => sessionActive() && isEditorActive();
+    const isCurrent = channelSessionActive(isEditorActive);
     if (!isCurrent()) return;
     const checkDisable = capturePendingChannelDisable(channel.id, isCurrent);
     const options = [
@@ -2670,9 +2669,8 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     }, []);
 
     async function runConnectorImport(mode: 'SOURCE' | 'DESTINATION', apply: (imported: any) => void) {
-        const sessionActive = channelSessionActive();
         const tab = mode === 'SOURCE' ? 'Source' : 'Destinations';
-        const isCurrent = () => sessionActive() && isEditorActive() && activeTabRef.current === tab;
+        const isCurrent = channelSessionActive(() => isEditorActive() && activeTabRef.current === tab);
         if (!isCurrent() || connectorImportRef.current?.() || store.getState('editorSave')) return;
         const active = (): boolean => connectorImportRef.current === active && isCurrent();
         connectorImportRef.current = active;
@@ -2822,8 +2820,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     }
 
     async function deploy() {
-        const sessionActive = channelSessionActive();
-        const isCurrent = () => sessionActive() && isEditorActive();
+        const isCurrent = channelSessionActive(isEditorActive);
         if (!isCurrent() || warnIfImportPending()) return;
         const checkDisable = capturePendingChannelDisable(channel.id, isCurrent);
         // Match the Swing channel-view deploy (Frame.doDeployFromChannelView):

@@ -150,15 +150,6 @@ export function savedMetaDataColumns(channel) {
     }
     return state?.baseline ? metaDataColumns(JSON.parse(state.baseline)) : clone(state?.initialMetaDataColumns ?? []);
 }
-function changedMetaDataColumns(savedColumns, submitted) {
-    const next = new Map(metaDataColumns(submitted).map(column => [column.name, column]));
-    return savedColumns.flatMap(column => {
-        const replacement = next.get(column.name);
-        if (!column.name || (replacement && replacement.type === column.type))
-            return [];
-        return [{ name: column.name, previousType: column.type, newType: replacement?.type }];
-    });
-}
 export function savedChannelXml(channel) {
     const snapshot = sessions.get(channel)?.savedSnapshot;
     if (!snapshot)
@@ -532,14 +523,14 @@ export async function saveChannelModel(channel, options) {
         const queueProblems = validateChannelStorageQueues(submitted);
         if (queueProblems.length)
             throw new Error(queueProblems.join('\n'));
-        const columnNames = new Set();
+        const columns = new Map();
         for (const column of metaDataColumns(submitted)) {
             const name = column?.name;
             if (typeof name !== 'string' || !name.trim())
                 throw new Error('Custom metadata column names cannot be blank. Name or remove the empty column.');
-            if (columnNames.has(name))
+            if (columns.has(name))
                 throw new Error(`Custom metadata column names must be unique. Rename or remove the duplicate "${name}".`);
-            columnNames.add(name);
+            columns.set(name, column);
         }
         const workingAtSubmit = fingerprint(channel);
         const credentialRepair = repairFileCredentials(submitted);
@@ -607,7 +598,13 @@ export async function saveChannelModel(channel, options) {
         const confirmedLosses = new Set();
         const confirmMetaDataLoss = async (savedColumns) => {
             const affected = new Map();
-            for (const loss of changedMetaDataColumns(savedColumns, submitted)) {
+            for (const { name, type } of savedColumns) {
+                if (!name)
+                    continue;
+                const replacement = columns.get(name);
+                if (replacement && replacement.type === type)
+                    continue;
+                const loss = { name, previousType: type, newType: replacement?.type };
                 const key = JSON.stringify(loss);
                 if (!confirmedLosses.has(key))
                     affected.set(key, loss);
@@ -782,13 +779,6 @@ export async function saveChannelModel(channel, options) {
         // Only this write's readback can confirm that this save was invalid.
         state.savedAsInvalid = false;
         const acknowledged = clone(channel);
-        const reconcileDisabledReadback = (persisted) => {
-            if (isChannelDisabled(persisted) && !isChannelDisabled(submitted)) {
-                disableChannel(channel);
-                disableChannel(acknowledged);
-                preservedDisabled = true;
-            }
-        };
         let readbackEnabled = false;
         // The engine can retain the old revision for a metadata-only save and
         // normalize model fields. Rebase only a receipt carrying our save stamp;
@@ -796,30 +786,30 @@ export async function saveChannelModel(channel, options) {
         try {
             const persisted = await readCurrent();
             assertSession();
-            const sameChannel = persisted != null && persisted.id === submitted.id;
-            const invalidReadback = state.imported && sameChannel && persisted.name === submitted.name ? currentPlaceholder : undefined;
-            if (sameChannel && invalidReadback) {
-                // A metadata-only save can leave the revision for a competing
-                // writer to advance. Only the original XML retains the save stamp.
-                const ownSave = await matchesInvalidSave(invalidReadback, stamp, metadata.userId, assertSession);
+            if (persisted && persisted.id === submitted.id) {
+                const invalid = state.imported && persisted.name === submitted.name ? currentPlaceholder : undefined;
+                // An invalid placeholder omits the save stamp. Only the original
+                // XML can distinguish our save from a different writer's.
+                const ownSave = invalid
+                    ? await matchesInvalidSave(invalid, stamp, metadata.userId, assertSession)
+                    : modifiedTime(persisted) === stamp
+                        && (persisted.revision === acknowledged.revision || persisted.revision === current?.revision);
                 assertSession();
+                // Enable and Disable may leave both the revision and stamp intact.
+                readbackEnabled = !invalid && isChannelDisabled(submitted) && isExplicitlyEnabled(persisted);
                 if (ownSave) {
                     channel.revision = acknowledged.revision = persisted.revision;
-                    reconcileDisabledReadback(persisted);
+                    if (isChannelDisabled(persisted) && !isChannelDisabled(submitted)) {
+                        disableChannel(channel);
+                        disableChannel(acknowledged);
+                        preservedDisabled = true;
+                    }
                     state.baseline = fingerprint(persisted);
-                    state.savedAsInvalid = true;
-                    // Keep the submitted snapshot for export and recovery.
-                }
-            }
-            else if (sameChannel) {
-                // Enable and Disable can leave this save's stamp and revision intact.
-                readbackEnabled = isChannelDisabled(submitted) && isExplicitlyEnabled(persisted);
-                if (modifiedTime(persisted) === stamp
-                    && (persisted.revision === acknowledged.revision || persisted.revision === current?.revision)) {
-                    channel.revision = acknowledged.revision = persisted.revision;
-                    reconcileDisabledReadback(persisted);
-                    state.baseline = fingerprint(persisted);
-                    state.savedSnapshot = currentXml ?? clone(persisted);
+                    // Keep the submitted snapshot for invalid-channel recovery.
+                    if (invalid)
+                        state.savedAsInvalid = true;
+                    else
+                        state.savedSnapshot = currentXml ?? clone(persisted);
                 }
             }
         }
