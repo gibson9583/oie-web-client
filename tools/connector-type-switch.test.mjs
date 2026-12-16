@@ -5,6 +5,7 @@ import { transform } from 'esbuild';
 import { channels } from '../web-administrator/client/core/api.js';
 import * as defaults from '../web-administrator/client/core/connector-defaults.js';
 import { defaultSourceConnector, defaultDestinationConnector } from '../web-administrator/client/core/oie.js';
+import { destinationQueueValues } from '../web-administrator/client/react/channel-settings.ts';
 import { loadChannelForEdit, saveChannelModel } from '../web-administrator/client/core/channel-save.js';
 
 // Run the real hook with controlled API/UI boundaries; no browser or engine.
@@ -180,13 +181,14 @@ for (const size of [0, 1000, 2048]) {
         let dialog, changes = 0;
         const fields = new Map();
         const input = (value, options) => ({ value, ...options });
-        const open = new Function('h', 'numberInput', 'textInput', 'field', 'modal',
+        const open = new Function('h', 'numberInput', 'textInput', 'field', 'modal', 'destinationQueueValues',
             `${queueDialogCode}\nreturn openAdvancedQueueSettings;`)(() => ({}), input, input,
-            (name, control) => { fields.set(name, control); return control; }, value => { dialog = value; });
+            (name, control) => { fields.set(name, control); return control; }, value => { dialog = value; }, destinationQueueValues);
         const properties = { queueEnabled: true, queueBufferSize: size };
         const before = structuredClone(properties);
         open(properties, () => { changes++; }, () => {});
         assert.equal(fields.get('Queue Buffer Size').value, size);
+        assert.equal(fields.get('Queue Buffer Size').disabled, false);
         fields.get('Queue Threads').onInput({ target: { value: '2' } });
         assert.deepEqual(properties, before, 'unconfirmed edits leave the connector untouched');
         assert.equal(changes, 0);
@@ -198,5 +200,9 @@ for (const size of [0, 1000, 2048]) {
         dialog.buttons.find(button => button.label === 'OK').onClick();
         assert.equal(properties.queueBufferSize, 0);
         assert.equal(changes, 2);
+        const disabled = { ...properties, queueEnabled: [{ '@class': 'boolean', $: 'false' }] };
+        open(disabled, () => assert.fail('opening a disabled queue changed it'), () => {});
+        assert.equal(fields.get('Queue Threads').disabled, true);
+        assert.equal(fields.get('Queue Buffer Size').disabled, true);
     });
 }

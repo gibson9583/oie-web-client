@@ -1260,7 +1260,7 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
             modal({
                 title: 'Cannot Save Channel',
                 body: h('div',
-                    h('p', 'Fix the following before saving — the engine would reject this channel:'),
+                    h('p', 'Please fix the following before saving:'),
                     h('ul', { class: 'mt-2 mx-0 mb-0 pl-[16px]' }, problems.map(p => h('li', p)))),
                 buttons: [{ label: 'OK' }]
             });

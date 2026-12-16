@@ -394,22 +394,122 @@ function connectorProblems(connector, label, problems) {
         problems.push(`${label} has no connector settings (properties are missing)`);
     }
 }
+// The JSON reader maps a singleton array to one element and an empty array to no element.
+function singleXStreamElement(value) {
+    return Array.isArray(value) ? (value.length === 1 ? value[0] : undefined) : value;
+}
+/** Read the scalar value of a single XStream element. */
+export function xStreamText(value) {
+    const element = singleXStreamElement(value);
+    return element !== null && typeof element === 'object' ? element.$ : element;
+}
+/** Read XStream boolean text from a scalar, wrapped element or singleton array. */
+export function isXStreamBooleanTrue(value) {
+    const scalar = xStreamText(value);
+    // BooleanConverter compares "true" case-insensitively without trimming.
+    return scalar === true || (typeof scalar === 'string' && scalar.toLowerCase() === 'true');
+}
+/** View supplied connector settings. A scalar (including JSON null) creates an empty settings object. */
+export function xStreamConnectorSettings(value) {
+    const element = singleXStreamElement(value);
+    if (element === undefined || Array.isArray(element))
+        return undefined;
+    if (element === null || typeof element !== 'object')
+        return {};
+    const settings = element;
+    return settings['@class'] === 'null' ? undefined : settings;
+}
+const MAX_PRUNING_DAYS = 2147483647;
+/** Read the effective storage mode without changing the channel's wire representation. */
+export function channelMessageStorageMode(channel) {
+    const mode = xStreamText(channel.properties?.messageStorageMode);
+    return typeof mode === 'string' ? mode.toUpperCase() : undefined;
+}
+/** Match the storage requirements checked by Swing ChannelSetup on save. */
+export function validateChannelStorageQueues(channel) {
+    const mode = channelMessageStorageMode(channel);
+    if (mode !== 'RAW' && mode !== 'METADATA' && mode !== 'DISABLED')
+        return [];
+    const storage = mode[0] + mode.slice(1).toLowerCase();
+    const problems = [];
+    const sourceSettings = xStreamConnectorSettings(channel.sourceConnector?.properties?.sourceConnectorProperties);
+    // A supplied settings object leaves omitted primitive booleans false.
+    if (mode !== 'RAW' && sourceSettings && !isXStreamBooleanTrue(sourceSettings.respondAfterProcessing)) {
+        problems.push(`Disable source connector queueing before using ${storage} message storage.`);
+    }
+    // Swing checks every configured destination, including disabled ones.
+    const queued = destinationsOf(channel).filter(destination => {
+        const settings = xStreamConnectorSettings(destination?.properties?.destinationConnectorProperties);
+        return isXStreamBooleanTrue(settings?.queueEnabled);
+    });
+    if (queued.length) {
+        const names = queued.map(destination => destination.name || `Destination ${destination.metaDataId}`);
+        problems.push(`Disable destination queueing before using ${storage} message storage (${names.join(', ')}).`);
+    }
+    return problems;
+}
+function isPositiveXStreamInteger(value) {
+    if (singleXStreamElement(value)?.['@class'] === 'null')
+        return false;
+    let count = xStreamText(value);
+    if (typeof count === 'string') {
+        // XStream uses Integer.decode. A sign belongs before the radix prefix.
+        const parts = /^\+?(?:(?:0x|#)([0-9a-f]+)|0([0-7]+)|(0|[1-9]\d*))$/i.exec(count);
+        if (!parts || parts[0] !== count)
+            return false;
+        const [, hex, octal, decimal] = parts;
+        count = hex ? Number.parseInt(hex, 16) : octal ? Number.parseInt(octal, 8) : Number(decimal);
+    }
+    return typeof count === 'number' && Number.isInteger(count) && count > 0 && count <= 2147483647;
+}
+function validateDestinationSettings(destination) {
+    const settings = xStreamConnectorSettings(destination.properties?.destinationConnectorProperties);
+    const queued = isXStreamBooleanTrue(settings?.queueEnabled);
+    const needsRetryInterval = queued || isPositiveXStreamInteger(settings?.retryCount);
+    const name = destination.name || `Destination ${destination.metaDataId}`;
+    return [
+        queued && !isPositiveXStreamInteger(settings?.threadCount) && 'Queue threads',
+        needsRetryInterval && !isPositiveXStreamInteger(settings?.retryIntervalMillis) && 'Retry interval'
+    ].filter(Boolean).map(label => `${label} must be greater than zero (${name}).`);
+}
+/** ChannelSetup validates only the enabled pruning ages before saving. */
+export function validateChannelPruning(channel) {
+    const pruning = channel.exportData?.metadata?.pruningSettings;
+    const metadata = pruning?.pruneMetaDataDays;
+    const content = pruning?.pruneContentDays;
+    const problems = [];
+    for (const [label, age] of [['Metadata', metadata], ['Content', content]]) {
+        if (age == null)
+            continue;
+        if (age === '') {
+            problems.push(`${label} pruning age cannot be blank when enabled.`);
+        }
+        else if (!/^\d+$/.test(String(age)) || Number(age) > MAX_PRUNING_DAYS) {
+            problems.push(`${label} pruning age must be a whole number of days from 0 to 2147483647.`);
+        }
+    }
+    if (!problems.length && metadata != null && content != null && Number(content) > Number(metadata)) {
+        problems.push('Content pruning age cannot be greater than metadata pruning age.');
+    }
+    return problems;
+}
+/** Validate the destination collection and active queues in either editor. */
+export function validateChannelDestinations(destinations) {
+    if (!destinations.length)
+        return ['At least one destination connector is required'];
+    const enabled = destinations.filter(d => d && d.enabled !== false && d.enabled !== 'false');
+    return enabled.length ? enabled.flatMap(validateDestinationSettings) : ['At least one destination must be enabled'];
+}
 export function validateChannel(channel) {
     const problems = [];
     if (!channel || typeof channel !== 'object')
         return ['Channel is empty'];
     if (!channel.name || !String(channel.name).trim())
         problems.push('Channel name is required');
+    problems.push(...validateChannelStorageQueues(channel), ...validateChannelPruning(channel));
     connectorProblems(channel.sourceConnector, 'Source connector', problems);
     const dests = destinationsOf(channel);
-    if (!dests.length)
-        problems.push('At least one destination connector is required');
-    // Swing never lets a channel reach this state (its disable/delete actions
-    // refuse to drop the last enabled destination); catch it at save time too
-    // so an imported or previously saved channel can't be persisted this way.
-    else if (!dests.some(d => d && d.enabled !== false && d.enabled !== 'false')) {
-        problems.push('At least one destination must be enabled');
-    }
+    problems.push(...validateChannelDestinations(dests));
     dests.forEach((d, i) => connectorProblems(d, d && (d.name || `Destination ${d.metaDataId ?? i + 1}`), problems));
     return problems;
 }

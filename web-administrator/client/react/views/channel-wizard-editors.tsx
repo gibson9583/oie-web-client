@@ -21,8 +21,11 @@ import { mountReact } from '../mount.jsx';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
 import { CodeEditor } from '../ui.jsx';
 import { loadErrorMessage } from '../load-error.js';
+import { recordChannelEnabledChoice } from '../channel-persistence.js';
+import { CHANNEL_SCRIPTS, destinationQueueValues, pruningAgeDraft } from '../channel-settings.js';
 import { Icon } from '../bridges.jsx';
 import { openRadixDialog } from '../dialog-host.jsx';
+import { metaDataColumns } from '../../core/channel-save.js';
 import { setActiveScope, clearActiveScope } from '../../core/script-completions.js';
 import { dependencySelection, librarySelection, refreshLibraryChoices, refreshDependencyChoices } from '../../core/channel-dependencies.js';
 import { dataTypeDef, dataTypeList } from '../../datatypes/index.js';
@@ -459,21 +462,25 @@ export function ConnectorPropertiesPanels({ channel, connector, mode, onChange }
 
 /* ---- destination advanced queue settings -------------------------------------- */
 
-const YESNO = (v: any) => v === true || v === 'true';
-
 // Destination Settings — Queue Messages (Never / On failure / Always, the classic
 // queueEnabled+sendFirst mapping), Validate Response, and a collapsible Advanced
 // Queue Settings section. Rendered ABOVE the connector panel (classic layout).
 export function QueueSettings({ connector, onChange }: any) {
-    const dcp = (connector.properties && connector.properties.destinationConnectorProperties) || null;
+    const savedSettings = connector.properties?.destinationConnectorProperties;
+    const settings = oie.xStreamConnectorSettings(savedSettings);
     const [, tick] = useReducer((x: any) => x + 1, 0);
     const [open, setOpen] = useState(false);
-    if (!dcp) return null;
-    const changed = () => { tick(); if (onChange) onChange(); };
-    const set = (k: any, v: any) => { dcp[k] = v; changed(); };
-    const num = (k: any, v: any) => { dcp[k] = String(parseInt(v, 10) || 0); changed(); };
-    const mode = !YESNO(dcp.queueEnabled) ? 'never' : (YESNO(dcp.sendFirst) ? 'failure' : 'always');
-    const setMode = (m: any) => { dcp.queueEnabled = m !== 'never'; dcp.sendFirst = m === 'failure'; changed(); };
+    if (!settings) return null;
+    const dcp = destinationQueueValues(settings);
+    const changed = () => {
+        if (savedSettings !== settings) connector.properties.destinationConnectorProperties = settings;
+        tick();
+        if (onChange) onChange();
+    };
+    const set = (k: any, v: any) => { settings[k] = v; changed(); };
+    const num = (k: any, v: any) => set(k, String(parseInt(v, 10) || 0));
+    const mode = !dcp.queueEnabled ? 'never' : (dcp.sendFirst ? 'failure' : 'always');
+    const setMode = (m: any) => { settings.queueEnabled = m !== 'never'; settings.sendFirst = m === 'failure'; changed(); };
     const nm = `q-${connector.metaDataId}`;
     const retries = Number(dcp.retryCount) || 0;
 
@@ -506,7 +513,7 @@ export function QueueSettings({ connector, onChange }: any) {
                             <span className="text-text-faint text-[11px]">{retries} {retries === 1 ? 'retry' : 'retries'}</span>
                         </div>
                     ))}
-                    {col('Validate Response', radios(`${nm}-vr`, YN, YESNO(dcp.validateResponse), (v: any) => set('validateResponse', v)))}
+                    {col('Validate Response', radios(`${nm}-vr`, YN, dcp.validateResponse, (v: any) => set('validateResponse', v)))}
                     {col('Reattach Attachments', radios(`${nm}-ra`, YN, dcp.reattachAttachments !== false, (v: any) => set('reattachAttachments', v)))}
                 </div>
                 {open && (
@@ -515,8 +522,8 @@ export function QueueSettings({ connector, onChange }: any) {
                         <label className="flex items-center gap-3"><span className="w-[135px] text-text-dim text-[11px]">Retry interval (ms)</span><input type="number" className="w-[99px]" value={dcp.retryIntervalMillis ?? '10000'} onChange={(e: any) => num('retryIntervalMillis', e.target.value)} /></label>
                         <label className="flex items-center gap-3"><span className="w-[135px] text-text-dim text-[11px]">Queue threads</span><input type="number" className="w-[81px]" value={dcp.threadCount ?? '1'} onChange={(e: any) => num('threadCount', e.target.value)} /></label>
                         <label className="flex items-center gap-3"><span className="w-[135px] text-text-dim text-[11px]">Queue buffer size</span><input type="number" min={0} title="0 uses the server default" className="w-[99px]" value={dcp.queueBufferSize ?? 0} onChange={(e: any) => num('queueBufferSize', e.target.value)} /></label>
-                        <label className="flex items-center gap-2"><input type="checkbox" checked={YESNO(dcp.rotate)} disabled={mode === 'never'} onChange={(e: any) => set('rotate', e.target.checked)} />Rotate queue on failure</label>
-                        <label className="flex items-center gap-2"><input type="checkbox" checked={YESNO(dcp.regenerateTemplate)} onChange={(e: any) => set('regenerateTemplate', e.target.checked)} />Regenerate template on retry</label>
+                        <label className="flex items-center gap-2"><input type="checkbox" checked={dcp.rotate} disabled={mode === 'never'} onChange={(e: any) => set('rotate', e.target.checked)} />Rotate queue on failure</label>
+                        <label className="flex items-center gap-2"><input type="checkbox" checked={dcp.regenerateTemplate} onChange={(e: any) => set('regenerateTemplate', e.target.checked)} />Regenerate template on retry</label>
                     </div>
                 )}
             </div>
@@ -526,17 +533,10 @@ export function QueueSettings({ connector, onChange }: any) {
 
 /* ---- channel scripts ---------------------------------------------------------- */
 
-const SCRIPTS = [
-    { key: 'deployScript', label: 'Deploy', hint: 'Runs once when the channel is deployed.', context: 'CHANNEL_DEPLOY' },
-    { key: 'undeployScript', label: 'Undeploy', hint: 'Runs once when the channel is undeployed.', context: 'CHANNEL_UNDEPLOY' },
-    { key: 'preprocessingScript', label: 'Preprocessor', hint: 'Runs before every message is processed.', context: 'CHANNEL_PREPROCESSOR' },
-    { key: 'postprocessingScript', label: 'Postprocessor', hint: 'Runs after every message is processed.', context: 'CHANNEL_POSTPROCESSOR' }
-];
-
 export function ChannelScripts({ channel, onChange }: any) {
     const [which, setWhich] = useState('deployScript');
-    const spec = SCRIPTS.find((s: any) => s.key === which);
-    const context = spec!.context;
+    const spec = CHANNEL_SCRIPTS.find(s => s.key === which) ?? CHANNEL_SCRIPTS[0];
+    const context = spec.context;
     // Scope Monaco's variable/code-template completions to the selected script,
     // the same way the classic Scripts tab does (best-effort on an unsaved channel).
     useEffect(() => {
@@ -548,11 +548,11 @@ export function ChannelScripts({ channel, onChange }: any) {
             <div className="panel-header flex items-center gap-3">
                 <span>Scripts</span>
                 <select className="ml-auto" value={which} onChange={(e: any) => setWhich(e.target.value)}>
-                    {SCRIPTS.map((s: any) => <option key={s.key} value={s.key}>{s.label}</option>)}
+                    {CHANNEL_SCRIPTS.map(s => <option key={s.key} value={s.key}>{s.label}</option>)}
                 </select>
             </div>
             <div className="panel-body flex flex-col gap-2">
-                <div className="hint">{spec!.hint!}</div>
+                <div className="hint">{spec.hint}.</div>
                 <CodeEditor key={which} language="javascript" defaultValue={channel[which] || ''}
                     onChange={(v: any) => { channel[which] = v; if (onChange) onChange(); }} style={{ minHeight: '260px' }} />
             </div>
@@ -800,23 +800,28 @@ export function ChannelSettings({ channel, version, onChange }: any) {
     const meta = channel.exportData = channel.exportData || {};
     meta.metadata = meta.metadata || { enabled: true, pruningSettings: {} };
     const prune = meta.metadata.pruningSettings = meta.metadata.pruningSettings || {};
-    const storageDisabled = p.messageStorageMode === 'METADATA' || p.messageStorageMode === 'DISABLED';
+    const ages = pruningAgeDraft(channel, prune);
+    const storageMode = oie.channelMessageStorageMode(channel) || 'DEVELOPMENT';
+    const storageDisabled = storageMode === 'METADATA' || storageMode === 'DISABLED';
+    const queueProblems = oie.validateChannelStorageQueues(channel);
     const nothingPruned = prune.pruneMetaDataDays == null && prune.pruneContentDays == null;
 
-    const cols = () => {
-        const mc = p.metaDataColumns = p.metaDataColumns || {};
-        return Array.isArray(mc.metaDataColumn) ? mc.metaDataColumn : (mc.metaDataColumn ? [mc.metaDataColumn] : []);
+    const columns = metaDataColumns(channel);
+    const setCols = (list: typeof columns) => {
+        p.metaDataColumns = { metaDataColumn: list };
+        tick();
     };
-    const setCols = (list: any) => { p.metaDataColumns = { metaDataColumn: list }; tick(); };
 
-    const chk = (obj: any, k: any, label: any, opts = {}) => (
-        <label className={`flex items-center gap-2 ${(opts as any).disabled ? 'opacity-50' : ''}`}>
-            <input type="checkbox" checked={obj[k] === true} disabled={(opts as any).disabled}
-                onChange={(e: any) => { obj[k] = e.target.checked; tick(); }} />{label}
+    const chk = (obj: any, k: any, label: any, opts: { disabled?: boolean; onChange?: (checked: boolean) => void } = {}) => (
+        <label className={`flex items-center gap-2 ${opts.disabled ? 'opacity-50' : ''}`}>
+            <input type="checkbox" checked={obj[k] === true} disabled={opts.disabled} onChange={e => {
+                obj[k] = e.target.checked;
+                opts.onChange?.(e.target.checked);
+                tick();
+            }} />{label}
         </label>
     );
 
-    const columns = cols();
     return (
         <div className="flex flex-col gap-4">
             <div className="panel !mt-0">
@@ -827,7 +832,7 @@ export function ChannelSettings({ channel, version, onChange }: any) {
                             <option value="STARTED">Started</option><option value="PAUSED">Paused</option><option value="STOPPED">Stopped</option>
                         </select>
                     </label>
-                    {chk(meta.metadata, 'enabled', 'Channel enabled')}
+                    {chk(meta.metadata, 'enabled', 'Channel enabled', { onChange: enabled => recordChannelEnabledChoice(channel, enabled) })}
                     {chk(p, 'clearGlobalChannelMap', 'Clear global channel map on deploy')}
                 </div>
             </div>
@@ -838,7 +843,10 @@ export function ChannelSettings({ channel, version, onChange }: any) {
             <div className="panel !mt-0">
                 <div className="panel-header">Message Storage</div>
                 <div className="panel-body flex flex-col gap-3">
-                    <StorageSlider value={p.messageStorageMode || 'DEVELOPMENT'} onChange={(v: any) => { p.messageStorageMode = v; tick(); }} />
+                    <StorageSlider value={storageMode} onChange={(v: any) => { p.messageStorageMode = v; tick(); }} />
+                    {queueProblems.length > 0 && (
+                        <ul className="text-err text-[11px]">{queueProblems.map(problem => <li key={problem}>{problem}</li>)}</ul>
+                    )}
                     <div className="grid sm:grid-cols-2 gap-x-6 gap-y-2 pt-1">
                         {chk(p, 'encryptData', 'Encrypt message content')}
                         {chk(p, 'encryptAttachments', 'Encrypt attachments')}
@@ -858,13 +866,13 @@ export function ChannelSettings({ channel, version, onChange }: any) {
                             <div className="cform-section-title">Metadata</div>
                             <label className="flex items-center gap-2">
                                 <input type="radio" name="prune-meta" checked={prune.pruneMetaDataDays == null}
-                                    onChange={() => { delete prune.pruneMetaDataDays; tick(); }} />Store indefinitely
+                                    onChange={() => { ages.setEnabled('pruneMetaDataDays', false); tick(); }} />Store indefinitely
                             </label>
                             <label className="flex items-center gap-2">
                                 <input type="radio" name="prune-meta" checked={prune.pruneMetaDataDays != null}
-                                    onChange={() => { prune.pruneMetaDataDays = Number(prune.pruneMetaDataDays) || 30; tick(); }} />Prune older than
-                                <input type="number" min="1" className="w-[72px]" disabled={prune.pruneMetaDataDays == null}
-                                    value={prune.pruneMetaDataDays ?? ''} onChange={(e: any) => { prune.pruneMetaDataDays = Math.max(1, Number(e.target.value) || 1); tick(); }} />
+                                    onChange={() => { ages.setEnabled('pruneMetaDataDays', true); tick(); }} />Prune older than
+                                <input type="number" min={0} className="w-[72px]" aria-label="Metadata pruning age (days)" disabled={prune.pruneMetaDataDays == null}
+                                    value={ages.value('pruneMetaDataDays')} onChange={(e) => { ages.setValue('pruneMetaDataDays', e.target.value); tick(); }} />
                                 <span className="text-text-dim text-[11px]">days</span>
                             </label>
                         </div>
@@ -872,13 +880,13 @@ export function ChannelSettings({ channel, version, onChange }: any) {
                             <div className="cform-section-title">Content</div>
                             <label className="flex items-center gap-2">
                                 <input type="radio" name="prune-content" checked={prune.pruneContentDays == null}
-                                    onChange={() => { delete prune.pruneContentDays; tick(); }} />Prune when metadata is removed
+                                    onChange={() => { ages.setEnabled('pruneContentDays', false); tick(); }} />Prune when metadata is removed
                             </label>
                             <label className="flex items-center gap-2">
                                 <input type="radio" name="prune-content" checked={prune.pruneContentDays != null}
-                                    onChange={() => { prune.pruneContentDays = Number(prune.pruneContentDays) || 30; tick(); }} />Prune older than
-                                <input type="number" min="1" className="w-[72px]" disabled={prune.pruneContentDays == null}
-                                    value={prune.pruneContentDays ?? ''} onChange={(e: any) => { prune.pruneContentDays = Math.max(1, Number(e.target.value) || 1); tick(); }} />
+                                    onChange={() => { ages.setEnabled('pruneContentDays', true); tick(); }} />Prune older than
+                                <input type="number" min={0} className="w-[72px]" aria-label="Content pruning age (days)" disabled={prune.pruneContentDays == null}
+                                    value={ages.value('pruneContentDays')} onChange={(e) => { ages.setValue('pruneContentDays', e.target.value); tick(); }} />
                                 <span className="text-text-dim text-[11px]">days</span>
                             </label>
                         </div>

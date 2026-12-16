@@ -32,9 +32,10 @@ import { captureEngineSession } from '../../core/engine-fetch.js';
 import { channelDraftFromXml } from '../../core/channel-draft-xml.js';
 import { isInvalidChannelPlaceholder } from '../../core/channel-xml.js';
 import { decodeChannelTemplates } from '../../core/oie.js';
+import { channelScripts, channelScriptsMatch, normalizeImportedChannelRecords, normalizeImportedChannelScripts } from '../channel-settings.js';
 import { beginImportedChannelEdit, channelEditState, readOriginalInvalidChannels, updateChannelWithConflict } from '../../core/channel-save.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
-import { confirmChannelOverwrite } from '../channel-persistence.js';
+import { acknowledgedEnabledWrites, channelEnabledIntents, confirmChannelOverwrite, enabledWrites, isChannelDisabled, localEnabledWrite, pendingChannelOperation, readSavedChannel, validateChannelScripts, writeChannelEnabled, type ChannelEnabledIntent } from '../channel-persistence.js';
 import * as router from '../../core/router.js';
 import { getPref, setPrefs } from '../../core/prefs.js';
 import { checkImportVersion, checkImportVersionFromDoc, compareVersions } from '../../core/import-guard.js';
@@ -570,7 +571,9 @@ async function importChannelElement(channelEl: Element, existing: any, {
 
     if (openEditor && !saveAndOpen) {
         migrateDraftSmbSettings(channelEl);
-        return { ...resolved, draft: channelDraftFromXml(channelEl) };
+        const draft = channelDraftFromXml(channelEl);
+        normalizeImportedChannelRecords(draft.model, 'xml');
+        return { ...resolved, draft };
     }
     const body = serializeChannelExport(channelEl);
     if (saveAndOpen) {
@@ -648,6 +651,86 @@ function isInvalid(channel: any) {
 
 function firstLine(text: any) {
     return String(text || '').split('\n')[0].trim();
+}
+
+// In XStream reference mode the first occurrence carries the shared tag's
+// complete membership. Resolve it from this list, even without Tags View.
+function sharedChannelTags(channels: any[]) {
+    const byChannel = new Map<string, [string, string][]>();
+    for (const channel of channels) {
+        for (const tag of api.asList(channel.exportData?.channelTags, 'channelTag')) {
+            if (!tag.id || !tag.name) continue;
+            for (const id of api.asList<string>(tag.channelIds, 'string')) {
+                const tags = byChannel.get(id) ?? [];
+                tags.push([tag.id, tag.name]);
+                byChannel.set(id, tags);
+            }
+        }
+    }
+    return byChannel;
+}
+
+function channelEnableSnapshot(channel: any, sharedTags?: () => ReturnType<typeof sharedChannelTags>) {
+    const data = channel?.exportData;
+    const metadata = data?.metadata;
+    const pruning = metadata?.pruningSettings;
+    // Pruning, tags and dependencies can change without advancing the revision.
+    // Compare this channel's relationships independent of set iteration order.
+    const tags = api.asList(data?.channelTags, 'channelTag');
+    const names = tags.some(tag => tag['@reference'])
+        ? sharedTags?.().get(channel.id)
+        : tags.map(tag => [tag.id, tag.name]);
+    const ids = (value: unknown) => api.asList(value, 'string').map(String).sort();
+    return {
+        enabled: isEnabled(channel),
+        tags: names?.length === tags.length ? JSON.stringify(names.sort()) : undefined,
+        configuration: JSON.stringify([
+            channel?.revision, metadata?.lastModified?.time, metadata?.userId,
+            pruning?.pruneMetaDataDays, pruning?.pruneContentDays,
+            pruning?.archiveEnabled !== false, pruning?.pruneErroredMessages === true,
+            ids(data?.dependencyIds), ids(data?.dependentIds)
+        ])
+    };
+}
+
+type EnableSnapshot = ReturnType<typeof channelEnableSnapshot>;
+
+function sameEnableConfiguration(before: EnableSnapshot, after: EnableSnapshot) {
+    return before.configuration === after.configuration
+        && before.tags !== undefined && before.tags === after.tags;
+}
+
+async function validateChannelForEnable(id: string, selected: EnableSnapshot,
+    priorWrite: ReturnType<typeof localEnabledWrite>, assertCurrent: () => void) {
+    const read = async () => {
+        const { channel, invalid } = await readSavedChannel(id);
+        assertCurrent();
+        if (!channel || channel.id !== id || invalid || isInvalid(channel)) {
+            throw new Error('The saved channel is unavailable or invalid.');
+        }
+        return channel;
+    };
+    const fresh = await read();
+    const freshState = channelEnableSnapshot(fresh);
+    // An earlier local write can settle while the batch is on another row.
+    const expectedEnabled = priorWrite?.acknowledged ? priorWrite.enabled : selected.enabled;
+    if (!sameEnableConfiguration(selected, freshState) || freshState.enabled !== expectedEnabled) {
+        throw new Error('The saved channel changed. Try enabling it again.');
+    }
+    const scripts = channelScripts(fresh);
+    const result = await validateChannelScripts(scripts, assertCurrent);
+    const problems = [...result.errors, ...result.unavailable];
+    if (problems.length) throw new Error(problems.join(' '));
+    if (result.unsupported || !scripts.some(script => script.text.trim())) return;
+
+    // The validator does not return a channel version. Verify what it checked.
+    assertCurrent();
+    const latest = await read();
+    const latestState = channelEnableSnapshot(latest);
+    if (!sameEnableConfiguration(freshState, latestState) || latestState.enabled !== freshState.enabled
+        || !channelScriptsMatch(latest, scripts)) {
+        throw new Error('The channel changed during validation. Try enabling it again.');
+    }
 }
 
 export function ChannelsView() {
@@ -750,10 +833,27 @@ export function ChannelsView() {
     const shownIds = new Set(shownChannels.map(channel => channel.id));
     const selected = new Set([...rememberedSelected].filter(id => shownIds.has(id)));
     const displayedChannels = useRef<typeof channels>([]);
+    const displayedAcknowledgedWrites = useRef<typeof enabledWrites | undefined>(undefined);
+    const acknowledgedWritesByList = useRef(new WeakMap<typeof channels, typeof enabledWrites>());
     useLayoutEffect(() => {
         displayedChannels.current = shownChannels;
+        const acknowledged = acknowledgedWritesByList.current.get(channels);
+        if (acknowledged) {
+            displayedAcknowledgedWrites.current = acknowledged;
+            const byId = new Map(channels.map(channel => [channel.id, channel]));
+            for (const [id, write] of acknowledged) {
+                if (localEnabledWrite(id) !== write) continue;
+                const channel = byId.get(id);
+                const enabled = channel?.exportData?.metadata?.enabled;
+                // A matching list confirms Disable. Keep its evidence for an
+                // editor read that omits metadata before the list sees Enable.
+                if (write.enabled || (write.reconciled && (enabled === true || enabled === 'true'))) enabledWrites.delete(id);
+                else if (isChannelDisabled(channel)) write.reconciled = true;
+            }
+            acknowledgedWritesByList.current.delete(channels);
+        }
         return () => { displayedChannels.current = []; };
-    }, [shownChannels]);
+    }, [channels, shownChannels]);
     useEffect(() => {
         if (!actionsReady && !filterEdited) return;
         // Filter edits can hide cached rows before a fresh read can establish removal.
@@ -1102,6 +1202,7 @@ export function ChannelsView() {
         let assertSession: () => void;
         try { assertSession = captureEngineSession(); } catch { return; }
         const gen = ++refreshGenRef.current;
+        const acknowledged = acknowledgedEnabledWrites();
         setRefreshing(true);
         const results: any[] = await Promise.allSettled([
             api.channels.list(),
@@ -1114,7 +1215,12 @@ export function ChannelsView() {
         const [channelResult, groupResult, tagResult, statusResult] = results;
         const next = { ...dataRef.current };
         const denied = (result: any) => result.status === 'rejected' && [401, 403].includes(result.reason?.status);
-        if (denied(channelResult)) { next.channels = []; next.hasChannels = false; setSelected(new Set()); }
+        if (denied(channelResult)) {
+            channelEnabledIntents.clear();
+            next.channels = [];
+            next.hasChannels = false;
+            setSelected(new Set());
+        }
         if (denied(groupResult)) { next.groups = []; setLastGroupId(null); }
         if (denied(tagResult)) next.tags = [];
         if (denied(statusResult)) next.statusById = {};
@@ -1133,10 +1239,14 @@ export function ChannelsView() {
         if (channelResult.status === 'fulfilled') {
             const channelList = channelResult.value;
             const nextChannels = channelList.filter((c: any) => c && c.id);
+            acknowledgedWritesByList.current.set(nextChannels, acknowledged);
             next.channels = nextChannels;
             next.hasChannels = true;
             // Prune only when the authoritative channel request succeeded.
             const ids = new Set(nextChannels.map((c: any) => c.id));
+            for (const id of channelEnabledIntents.keys()) {
+                if (!ids.has(id)) channelEnabledIntents.delete(id);
+            }
             setSelected(prev => {
                 const next = new Set([...prev].filter((id: any) => ids.has(id)));
                 return next.size === prev.size ? prev : next;
@@ -1322,15 +1432,63 @@ export function ChannelsView() {
                 draft = imported.draft;
                 if (imported.openSaved) openSavedId = imported.id;
             } else {
-                let obj = JSON.parse(content);
+                // The engine can emit a metadata name as a JSON number. Keep its exact source text.
+                const numericNames = new WeakMap<object, Record<string, string>>();
+                let obj = JSON.parse(content, function (key, value, context?: { source?: string }) {
+                    if (typeof value === 'number' && context?.source
+                        && (key === 'name' || key === '$' || (key === '0' && Array.isArray(this) && this.length === 1))) {
+                        const fields = numericNames.get(this) ?? {};
+                        fields[key] = context.source;
+                        numericNames.set(this, fields);
+                    }
+                    return value;
+                });
                 if (obj && typeof obj === 'object' && obj.channel) obj = obj.channel;
-                // This parsed model is isolated from the channel list. Validate
-                // before identity/library actions so invalid arrays cannot leave
-                // bundled libraries saved for a channel we must reject.
+                const preserveColumnNames = (properties: any, editable = false) => {
+                    const columns = properties?.metaDataColumns;
+                    if (editable && Array.isArray(columns) && columns.length === 1) {
+                        const [collection] = columns;
+                        if (collection === '' || (collection && typeof collection === 'object' && !Array.isArray(collection)
+                            && (Object.hasOwn(collection, 'metaDataColumn')
+                                || Object.hasOwn(collection, 'com.mirth.connect.donkey.model.channel.MetaDataColumn')
+                                || Object.keys(collection).every(key => key === '@class')))) {
+                            properties.metaDataColumns = collection;
+                        }
+                    }
+                    for (const column of api.asList(properties?.metaDataColumns, 'metaDataColumn')) {
+                        let value = column?.name;
+                        let source = numericNames.get(column)?.name;
+                        if (editable && Array.isArray(value) && value.length === 1) {
+                            source = numericNames.get(value)?.['0'];
+                            value = value[0];
+                        }
+                        const nameClass = value?.['@class'];
+                        if (editable && value && typeof value === 'object' && Object.hasOwn(value, '$')
+                            && (nameClass === undefined || nameClass === 'string' || nameClass === 'java.lang.String')) {
+                            source = numericNames.get(value)?.$;
+                            value = value.$;
+                        }
+                        if (typeof value === 'number') {
+                            if (!source && !Number.isSafeInteger(value)) throw new Error('Cannot read the exact metadata column name. Import the channel as XML.');
+                            column.name = source ?? String(value);
+                        } else if (editable && value !== column?.name && (typeof value === 'string' || typeof value === 'boolean')) {
+                            column.name = String(value);
+                        }
+                    }
+                };
+                // Validate the parsed model before identity and library actions.
+                preserveColumnNames(obj?.properties);
                 normalizeChannelDataTypeArrays(obj);
                 const resolved = await resolveImportName(obj.name || '', obj.id || '', existingChannels, assertSession, importIds);
                 assertSession();
                 if (!resolved) return;
+                const opensEditor = !resolved.overwrite && !String(obj['@class'] ?? '').endsWith('.InvalidChannel');
+                if (opensEditor) {
+                    const { destinationConnectors } = obj;
+                    normalizeImportedChannelRecords(obj);
+                    preserveColumnNames(obj.properties, true);
+                    if (destinationConnectors !== obj.destinationConnectors) normalizeChannelDataTypeArrays(obj);
+                }
                 const bundled = api.asList(obj.exportData && obj.exportData.codeTemplateLibraries, 'codeTemplateLibrary')
                     .filter(l => l && typeof l === 'object' && l.id);
                 if (resolved.id !== obj.id) {
@@ -1352,7 +1510,7 @@ export function ChannelsView() {
                 }
                 if (obj.exportData) delete obj.exportData.codeTemplateLibraries;
                 assertSession();
-                if (!resolved.overwrite && !String(obj['@class'] ?? '').endsWith('.InvalidChannel')) {
+                if (opensEditor) {
                     draft = { model: decodeChannelTemplates(obj) };
                 } else {
                     const saved = await updateChannelWithConflict(obj.id,
@@ -1365,6 +1523,7 @@ export function ChannelsView() {
             if (draft) {
                 assertSession();
                 if (!mountedRef.current) return;
+                normalizeImportedChannelScripts(draft.model);
                 beginImportedChannelEdit(draft.model, draft.serialize);
                 store.setState('editingChannel', draft.model);
                 store.setState('editingChannelDirty', true);
@@ -1464,28 +1623,104 @@ export function ChannelsView() {
         refresh();
     }
 
-    async function setEnabledTask(enabled: any, rows: any) {
-        if (!actionsReadyRef.current) return;
+    async function setEnabledTask(enabled: boolean, rows: typeof channels) {
+        if (!mountedRef.current || !actionsReadyRef.current) return;
         if (!rows.length) { toast('Select a channel or group first', 'warn'); return; }
-        for (const channel of rows) {
-            try { await api.channels.setEnabled(channel.id, enabled); } catch (e: any) { toast(e.message, 'error'); }
+        let assertSession: () => void;
+        try { assertSession = captureEngineSession(); } catch { return; }
+        const isCurrent = () => {
+            try { assertSession(); } catch { return false; }
+            return platform.checkTask('channel', enabled ? 'doEnableChannel' : 'doDisableChannel');
+        };
+        if (!isCurrent()) return;
+        // A refresh can replace the authoritative list before React commits the rows.
+        const currentIds = new Set(dataRef.current.channels.map(channel => channel.id));
+        let sharedTags: ReturnType<typeof sharedChannelTags> | undefined;
+        const resolveTags = () => sharedTags ??= sharedChannelTags(dataRef.current.channels);
+        const targets = rows.filter(row => currentIds.has(row.id)).map(row => {
+            const intent: ChannelEnabledIntent = { enabled, isCurrent, saveVersion: 0 };
+            const priorWrite = enabled ? localEnabledWrite(row.id) : undefined;
+            return {
+                row,
+                intent,
+                selected: enabled ? channelEnableSnapshot(row, resolveTags) : undefined,
+                // The displayed list already reflects writes acknowledged before its request.
+                priorWrite: priorWrite === displayedAcknowledgedWrites.current?.get(row.id) ? undefined : priorWrite
+            };
+        });
+        // Claim the entire batch before awaiting validation or engine writes.
+        for (const { row, intent } of targets) channelEnabledIntents.set(row.id, intent);
+        type Target = typeof targets[number];
+        const owns = ({ row, intent }: Target) => channelEnabledIntents.get(row.id) === intent;
+        const canceled = new Error('The channel enable action is no longer current.');
+        const skipped = new Map<Target, string>();
+        const apply = async (target: Target) => {
+            const { row, intent, selected, priorWrite } = target;
+            const canAct = () => owns(target) && isCurrent();
+            try {
+                const pending = localEnabledWrite(row.id);
+                if (pending && !pending.acknowledged) await pending.request.catch(() => {});
+                while (canAct()) {
+                    if (intent.skip) {
+                        skipped.set(target, `${row.name}: ${intent.skip}`);
+                        return;
+                    }
+                    const operation = pendingChannelOperation(row.id);
+                    if (operation) return operation;
+                    const version = intent.saveVersion;
+                    if (selected) await validateChannelForEnable(row.id, selected, priorWrite, () => {
+                        if (!canAct()) throw canceled;
+                    });
+                    if (!canAct()) return;
+                    // An operation may have started during verification. Check
+                    // again in the same turn that sends the enabled write.
+                    if (pendingChannelOperation(row.id) || version !== intent.saveVersion) continue;
+                    await writeChannelEnabled(row.id, intent, assertSession);
+                    return;
+                }
+            } catch (e: any) {
+                if (e === canceled || !canAct()) return;
+                if (enabled) skipped.set(target, `${row.name}: ${intent.skip ?? e.message}`);
+                else toast(e.message, 'error');
+            }
+        };
+        try {
+            let remaining = targets;
+            while (remaining.length) {
+                const deferred: { target: Target; done: Promise<void> }[] = [];
+                for (const target of remaining) {
+                    if (!isCurrent()) return;
+                    if (!owns(target)) continue;
+                    const operation = await apply(target);
+                    if (operation) deferred.push({ target, done: operation.done });
+                }
+                if (!deferred.length) break;
+                // A save or deployment can pause its own row while the rest of the batch proceeds.
+                await Promise.race(deferred.map(item => item.done));
+                remaining = deferred.map(item => item.target);
+            }
+            if (!isCurrent()) return;
+            const problems = [...skipped].filter(([target]) => owns(target)).map(([, message]) => message);
+            if (problems.length) toast(`Could not ${enabled ? 'enable' : 'disable'} these channels.\n${problems.join('\n')}`, 'warn');
+            platform.events.emit('channels:changed');
+        } finally {
+            for (const target of targets) if (owns(target)) channelEnabledIntents.delete(target.row.id);
         }
-        refresh();
     }
 
     async function deployTask(rows: any) {
         if (!actionsReadyRef.current) return;
         if (!rows.length) { toast('Select a channel or group first', 'warn'); return; }
+        let target = rows.length === 1 ? rows[0].name : `${rows.length} channels`;
         try {
-            if (!await runLifecycle('deploy', rows.map((c: any) => c.id))) return;
+            if (!await runLifecycle('deploy', rows.map((c: any) => c.id), actual => { target = actual; })) return;
             // Move to the Dashboard to watch deployment (matches Swing).
-            toast(rows.length === 1 ? `Deploying ${rows[0].name}` : `Deploying ${rows.length} channels`);
+            toast(`Deploying ${target}`);
             router.navigate('/dashboard');
         } catch (e: any) {
             // Deploy compile failures return the engine's full exception — show it
             // in the readable/copyable detail modal, not a giant corner toast.
-            errorModal('Channel Deployment Failed', e,
-                rows.length === 1 ? rows[0].name : `${rows.length} channels`);
+            errorModal('Channel Deployment Failed', e, target);
             refresh();
         }
     }

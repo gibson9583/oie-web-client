@@ -100,6 +100,177 @@ function invalidChannelSummary(body: string, revision: number): string {
         + original + '</channelStatus></channelSummary></list>';
 }
 
+const invalidLifecycleScript = 'var invalid = ;';
+
+async function importNewDraft(page: Page, id: string, content: string) {
+    const writes: Request[] = [], deploys: Request[] = [];
+    const validated: (string | null)[] = [];
+    await setup(page, {
+        [`GET /channels/${id}`]: () => content.startsWith('<') ? writes[0]?.postData() ?? null : writes[0]?.postDataJSON() ?? null,
+        'POST /channels': (request: Request) => { writes.push(request); return true; },
+        [`PUT /channels/${id}`]: () => { throw new Error('Unexpected update of an imported draft'); },
+        [`POST /channels/${id}/_deploy`]: (request: Request) => { deploys.push(request); return ''; },
+        'POST /javascript/_validate': (request: Request) => {
+            validated.push(request.postData());
+            return { error: request.postData() === invalidLifecycleScript ? 'Error on line 1: syntax error.' : null };
+        }
+    });
+    await importFile(page, content, 'Import Channel');
+    const save = async () => {
+        await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+        await expect.poll(() => writes.length).toBe(1);
+        return writes[0];
+    };
+    return { writes, deploys, validated, save };
+}
+
+for (const collection of ['unwrapped', 'wrapped', 'qualified'] as const) {
+    test(`JSON import preserves numeric and wrapped metadata names (${collection} collection)`, async ({ page }) => {
+        const channel = makeChannel('wrapped-metadata');
+        const names = [0, 'LARGE', ['SOURCE'], { '@class': 'string', $: 'TYPE' }, { $: 'CUSTOM' },
+            { '@class': 'java.lang.String', $: 'QUALIFIED' }, ['LARGE_ARRAY'], { $: 'LARGE_SCALAR' }];
+        const expected = ['0', '9007199254740993', 'SOURCE', 'TYPE', 'CUSTOM', 'QUALIFIED', '9007199254740995', '9007199254740997']
+            .map((name, index) => ({ name, type: 'STRING', mappingName: `mapping${index}` }));
+        const alias = collection === 'qualified' ? 'com.mirth.connect.donkey.model.channel.MetaDataColumn' : 'metaDataColumn';
+        const columns = { [alias]: expected.map((column, index) => ({ ...column, name: names[index] })) };
+        channel.properties.metaDataColumns = collection === 'unwrapped' ? columns : [columns];
+        if (collection === 'wrapped') channel.properties = [channel.properties];
+        const content = JSON.stringify({ channel }).replace('"LARGE"', '9007199254740993')
+            .replace('"LARGE_ARRAY"', '9007199254740995').replace('"LARGE_SCALAR"', '9007199254740997');
+        const { save } = await importNewDraft(page, channel.id, content);
+        const revert = page.getByRole('button', { name: 'Revert', exact: true });
+        const fields = page.locator('.panel').filter({ has: revert }).locator('input[type=text]');
+        await expect(fields).toHaveCount(expected.length * 2);
+        for (const [index, column] of expected.entries()) {
+            await expect(fields.nth(index * 2)).toHaveValue(column.name);
+            await expect(fields.nth(index * 2 + 1)).toHaveValue(column.mappingName);
+        }
+        // Revert rewrites the list under its short alias. Also check an untouched qualified list.
+        if (collection !== 'qualified') {
+            await fields.nth(2).fill('0');
+            await revert.click();
+            await page.getByRole('dialog', { name: 'Revert Custom Metadata' }).getByRole('button', { name: 'Revert' }).click();
+        }
+        expect((await save()).postDataJSON().channel.properties.metaDataColumns[alias]).toEqual(expected);
+    });
+}
+
+for (const [shape, collection, wrapper] of [
+    ['empty object', {}, 'exportData'], ['linked list', { '@class': 'linked-list' }, 'metadata'], ['empty text', '', 'metadata']
+] as const) {
+    test(`JSON import with singleton ${wrapper} preserves ${shape} columns and saves invalid scripts disabled`, async ({ page }) => {
+        const channel = makeChannel('empty-metadata');
+        channel.properties.metaDataColumns = [collection];
+        const script = { '@class': 'string', $: invalidLifecycleScript };
+        channel.deployScript = wrapper === 'exportData' ? [script] : script;
+        channel.undeployScript = [];
+        const metadata = { enabled: true, pruningSettings: [{ pruneMetaDataDays: 10 }] };
+        channel.exportData = wrapper === 'exportData' ? [{ metadata }] : { metadata: [metadata] };
+        const { save } = await importNewDraft(page, channel.id, JSON.stringify({ channel }));
+        await expect(page.getByText('No custom metadata columns', { exact: true })).toBeVisible();
+        await expect(page.getByRole('spinbutton', { name: 'Metadata pruning age (days)' })).toHaveValue('10');
+        await expect(page.getByRole('checkbox', { name: 'Allow message archiving' })).not.toBeChecked();
+        const saved = (await save()).postDataJSON().channel;
+        await expect(page.getByRole('dialog', { name: 'Warning', exact: true })).toContainText('Channel saved disabled');
+        expect(saved.properties.metaDataColumns).toEqual(collection);
+        expect(saved).toMatchObject({
+            deployScript: invalidLifecycleScript, undeployScript: '',
+            exportData: { metadata: { enabled: false, pruningSettings: { pruneMetaDataDays: 10, archiveEnabled: false } } }
+        });
+    });
+}
+
+for (const format of ['json', 'xml'] as const) {
+    for (const empty of [false, true]) {
+        test(`${format} import preserves storage and archiving with ${empty ? 'empty' : 'padded'} pruning settings`, async ({ page }) => {
+            const channel = makeChannel('pruning-record');
+            const archiveEnabled = empty || format === 'xml';
+            const pruneErroredMessages = format === 'json';
+            channel.properties.messageStorageMode = { '@class': 'com.mirth.connect.model.MessageStorageMode', $: 'DISABLED' };
+            channel.exportData = { metadata: { enabled: true, pruningSettings: empty ? { pruneErroredMessages: [] } : [{
+                pruneMetaDataDays: ['010'], pruneContentDays: [{ '@class': 'int', $: '060' }],
+                archiveEnabled: [{ '@class': 'boolean', $: String(archiveEnabled) }],
+                pruneErroredMessages: [String(pruneErroredMessages)]
+            }] } };
+            const data = format === 'xml' ? fixtureXml('channel', channel) : JSON.stringify({ channel });
+            const { save } = await importNewDraft(page, channel.id, data);
+            await expect(page.getByRole('slider', { name: 'Message storage mode' })).toHaveValue('1');
+            const metadata = page.getByRole('spinbutton', { name: 'Metadata pruning age (days)' });
+            const pruneErrors = page.getByRole('checkbox', { name: 'Prune errored messages' });
+            if (empty) {
+                await page.getByRole('radio', { name: 'Prune metadata older than' }).check();
+                await metadata.fill('10');
+            } else {
+                const content = page.getByRole('spinbutton', { name: 'Content pruning age (days)' });
+                await expect(metadata).toHaveValue('10');
+                await expect(content).toHaveValue('60');
+                await content.fill('9');
+                await page.getByRole('button', { name: 'Open in Wizard', exact: true }).click();
+                const next = page.getByRole('button', { name: 'Next', exact: true });
+                for (let step = 0; step < 6; step++) {
+                    await next.click();
+                    if (step === 1) await expect(pruneErrors).toBeChecked({ checked: pruneErroredMessages });
+                }
+                await expect(page.locator('.wiz-pane')).toContainText(/Message storage\s*Disabled/);
+                await page.getByRole('button', { name: 'Classic editor', exact: true }).click();
+            }
+            await expect(page.getByRole('checkbox', { name: 'Allow message archiving' })).toBeChecked({ checked: archiveEnabled });
+            await expect(pruneErrors).toBeChecked({ checked: !empty && pruneErroredMessages });
+            const write = await save();
+            const expected = { pruneMetaDataDays: 10, archiveEnabled, ...(!empty && { pruneContentDays: 9, pruneErroredMessages }) };
+            if (format === 'json') {
+                const pruning = write.postDataJSON().channel.exportData.metadata.pruningSettings;
+                expect(pruning).toMatchObject(expected);
+                if (empty) expect(pruning).not.toHaveProperty('pruneErroredMessages');
+            } else for (const [key, value] of Object.entries(expected)) expect(write.postData()).toContain(`<${key}>${value}</${key}>`);
+        });
+    }
+}
+
+test('XML import retains and validates typed lifecycle script text before deployment', async ({ page }) => {
+    const channel = makeChannel('typed-script');
+    const script = '  // deploy & start\n  return;';
+    channel.deployScript = { '@class': 'string', '@xml:space': 'preserve', $: script };
+    channel.undeployScript = { '@class': 'null' };
+    await page.route('**/vendor/monaco/**', route => route.abort());
+    const { writes, validated, deploys } = await importNewDraft(page, channel.id, fixtureXml('channel', channel));
+    await page.getByRole('tab', { name: 'Scripts', exact: true }).click();
+    await expect(page.locator('textarea.ce-area')).toHaveValue(script);
+    await page.getByRole('button', { name: 'Deploy Channel', exact: true }).click();
+    await page.getByRole('button', { name: 'Save and Deploy', exact: true }).click();
+    await expect.poll(() => deploys).toHaveLength(1);
+    expect(validated.sort()).toEqual([script, channel.preprocessingScript, channel.postprocessingScript].sort());
+    expect(writes).toHaveLength(1);
+    const savedScripts = await page.evaluate(xml => Array.from(
+        new DOMParser().parseFromString(xml ?? '', 'application/xml').querySelectorAll('deployScript, undeployScript'),
+        node => [node.tagName, node.textContent]
+    ), writes[0].postData());
+    expect(savedScripts).toEqual([['deployScript', script]]);
+});
+
+for (const field of ['exportData', 'metadata', 'pruningSettings', 'pruneMetaDataDays'] as const) {
+    test(`XML import with null ${field} saves invalid scripts disabled and preserves pruning edits`, async ({ page }) => {
+        const channel = makeChannel('xml-null-metadata');
+        channel.deployScript = invalidLifecycleScript;
+        const marker = { '@class': 'null' };
+        const pruningSettings = field === 'pruningSettings' ? marker : { pruneMetaDataDays: marker, pruneContentDays: marker };
+        const metadata = field === 'metadata' ? marker : { enabled: true, pruningSettings };
+        channel.exportData = field === 'exportData' ? marker : { metadata };
+        const { save } = await importNewDraft(page, channel.id, fixtureXml('channel', channel));
+        const age = page.getByRole('spinbutton', { name: 'Metadata pruning age (days)' });
+        await expect(age).toBeDisabled();
+        await expect(page.getByRole('spinbutton', { name: 'Content pruning age (days)' })).toBeDisabled();
+        await page.getByRole('radio', { name: 'Prune metadata older than' }).check();
+        await age.fill('10');
+        const write = await save();
+        await expect(page.getByRole('dialog', { name: 'Warning', exact: true })).toContainText('Channel saved disabled');
+        const savedData = write.postData()?.match(/<exportData\b[\s\S]*?<\/exportData>/)?.[0];
+        expect(savedData).toContain('<enabled>false</enabled>');
+        expect(savedData).toContain('<pruneMetaDataDays>10</pruneMetaDataDays>');
+        expect(savedData).not.toContain('class="null"');
+    });
+}
+
 test('warns when the engine saves an imported draft as invalid and preserves recovery XML', async ({ page }) => {
     await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
     const { channel, jms, placeholder } = missingJmsDraft();
@@ -143,6 +314,7 @@ test('warns when the engine saves an imported draft as invalid and preserves rec
 for (const savedByThisEdit of [true, false]) {
     test(`invalid import with a concurrent revision advance ${savedByThisEdit ? 'warns for this save' : 'ignores a later save'}`, async ({ page }) => {
         const { channel, placeholder } = missingJmsDraft();
+        channel.exportData = { metadata: { enabled: true } };
         const updates: ChannelWrite[] = [];
         let existing = false;
         let summaries = 0;
@@ -176,11 +348,14 @@ for (const savedByThisEdit of [true, false]) {
         const warning = page.getByRole('dialog', { name: 'Warning', exact: true });
         if (savedByThisEdit) {
             await expect(warning).toContainText('The engine saved "Missing JMS" as an invalid channel.');
+            await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+            await expect(page.getByRole('checkbox', { name: 'Enabled', exact: true })).not.toBeChecked();
             const revision = await page.evaluate(async () => (await import(String('/core/store.js'))).getState('editingChannel').revision);
             expect(revision).toBe(3);
         } else {
             await expect(page.getByText('Saved Missing JMS', { exact: true })).toBeVisible();
             await expect(warning).toHaveCount(0);
+            await expect(page.getByRole('checkbox', { name: 'Enabled', exact: true })).toBeChecked();
         }
         expect(summaries).toBe(1);
         expect(updates.map(update => update.override)).toEqual(['false', 'true']);
@@ -293,28 +468,34 @@ for (const action of ['Create Channel', 'Create & Deploy', 'Save on exit']) {
     });
 }
 
-test('a repaired import with an unavailable readback does not reuse the previous invalid result', async ({ page }) => {
+test('a repaired import clears the invalid result after a failed readback and requires a fresh Enable before deployment', async ({ page }) => {
     const { channel, jms, placeholder } = missingJmsDraft();
     const creates: ChannelWrite[] = [];
     const updates: ChannelWrite[] = [];
-    let failedReadbacks = 0;
+    channel.exportData = { metadata: { enabled: true } };
+    let failedReadbacks = 0, deploys = 0;
     await setup(page, {
         'GET /channels/missing-jms': () => {
             if (!creates.length) return null;
             if (!updates.length) return placeholder();
             if (++failedReadbacks === 1) return { __status: 503 };
-            return updates[0].body;
+            return updates.at(-1)!.body;
         },
         'POST /channels': (request: Request) => { creates.push(channelWrite(request)); return true; },
         'POST /channels/_getSummary?ignoreNewChannels=true': () => invalidChannelSummary(creates[0].body!, 1),
+        'POST /channels/missing-jms/_deploy': () => { deploys++; return ''; },
         'PUT /channels/missing-jms': (request: Request) => { updates.push(channelWrite(request)); return true; }
     });
     await importFile(page, fixtureXml('channel', channel), 'Import Channel');
     const save = page.getByRole('button', { name: 'Save Changes', exact: true });
     const warning = page.getByRole('dialog', { name: 'Warning', exact: true });
+    const enabled = page.getByRole('checkbox', { name: 'Enabled', exact: true });
+    await expect(enabled).toBeChecked();
     await save.click();
     await expect(warning).toContainText('The engine saved "Missing JMS" as an invalid channel.');
     await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(enabled).not.toBeChecked();
+    await expect(save).toHaveCount(0);
     await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
     const type = page.locator('.dest-type-row > select');
     await type.selectOption('Channel Writer');
@@ -329,6 +510,20 @@ test('a repaired import with an unavailable readback does not reuse the previous
     expect(updates).toHaveLength(1);
     expect(updates[0].body).toContain('Channel Writer');
     expect(updates[0].body).not.toContain(jms.class);
+    expect(updates[0].body).toMatch(/<metadata>\s*<enabled>false<\/enabled>/);
+
+    const deploy = page.getByRole('button', { name: 'Deploy Channel', exact: true });
+    await deploy.click();
+    await expect(warning).toContainText('Enable and save the channel before deploying.');
+    expect(deploys).toBe(0);
+    await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+    await enabled.check();
+    await deploy.click();
+    await page.getByRole('button', { name: 'Save and Deploy', exact: true }).click();
+    await expect.poll(() => deploys).toBe(1);
+    expect(updates).toHaveLength(2);
+    expect(updates[1].body).toMatch(/<metadata>\s*<enabled>true<\/enabled>/);
 });
 
 for (const choice of ['Cancel', 'Save and Open']) {

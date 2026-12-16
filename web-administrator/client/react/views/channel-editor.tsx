@@ -1,9 +1,10 @@
 import { describeTargets } from '../action-targets.js';
+import { CHANNEL_SCRIPTS, channelScripts, channelScriptsMatch, destinationQueueValues, normalizeImportedConnectorProperties, pruningAgeDraft } from '../channel-settings.js';
 import { loadErrorMessage } from '../load-error.js';
-import { channelEditState, loadChannelForEdit, savedChannelXml } from '../../core/channel-save.js';
+import { channelEditState, loadChannelForEdit, metaDataColumns, savedChannelXml, savedMetaDataColumns } from '../../core/channel-save.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
 import { channelEditorOrigin } from '../channel-editor-return.js';
-import { persistChannelEdits, notifyChannelSaved, warnIfChannelSavedAsInvalid, confirmLibraryOverwrite, channelSessionActive } from '../channel-persistence.js';
+import { persistChannelEdits, notifyChannelSaved, warnIfChannelSavedAsInvalid, confirmLibraryOverwrite, channelSessionActive, warnIfChannelDisabled, deploySavedChannel, capturePendingChannelDisable, recordChannelEnabledChoice, validateChannelScripts as checkChannelScripts } from '../channel-persistence.js';
 import { channelDependencyState, copyLibrarySelection, copyDependencySelection, dependencySelection, librarySelection, refreshLibraryChoices, refreshDependencyChoices, hasDependencyChanges, hasLibraryChanges, persistChannelDependencies, persistLibraryAssociations } from '../../core/channel-dependencies.js';
 /*
  * Channel editor — parity with the Swing Administrator's channel setup pane,
@@ -48,7 +49,6 @@ import { captureEngineSession } from '../../core/engine-fetch.js';
 import * as router from '../../core/router.js';
 import { routeUrl } from '../../core/deployment.js';
 import { registerUnsavedCheck } from '../../core/unsaved.js';
-import { validateScript } from '../../core/serialize.js';
 import { channelResponseVariables, loadCustomResponseVariables } from '../../core/channel-response.js';
 import { setActiveScope, clearActiveScope } from '../../core/script-completions.js';
 import { getPref } from '../../core/prefs.js';
@@ -1006,16 +1006,17 @@ async function openDependenciesModal(channel: any, version: any, markDirty: any)
 /* Modal mirror of the Swing advanced queue settings dialog; edits a draft
    and commits on OK so Cancel discards. Enablement rules follow
    DestinationSettingsPanel.updateComponentsEnabled(). */
-function openAdvancedQueueSettings(dcp: any, markDirty: any, onDone: any) {
-    const queueEnabled = !!dcp.queueEnabled;
+function openAdvancedQueueSettings(settings: any, markDirty: any, onDone: any) {
+    const dcp = destinationQueueValues(settings);
+    const queueEnabled = dcp.queueEnabled;
     const sendFirst = queueEnabled && !!dcp.sendFirst;
     const draft = {
         retryCount: Number(dcp.retryCount) || 0,
-        retryIntervalMillis: Number(dcp.retryIntervalMillis) || 10000,
+        retryIntervalMillis: Number(dcp.retryIntervalMillis ?? 10000),
         regenerateTemplate: !!dcp.regenerateTemplate,
         rotate: !!dcp.rotate,
         includeFilterTransformer: !!dcp.includeFilterTransformer,
-        threadCount: Number(dcp.threadCount) || 1,
+        threadCount: Number(dcp.threadCount ?? 1),
         threadAssignmentVariable: String(dcp.threadAssignmentVariable ?? ''),
         queueBufferSize: Number(dcp.queueBufferSize) || 0
     };
@@ -1087,14 +1088,7 @@ function openAdvancedQueueSettings(dcp: any, markDirty: any, onDone: any) {
             {
                 label: 'OK', primary: true,
                 onClick: () => {
-                    dcp.retryCount = draft.retryCount;
-                    dcp.retryIntervalMillis = draft.retryIntervalMillis;
-                    dcp.regenerateTemplate = draft.regenerateTemplate;
-                    dcp.rotate = draft.rotate;
-                    dcp.includeFilterTransformer = draft.includeFilterTransformer;
-                    dcp.threadCount = draft.threadCount;
-                    dcp.threadAssignmentVariable = draft.threadAssignmentVariable.trim() || null;
-                    dcp.queueBufferSize = draft.queueBufferSize;
+                    Object.assign(settings, draft, { threadAssignmentVariable: draft.threadAssignmentVariable.trim() || null });
                     markDirty();
                     onDone();
                 }
@@ -1110,9 +1104,10 @@ function openAdvancedQueueSettings(dcp: any, markDirty: any, onDone: any) {
    source filter/transformer, destination filter/transformer, destination
    connector, destination response transformer
    (DebuggerUtil.parseDebugOptions). */
-function openDebugDeployModal(channel: any, save: any) {
-    const isCurrent = channelSessionActive();
+function openDebugDeployModal(channel: any, save: () => Promise<boolean>, isEditorActive: () => boolean) {
+    const isCurrent = channelSessionActive(isEditorActive);
     if (!isCurrent()) return;
+    const checkDisable = capturePendingChannelDisable(channel.id, isCurrent);
     const options = [
         { label: 'Deploy/Undeploy/Preprocessor/Postprocessor scripts' },
         { label: 'Attachment/Batch scripts' },
@@ -1137,15 +1132,16 @@ function openDebugDeployModal(channel: any, save: any) {
             {
                 label: 'Debug Deploy', primary: true,
                 onClick: async () => {
-                    if (!isCurrent()) return false;
+                    if (!await checkDisable()) return true;
                     const saved = await save();
                     if (!isCurrent() || !saved) return false;
-                    if (channelEditState(channel).savedAsInvalid) return true;
+                    const editState = channelEditState(channel);
+                    if (editState.savedAsInvalid || editState.savedScriptIssue || warnIfChannelDisabled(channel)) return true;
+                    if (!await checkDisable()) return true;
                     const debugOptions = state.map(on => on ? 't' : 'f').join(',');
                     try {
-                        await api.post(`/channels/${channel.id}/_deploy`, null,
-                            { params: { returnErrors: true, debugOptions } });
-                        if (!isCurrent()) return false;
+                        const deployed = await withEditorSave(() => deploySavedChannel(channel.id, isCurrent, debugOptions), 'Deploying channel…');
+                        if (!deployed || !isCurrent()) return false;
                         toast(`Deployed ${channel.name} in debug mode`);
                     } catch (e: any) {
                         if (isCurrent()) toast(e.message, 'error');
@@ -1361,7 +1357,11 @@ function ChannelPropertiesPanel({ channel, version, isNewRef, tagState, markDirt
                         <div className="flex flex-wrap gap-y-1.5 gap-x-[16px] mt-0 mx-0 mb-1">
                             <label className="check">
                                 <input type="checkbox" checked={metadata.enabled !== false}
-                                    onChange={(e: any) => { metadata.enabled = e.target.checked; markDirty(); }} />
+                                    onChange={(e: any) => {
+                                        metadata.enabled = e.target.checked;
+                                        recordChannelEnabledChoice(channel, metadata.enabled);
+                                        markDirty();
+                                    }} />
                                 Enabled
                             </label>
                             <label className="check">
@@ -1421,7 +1421,7 @@ const STORAGE_CHECKS = [
 function MessageStoragePanel({ channel, markDirty }: any) {
     const [, bump] = useReducer((x: any) => x + 1, 0);
     const props = channel.properties;
-    const mode = props.messageStorageMode || 'DEVELOPMENT';
+    const mode = oie.channelMessageStorageMode(channel) || 'DEVELOPMENT';
     const info = (STORAGE_INFO as any)[mode];
     const meta = mode === 'METADATA', dis = mode === 'DISABLED';
     const disabled = {
@@ -1436,8 +1436,7 @@ function MessageStoragePanel({ channel, markDirty }: any) {
     for (const k of ['encryptData', 'encryptAttachments', 'removeContentOnCompletion', 'removeAttachmentsOnCompletion']) {
         if (!(disabled as any)[k] && props[k]) perf -= 3;
     }
-    const queued = (mode === 'RAW' || mode === 'METADATA' || mode === 'DISABLED') &&
-        oie.destinationsOf(channel).some(d => d.properties && (d.properties as any).destinationConnectorProperties && (d.properties as any).destinationConnectorProperties.queueEnabled);
+    const queueProblems = oie.validateChannelStorageQueues(channel);
 
     const box = (def: any) => (
         <label className="check" key={def.key}>
@@ -1453,7 +1452,7 @@ function MessageStoragePanel({ channel, markDirty }: any) {
             <div className="panel-body">
                 <div className="flex gap-4">
                     <div className="flex gap-1.5">
-                        <input type="range" min="1" max="5" step="1"
+                        <input type="range" min="1" max="5" step="1" aria-label="Message storage mode"
                             className="[writing-mode:vertical-lr] [direction:rtl] h-[135px] w-[20px] p-0"
                             value={String(STORAGE_SLIDER.indexOf(mode) + 1)}
                             onChange={(e: any) => {
@@ -1479,7 +1478,9 @@ function MessageStoragePanel({ channel, markDirty }: any) {
                         <div className="flex flex-wrap gap-y-1 gap-x-3.5 mt-1">{[box(STORAGE_CHECKS[0]), box(STORAGE_CHECKS[1]), box(STORAGE_CHECKS[2])]}</div>
                         <div className="flex flex-wrap gap-y-1 gap-x-3.5">{[box(STORAGE_CHECKS[3]), box(STORAGE_CHECKS[4])]}</div>
                         {box(STORAGE_CHECKS[5])}
-                        <div className="text-[#d00] text-[10px] min-h-3.5">{queued ? 'Disable destination queueing before using this mode' : ''}</div>
+                        <div className="text-err text-[10px] min-h-3.5">
+                            {queueProblems.map(problem => <div key={problem}>{problem}</div>)}
+                        </div>
                     </div>
                 </div>
             </div>
@@ -1495,13 +1496,12 @@ function PruningPanel({ channel, markDirty }: any) {
     const pruning = metadata.pruningSettings = metadata.pruningSettings || { archiveEnabled: true };
     const nothingPruned = pruning.pruneMetaDataDays == null && pruning.pruneContentDays == null;
 
-    // Uncontrolled + keyed on the enabled state: re-seeds from the model when
-    // the radio toggles, and the clamp never overwrites the text mid-edit.
-    const daysInput = (key: any) => (
-        <input key={`${key}:${pruning[key] == null}`} type="number" min={1} className="w-[81px]"
-            disabled={pruning[key] == null}
-            defaultValue={pruning[key] ?? ''}
-            onChange={(e: any) => { pruning[key] = Math.max(1, Number(e.target.value) || 1); markDirty(); }} />
+    const ages = pruningAgeDraft(channel, pruning);
+    const daysInput = (key: 'pruneMetaDataDays' | 'pruneContentDays', label: string) => (
+        <input key={`${key}:${pruning[key] == null}`} type="number" min={0} className="w-[81px]"
+            aria-label={label} disabled={pruning[key] == null}
+            defaultValue={ages.value(key)}
+            onChange={(e) => { ages.setValue(key, e.target.value); markDirty(); }} />
     );
     const radio = (name: any, checked: any, onChange: any, label: any) => (
         <label className="check">
@@ -1519,13 +1519,13 @@ function PruningPanel({ channel, markDirty }: any) {
                         <label>Metadata</label>
                         <div className="radio-group">
                             {radio('prune-metadata', pruning.pruneMetaDataDays == null, () => {
-                                delete pruning.pruneMetaDataDays; markDirty(); bump();
+                                ages.setEnabled('pruneMetaDataDays', false); markDirty(); bump();
                             }, 'Store indefinitely')}
                             <div className="flex items-center gap-2">
                                 {radio('prune-metadata', pruning.pruneMetaDataDays != null, () => {
-                                    pruning.pruneMetaDataDays = pruning.pruneMetaDataDays || 30; markDirty(); bump();
+                                    ages.setEnabled('pruneMetaDataDays', true); markDirty(); bump();
                                 }, 'Prune metadata older than')}
-                                {daysInput('pruneMetaDataDays')}
+                                {daysInput('pruneMetaDataDays', 'Metadata pruning age (days)')}
                                 <span className="text-text-dim">days</span>
                             </div>
                         </div>
@@ -1534,13 +1534,13 @@ function PruningPanel({ channel, markDirty }: any) {
                         <label>Content</label>
                         <div className="radio-group">
                             {radio('prune-content', pruning.pruneContentDays == null, () => {
-                                delete pruning.pruneContentDays; markDirty(); bump();
+                                ages.setEnabled('pruneContentDays', false); markDirty(); bump();
                             }, 'Prune when message metadata is removed')}
                             <div className="flex items-center gap-2">
                                 {radio('prune-content', pruning.pruneContentDays != null, () => {
-                                    pruning.pruneContentDays = pruning.pruneContentDays || 30; markDirty(); bump();
+                                    ages.setEnabled('pruneContentDays', true); markDirty(); bump();
                                 }, 'Prune content older than')}
-                                {daysInput('pruneContentDays')}
+                                {daysInput('pruneContentDays', 'Content pruning age (days)')}
                                 <span className="text-text-dim">days</span>
                             </div>
                         </div>
@@ -1573,14 +1573,8 @@ function PruningPanel({ channel, markDirty }: any) {
 function MetaDataColumnsPanel({ channel, markDirty }: any) {
     const [, bump] = useReducer((x: any) => x + 1, 0);
     const props = channel.properties;
-    // The live array is normalized once per tab activation; Revert restores the
-    // snapshot taken at that activation (legacy renderSummary parity).
-    const columnsRef = useRef<any>(null);
-    const snapshotRef = useRef<any>(null);
-    if (!columnsRef.current) {
-        columnsRef.current = api.asList(props.metaDataColumns, 'metaDataColumn');
-        snapshotRef.current = JSON.parse(JSON.stringify(columnsRef.current));
-    }
+    const columnsRef = useRef<any[] | null>(null);
+    if (!columnsRef.current) columnsRef.current = metaDataColumns(channel);
     const columns = columnsRef.current;
 
     const commit = () => {
@@ -1598,9 +1592,13 @@ function MetaDataColumnsPanel({ channel, markDirty }: any) {
                         <Icon name="plus" />Add
                     </button>
                     <button className="btn btn-sm" title="Revert the custom metadata settings to the last save."
-                        onClick={() => {
-                            columns.length = 0;
-                            for (const c of JSON.parse(JSON.stringify(snapshotRef.current))) columns.push(c);
+                        onClick={async () => {
+                            const isCurrent = channelSessionActive();
+                            if (!isCurrent() || !await confirmDialog('Revert Custom Metadata',
+                                (channelEditState(channel).isNew ? 'Restore the custom metadata columns and mappings from the initial draft?'
+                                : 'Restore the custom metadata columns and mappings from the last save?'), { okLabel: 'Revert' })
+                                || !isCurrent()) return;
+                            columns.splice(0, columns.length, ...savedMetaDataColumns(channel));
                             commit();
                         }}>Revert</button>
                 </div>
@@ -1666,6 +1664,10 @@ function importDataTypeDefaults(type: string, version: string) {
 
 async function prepareConnectorImport(text: string, mode: 'SOURCE' | 'DESTINATION', version: string) {
     const imported = parseConnectorImport(text, mode, version);
+    // Standalone connector imports enter the editable model and save as JSON.
+    if (!normalizeImportedConnectorProperties(imported, mode === 'DESTINATION')) {
+        throw new Error('File is not a connector export');
+    }
     const definition = platform.connectorPanel(imported.transportName, mode);
     normalizeImportTypes(imported.properties, definition?.defaults?.(version));
     // Common settings are typed even when the transport only has a generic editor.
@@ -1852,7 +1854,7 @@ function RawConnectorProps({ connector, markDirty }: any) {
 /* Source Settings — parity with the Swing SourceSettingsPanel. */
 function SourceSettings({ channel, scp, markDirty }: any) {
     const [, bump] = useReducer((x: any) => x + 1, 0);
-    const respondAfter = scp.respondAfterProcessing !== false;   // queue OFF when true
+    const respondAfter = oie.isXStreamBooleanTrue(scp.respondAfterProcessing);
     const { variables, customRequest } = respondAfter
         ? channelResponseVariables(channel) : { variables: [], customRequest: '' };
     const [attempt, retry] = useReducer((value: number) => value + 1, 0);
@@ -1956,7 +1958,8 @@ function SourceTab({ channel, version, engineTypes, markDirty }: any) {
     // Type switches rebuild the settings + panel below (legacy rebuild()).
     const [panelRev, setPanelRev] = useState(0);
     const connector = channel.sourceConnector;
-    const scp = connector.properties && connector.properties.sourceConnectorProperties;
+    const savedSettings = connector.properties?.sourceConnectorProperties;
+    const scp = oie.xStreamConnectorSettings(savedSettings);
     return (
         <div>
             <div className="panel" style={{ marginTop: 0 }}>
@@ -1973,7 +1976,10 @@ function SourceTab({ channel, version, engineTypes, markDirty }: any) {
                 <div className="panel">
                     <div className="panel-header">Source Settings</div>
                     <div className="panel-body">
-                        <SourceSettings key={panelRev} channel={channel} scp={scp} markDirty={markDirty} />
+                        <SourceSettings key={panelRev} channel={channel} scp={scp} markDirty={() => {
+                            if (savedSettings !== scp) connector.properties.sourceConnectorProperties = scp;
+                            markDirty();
+                        }} />
                     </div>
                 </div>
             )}
@@ -2016,19 +2022,20 @@ function mappingResolveEditorAt(node: any) {
 }
 
 /* Destination Settings (classic Queue Messages / Validate Response). */
-function DestinationSettings({ dcp, markDirty }: any) {
+function DestinationSettings({ dcp: settings, markDirty }: any) {
     const [, bump] = useReducer((x: any) => x + 1, 0);
     // Classic Swing mapping (DestinationSettingsPanel.fillProperties):
     //   Never      → queueEnabled=false, sendFirst=false
     //   On Failure → queueEnabled=true,  sendFirst=true
     //   Always     → queueEnabled=true,  sendFirst=false
+    const dcp = destinationQueueValues(settings);
     const mode = !dcp.queueEnabled ? 'never' : (dcp.sendFirst ? 'failure' : 'always');
     const queueRadio = (value: any, label: any) => (
         <label className="check" key={value}>
             <input type="radio" name="dest-queue-mode" checked={mode === value}
                 onChange={() => {
-                    dcp.queueEnabled = value !== 'never';
-                    dcp.sendFirst = value === 'failure';
+                    settings.queueEnabled = value !== 'never';
+                    settings.sendFirst = value === 'failure';
                     markDirty(); bump();
                 }} />
             {label}
@@ -2056,7 +2063,7 @@ function DestinationSettings({ dcp, markDirty }: any) {
                     <div className="field">
                         <label>Advanced Queue Settings</label>
                         <div className="flex items-center gap-2.5 flex-wrap">
-                            <button className="btn" onClick={() => openAdvancedQueueSettings(dcp, markDirty, () => bump())}>
+                            <button className="btn" onClick={() => openAdvancedQueueSettings(settings, markDirty, () => bump())}>
                                 Advanced Queue Settings
                             </button>
                             <span className="text-text-faint">{advancedQueueSummary(dcp)}</span>
@@ -2065,12 +2072,12 @@ function DestinationSettings({ dcp, markDirty }: any) {
                     <div className="field">
                         <label>Validate Response</label>
                         {ynRadios('dest-validate-response', !!dcp.validateResponse,
-                            (v: any) => { dcp.validateResponse = v; markDirty(); bump(); })}
+                            (v: any) => { settings.validateResponse = v; markDirty(); bump(); })}
                     </div>
                     <div className="field">
                         <label>Reattach Attachments</label>
                         {ynRadios('dest-reattach-attachments', dcp.reattachAttachments !== false,
-                            (v: any) => { dcp.reattachAttachments = v; markDirty(); bump(); })}
+                            (v: any) => { settings.reattachAttachments = v; markDirty(); bump(); })}
                     </div>
                 </div>
             </div>
@@ -2085,7 +2092,8 @@ function DestEditor({ dest, channel, version, engineTypes, markDirty, syncRows }
     if (!dest) {
         return <div className="text-text-faint py-2.5 px-0.5">Select a destination to edit its settings</div>;
     }
-    const dcp = dest.properties && dest.properties.destinationConnectorProperties;
+    const savedSettings = dest.properties?.destinationConnectorProperties;
+    const dcp = oie.xStreamConnectorSettings(savedSettings);
     return (
         <>
             {/* Static header: connector type + wait-for on ONE compact line (Swing
@@ -2108,7 +2116,10 @@ function DestEditor({ dest, channel, version, engineTypes, markDirty, syncRows }
                     </div>
                 </div>
             </div>
-            {dcp && <DestinationSettings key={`${dest.metaDataId}:${panelRev}`} dcp={dcp} markDirty={markDirty} />}
+            {dcp && <DestinationSettings key={`${dest.metaDataId}:${panelRev}`} dcp={dcp} markDirty={() => {
+                if (savedSettings !== dcp) dest.properties.destinationConnectorProperties = dcp;
+                markDirty();
+            }} />}
             <ConnectorPanelHost connector={dest} mode="DESTINATION" channel={channel}
                 markDirty={markDirty} panelRev={panelRev} />
         </>
@@ -2150,10 +2161,8 @@ function MappingsRail({ onInsert, dragRef, mappings }: any) {
     );
 }
 
-function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef, destTasksRef, onTasksChange, gotoElements, initialDestinationId }: any) {
-    const mountedRef = useRef(true);
-    const importingRef = useRef(false);
-    useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef, destTasksRef, onTasksChange,
+    gotoElements, initialDestinationId, runConnectorImport }: any) {
     // Selection lives in the ref (execution-time reads); the state twin only
     // drives re-renders.
     const [, setSelectedIdState] = useState<any>(initialDestinationId ?? null);
@@ -2237,26 +2246,13 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
         refresh();
     }
 
-    async function importConnector() {
-        if (importingRef.current) return;
-        const isCurrent = channelSessionActive();
-        const active = () => isCurrent() && mountedRef.current && store.getState('editingChannel') === channel;
-        if (!active()) return;
-        importingRef.current = true;
-        try {
-            const file = await pickFile('.xml,.json');
-            if (!file || !active()) return;
-            const imported = await prepareConnectorImport(file.content, 'DESTINATION', version);
-            if (!active()) return;
+    function importConnector() {
+        return runConnectorImport('DESTINATION', (imported: any) => {
             const metaDataId = appendImportedDestination(channel, imported, type => importDataTypeDefaults(type, version));
             setSelectedId(metaDataId);
             markDirty();
             refresh();
-        } catch (error: any) {
-            if (active()) toast(`Import failed: ${error.message}`, 'error');
-        } finally {
-            importingRef.current = false;
-        }
+        });
     }
 
     async function exportConnector() {
@@ -2501,13 +2497,6 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
 
 /* ---- Scripts tab -------------------------------------------------------------- */
 
-const CHANNEL_SCRIPTS = [
-    { key: 'deployScript', label: 'Deploy', hint: 'Runs once when the channel is deployed', context: 'CHANNEL_DEPLOY' },
-    { key: 'undeployScript', label: 'Undeploy', hint: 'Runs once when the channel is undeployed', context: 'CHANNEL_UNDEPLOY' },
-    { key: 'preprocessingScript', label: 'Preprocessor', hint: 'Runs before every message is processed', context: 'CHANNEL_PREPROCESSOR' },
-    { key: 'postprocessingScript', label: 'Postprocessor', hint: 'Runs after every message is processed', context: 'CHANNEL_POSTPROCESSOR' }
-];
-
 function ScriptsTab({ channel, markDirty }: any) {
     const [current, setCurrent] = useState(CHANNEL_SCRIPTS[0]);
     const currentRef = useRef(current);
@@ -2610,11 +2599,16 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     const [activeTab, setActiveTabState] = useState<string>(setup.origin?.tab ?? 'Summary');
     const activeTabRef = useRef(activeTab);
     const mountedRef = useRef(true);
-    const sourceImportingRef = useRef(false);
-    useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+    const connectorImportRef = useRef<(() => boolean) | null>(null);
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => { mountedRef.current = false; connectorImportRef.current = null; };
+    }, []);
+    const isEditorActive = () => mountedRef.current && store.getState('editingChannel') === channel;
     const [sourceImportRevision, bumpSourceImportRevision] = useReducer((revision: number) => revision + 1, 0);
     const setActiveTab = (label: string) => {
         setup.origin = undefined;
+        if (label !== activeTabRef.current) connectorImportRef.current = null;
         activeTabRef.current = label;
         setActiveTabState(label);
         onTasksChange();
@@ -2670,28 +2664,33 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         return engineTypesPromiseRef.current;
     }, []);
 
-    async function importSourceConnector() {
-        if (sourceImportingRef.current) return;
-        const isCurrent = channelSessionActive();
-        const active = () => isCurrent() && mountedRef.current && activeTabRef.current === 'Source' && store.getState('editingChannel') === channel;
-        if (!active()) return;
-        sourceImportingRef.current = true;
+    async function runConnectorImport(mode: 'SOURCE' | 'DESTINATION', apply: (imported: any) => void) {
+        const tab = mode === 'SOURCE' ? 'Source' : 'Destinations';
+        const isCurrent = channelSessionActive(() => isEditorActive() && activeTabRef.current === tab);
+        if (!isCurrent() || connectorImportRef.current?.() || store.getState('editorSave')) return;
+        const active = (): boolean => connectorImportRef.current === active && isCurrent();
+        connectorImportRef.current = active;
         try {
             const file = await pickFile('.xml,.json');
             if (!file || !active()) return;
-            const imported = await prepareConnectorImport(file.content, 'SOURCE', version);
-            if (!active()) return;
+            const imported = await prepareConnectorImport(file.content, mode, version);
+            if (active()) apply(imported);
+        } catch (error: any) {
+            if (active()) toast(`Import failed: ${error.message}`, 'error');
+        } finally {
+            if (connectorImportRef.current === active) connectorImportRef.current = null;
+        }
+    }
+
+    function importSourceConnector() {
+        return runConnectorImport('SOURCE', imported => {
             imported.metaDataId = 0;
             alignDestinationTypes(channel, imported.transformer.outboundDataType, type => importDataTypeDefaults(type, version));
             channel.sourceConnector = imported;
             updateImportedAttachmentHandler(channel, imported.transformer.inboundDataType);
             bumpSourceImportRevision();
             markDirty();
-        } catch (error: any) {
-            if (active()) toast(`Import failed: ${error.message}`, 'error');
-        } finally {
-            sourceImportingRef.current = false;
-        }
+        });
     }
 
     /* ---- validation + save flow ---- */
@@ -2761,7 +2760,16 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         }
     }
 
-    function save() { return withEditorSave(saveUnlocked); }
+    function warnIfImportPending() {
+        if (!connectorImportRef.current?.()) return false;
+        toast('Wait for the connector import to finish, then try again.', 'warn');
+        return true;
+    }
+
+    async function save() {
+        if (!isEditorActive() || warnIfImportPending()) return false;
+        return withEditorSave(saveUnlocked);
+    }
 
     async function saveUnlocked() {
         const isCurrent = channelSessionActive();
@@ -2779,21 +2787,25 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
             return false;
         }
         clearFieldHighlights();
-        // Swing parity (Frame.checkChannelName, run from saveChanges): block the
-        // save on a too-long / illegal / duplicate channel name.
-        const nameError = await checkChannelName();
-        if (!isCurrent()) return false;
-        if (nameError) {
-            modal({ title: 'Cannot Save Channel', body: h('div', nameError), buttons: [{ label: 'OK' }] });
-            return false;
-        }
+        let nameValidated = false;
         try {
-            // Reconcile tag membership into the channel itself so the PUT attaches
-            // them (idempotent — survives a follow-up Deploy that re-saves).
-            await ensureTags(tagState, channel);
-            if (!isCurrent()) return false;
-            applyTagsToChannel(tagState, channel, version);
-            const saved = await persistChannelEdits(channel);
+            const saved = await persistChannelEdits(channel, async () => {
+                // Swing parity (Frame.checkChannelName, run from saveChanges): block the
+                // save on a too-long / illegal / duplicate channel name.
+                const nameError = await checkChannelName();
+                if (!isCurrent()) return false;
+                if (nameError) {
+                    modal({ title: 'Cannot Save Channel', body: h('div', nameError), buttons: [{ label: 'OK' }] });
+                    return false;
+                }
+                nameValidated = true;
+                // Reconcile tag membership into the channel itself so the PUT attaches
+                // them (idempotent — survives a follow-up Deploy that re-saves).
+                await ensureTags(tagState, channel);
+                if (!isCurrent()) return false;
+                applyTagsToChannel(tagState, channel, version);
+                return true;
+            });
             if (!isCurrent() || !saved) return false;
             store.setState('editingChannelDirty', false);
             notifyChannelSaved(channel);
@@ -2803,30 +2815,34 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
             return false;
         } finally {
             // Creation may succeed before a related dependency write fails.
-            if (isCurrent() && mountedRef.current) { onTasksChange(); bumpRev(); }
+            if (nameValidated && isCurrent() && mountedRef.current) { onTasksChange(); bumpRev(); }
         }
     }
 
     async function deploy() {
-        const isCurrent = channelSessionActive();
-        if (!isCurrent()) return;
+        const isCurrent = channelSessionActive(isEditorActive);
+        if (!isCurrent() || warnIfImportPending()) return;
+        const checkDisable = capturePendingChannelDisable(channel.id, isCurrent);
         // Match the Swing channel-view deploy (Frame.doDeployFromChannelView):
         // unsaved changes prompt to save-and-deploy; otherwise a plain confirm.
         if (isDirty()) {
             const confirmed = await confirmDialog('Deploy Channel',
                 `Save and deploy ${describeTargets('channel', [channel])}? Unsaved changes will be saved before deployment.`,
                 { okLabel: 'Save and Deploy' });
-            if (!isCurrent() || !confirmed) return;
+            if (!confirmed || !await checkDisable()) return;
             const saved = await save();
-            if (!isCurrent() || !saved || channelEditState(channel).savedAsInvalid) return;
+            if (!isCurrent() || !saved) return;
+            const state = channelEditState(channel);
+            if (state.savedAsInvalid || state.savedScriptIssue) return;
         } else {
-            if (warnIfChannelSavedAsInvalid(channel)) return;
+            if (warnIfChannelSavedAsInvalid(channel) || warnIfChannelDisabled(channel)) return;
             const confirmed = await confirmDialog('Deploy Channel', `Deploy ${describeTargets('channel', [channel])}?`, { okLabel: 'Deploy' });
             if (!isCurrent() || !confirmed) return;
         }
+        if (!isCurrent() || warnIfImportPending() || warnIfChannelDisabled(channel)) return;
         try {
-            await api.engine.deploy(channel.id);
-            if (!isCurrent()) return;
+            const deployed = await withEditorSave(async () => await checkDisable() && deploySavedChannel(channel.id, isCurrent), 'Deploying channel…');
+            if (!deployed || !isCurrent()) return;
             // Switch to the Dashboard to watch deployment (matches Swing).
             toast(`Deploying ${channel.name}`);
             router.navigate('/dashboard');
@@ -2855,19 +2871,17 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     // Validate Script (Swing) — real Rhino compile check of the four channel
     // scripts via the engine bridge.
     async function validateChannelScripts() {
-        const list = [
-            ['Deploy', channel.deployScript],
-            ['Undeploy', channel.undeployScript],
-            ['Preprocessor', channel.preprocessingScript],
-            ['Postprocessor', channel.postprocessingScript]
-        ];
-        for (const [label, code] of list) {
-            if (typeof code !== 'string' || !code.trim()) continue;
-            const result = await validateScript(code);
-            if (result.ok === null) { toast(result.message, 'warn'); return; }
-            if (result.ok === false) { toast(`${label} script — ${result.message}`, 'error'); return; }
-        }
-        toast('Channel scripts validated successfully');
+        let assertSession: () => void;
+        try { assertSession = captureEngineSession(); } catch { return; }
+        const scripts = channelScripts(channel);
+        try {
+            const result = await checkChannelScripts(scripts, assertSession);
+            if (!mountedRef.current || !channelScriptsMatch(channel, scripts)) return;
+            if (result.errors.length) toast(result.errors.join('\n'), 'error');
+            else if (result.unsupported) toast('Script validation unavailable because Web Support is not installed.', 'warn');
+            else if (result.unavailable.length) toast(result.unavailable.join('\n'), 'warn');
+            else toast('Channel scripts validated successfully');
+        } catch { /* the engine session ended */ }
     }
 
     async function exportChannel() {
@@ -2952,7 +2966,10 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
 
     /* ---- task surface ---- */
 
-    actionsRef.current = { save, validateConnector, validateChannelScripts, deploy, openDebugDeployModal: () => openDebugDeployModal(channel, save), exportChannel };
+    const debugDeploy = () => {
+        if (!warnIfImportPending()) openDebugDeployModal(channel, save, isEditorActive);
+    };
+    actionsRef.current = { save, validateConnector, validateChannelScripts, deploy, openDebugDeployModal: debugDeploy, exportChannel };
     apiRef.current = {
         taskState: () => ({
             dirty: isDirty(),
@@ -2961,7 +2978,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
         }),
         handlers: {
             save, validateConnector, deploy,
-            openDebugDeployModal: () => openDebugDeployModal(channel, save),
+            openDebugDeployModal: debugDeploy,
             exportChannel, backToChannels,
             gotoElements, withCount,
             sourceImport: importSourceConnector,
@@ -2992,7 +3009,8 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     } else if (activeTab === 'Destinations') {
         body = <DestinationsTab key="Destinations" channel={channel} version={version} engineTypes={engineTypes}
             markDirty={markDirty} actionsRef={actionsRef} destTasksRef={destTasksRef}
-            onTasksChange={onTasksChange} gotoElements={gotoElements} initialDestinationId={setup.origin?.destinationId} />;
+            onTasksChange={onTasksChange} gotoElements={gotoElements} initialDestinationId={setup.origin?.destinationId}
+            runConnectorImport={runConnectorImport} />;
     } else if (activeTab === 'Scripts') {
         body = <ScriptsTab key="Scripts" channel={channel} markDirty={markDirty} />;
     } else {

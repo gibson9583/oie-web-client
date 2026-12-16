@@ -1,5 +1,6 @@
-import { channelEditState, isNewChannelDraft, loadChannelForEdit } from '../../core/channel-save.js';
-import { persistChannelModel, confirmLibraryOverwrite, channelSessionActive, warnIfChannelSavedAsInvalid } from '../channel-persistence.js';
+import { channelEditState, isNewChannelDraft, loadChannelForEdit, metaDataColumns } from '../../core/channel-save.js';
+import { channelScripts } from '../channel-settings.js';
+import { persistChannelModel, confirmLibraryOverwrite, channelSessionActive, warnIfChannelSavedAsInvalid, isChannelDisabled, warnIfChannelDisabled, deploySavedChannel, capturePendingChannelDisable } from '../channel-persistence.js';
 import { withEditorSave } from '../save-lock.js';
 import { loadErrorMessage } from '../load-error.js';
 import { channelDependencyState, persistLibraryAssociations, persistChannelDependencies } from '../../core/channel-dependencies.js';
@@ -580,19 +581,20 @@ function handlingSummary(connector: any) {
 }
 
 const STATE_LABELS = { STARTED: 'Started', PAUSED: 'Paused', STOPPED: 'Stopped' };
-const STORAGE_LABELS = { DEVELOPMENT: 'Development', PRODUCTION: 'Production', RAW: 'Raw', METADATA: 'Metadata', DISABLED: 'Disabled' };
-const SCRIPT_LABELS = { deployScript: 'Deploy', undeployScript: 'Undeploy', preprocessingScript: 'Preprocessor', postprocessingScript: 'Postprocessor' };
+const STORAGE_LABELS: Record<string, string> = { DEVELOPMENT: 'Development', PRODUCTION: 'Production', RAW: 'Raw', METADATA: 'Metadata', DISABLED: 'Disabled' };
 
 function ReviewStep({ channel, inbound, outbound }: any) {
     const dests = oie.destinationsOf(channel);
     const label = (n: any) => (dataTypeList().find((t: any) => t.name === n) || {}).label || n;
     const p = channel.properties || {};
     const prune = (channel.exportData && channel.exportData.metadata && channel.exportData.metadata.pruningSettings) || {};
-    const scripts = Object.keys(SCRIPT_LABELS).filter((k: any) => String(channel[k] || '').trim());
-    const cols = ((p.metaDataColumns && (Array.isArray(p.metaDataColumns.metaDataColumn) ? p.metaDataColumns.metaDataColumn : (p.metaDataColumns.metaDataColumn ? [p.metaDataColumns.metaDataColumn] : []))) || []).filter((c: any) => c && c.name);
+    const storageMode = oie.channelMessageStorageMode(channel) ?? 'DEVELOPMENT';
+    const scripts = channelScripts(channel).filter(script => script.text.trim()).map(script => script.label);
+    const cols = metaDataColumns(channel).map(column => column?.name).filter(Boolean);
     const encFlags = [
         p.encryptData && 'content', p.encryptAttachments && 'attachments', p.encryptCustomMetaData && 'metadata'
     ].filter(Boolean);
+    const pruningProblems = oie.validateChannelPruning(channel);
     const pruneText = (prune.pruneMetaDataDays == null && prune.pruneContentDays == null)
         ? 'Stored indefinitely'
         : `Metadata ${prune.pruneMetaDataDays == null ? 'kept' : prune.pruneMetaDataDays + ' days'} · Content ${prune.pruneContentDays == null ? 'with metadata' : prune.pruneContentDays + ' days'}`;
@@ -606,12 +608,12 @@ function ReviewStep({ channel, inbound, outbound }: any) {
                 <ReviewLine label="Data types" value={`${label(inbound)} → ${label(outbound)}`} />
                 <ReviewLine label="Initial state" value={(STATE_LABELS as any)[p.initialState] || 'Started'} />
                 <ReviewLine label="Message storage" value={
-                    <span>{(STORAGE_LABELS as any)[p.messageStorageMode] || 'Development'}{encFlags.length ? <span className="hint"> · encrypting {encFlags.join(', ')}</span> : null}</span>} />
-                <ReviewLine label="Pruning" value={pruneText} />
+                    <span>{STORAGE_LABELS[storageMode] || 'Development'}{encFlags.length ? <span className="hint"> · encrypting {encFlags.join(', ')}</span> : null}</span>} />
+                <ReviewLine label="Pruning" value={pruningProblems.length ? <span className="text-err">{pruningProblems.join(' ')}</span> : pruneText} />
                 {attType && attType !== 'None' ? <ReviewLine label="Attachments" value={attType} /> : null}
                 {tags.length ? <ReviewLine label="Tags" value={tags.join(', ')} /> : null}
-                {cols.length ? <ReviewLine label="Metadata columns" value={cols.map((c: any) => c.name).join(', ')} /> : null}
-                <ReviewLine label="Scripts" value={scripts.length ? scripts.map((k: any) => (SCRIPT_LABELS as any)[k]).join(', ') : 'None'} />
+                {cols.length ? <ReviewLine label="Metadata columns" value={cols.join(', ')} /> : null}
+                <ReviewLine label="Scripts" value={scripts.length ? scripts.join(', ') : 'None'} />
                 <ReviewLine label="Source" value={<div><div>{channel.sourceConnector.transportName}</div><div className="hint">{dtSummary(channel.sourceConnector, label)} · {handlingSummary(channel.sourceConnector)}</div></div>} />
                 <ReviewLine label={`Destinations (${dests.length})`} value={
                     <div className="flex flex-col gap-2">
@@ -675,6 +677,9 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
     const [saving, setSaving] = useState(false);
     const [deploying, setDeploying] = useState(false);
     const actionRef = useRef(false);
+    const mountedRef = useRef(true);
+    useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+    const isEditorActive = () => mountedRef.current && store.getState('editingChannel') === channel;
     const [stageFailure, setStageFailure] = useState<{ stage: string; message: string } | null>(null);
     const pendingDependencies = channelDependencyState(channel);
     const libStateRef = pendingDependencies.libraries;
@@ -748,8 +753,15 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
     function stepProblems(i: any) {
         const name = STEPS[i];
         if (name === 'Basics') return nameError() ? [nameError()] : [];
+        if (name === 'Channel Options') return [...oie.validateChannelStorageQueues(channel), ...oie.validateChannelPruning(channel)];
         if (name === 'Source') return connectorProblems(channel.sourceConnector, 'SOURCE', 'Source');
-        if (name === 'Destinations') return oie.destinationsOf(channel).flatMap((d: any) => connectorProblems(d, 'DESTINATION', d.name || 'Destination'));
+        if (name === 'Destinations') {
+            const destinations = oie.destinationsOf(channel);
+            return [
+                ...oie.validateChannelDestinations(destinations),
+                ...destinations.flatMap(d => connectorProblems(d, 'DESTINATION', d.name || 'Destination'))
+            ];
+        }
         return [];
     }
     // First step (by index) with a problem — used to jump the user there on Create.
@@ -821,8 +833,9 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
     function saveChannel(deploy: any) { return withEditorSave(() => saveChannelUnlocked(deploy)); }
 
     async function saveChannelUnlocked(deploy: any) {
-        const isCurrent = channelSessionActive();
+        const isCurrent = channelSessionActive(isEditorActive);
         if (!isCurrent()) return false;
+        const checkDisable = deploy ? capturePendingChannelDisable(channel.id, isCurrent) : undefined;
         const probs = allProblems();
         if (probs.length) {
             const s = firstProblemStep();
@@ -833,6 +846,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
         let stage = 'channel';
         setStageFailure(null);
         try {
+            if (checkDisable && !await checkDisable()) return false;
             const saved = await persistChannelModel(channel);
             if (!isCurrent() || !saved) return false;
             stage = 'code template libraries';
@@ -847,10 +861,9 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
             dirtyRef.current = false;
             store.setState('editingChannelDirty', false);
             if (warnIfChannelSavedAsInvalid(channel)) return true;
-            if (deploy) {
+            if (checkDisable && !editState.savedScriptIssue && !warnIfChannelDisabled(channel)) {
                 stage = 'deployment';
-                await api.engine.deploy(channel.id);
-                if (!isCurrent()) return false;
+                if (!await checkDisable() || !await deploySavedChannel(channel.id, isCurrent)) return false;
             }
             return true;
         } catch (e: any) {
@@ -873,7 +886,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
     const busy = saving || deploying;
     const deployLabel = stageFailure?.stage === 'deployment' ? 'Retry Deploy' : 'Deploy';
     async function finish(deploy: any) {
-        const isCurrent = channelSessionActive();
+        const isCurrent = channelSessionActive(isEditorActive);
         if (!isCurrent()) return;
         if (actionRef.current || store.getState('editorSave')) return;
         actionRef.current = true;
@@ -883,7 +896,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
             const saved = await saveChannel(deploy);
             if (!isCurrent() || !saved) return;
             store.setState('navGuard', null);
-            if (editState.savedAsInvalid) {
+            if (editState.savedAsInvalid || (deploy && (editState.savedScriptIssue || isChannelDisabled(channel)))) {
                 router.navigate('/channels');
                 return;
             }
@@ -898,15 +911,15 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
 
     // Retrying a failed deployment must not repeat accepted persistence stages.
     async function deployOnly() {
-        const isCurrent = channelSessionActive();
+        const isCurrent = channelSessionActive(isEditorActive);
         if (!isCurrent()) return;
         if (actionRef.current || store.getState('editorSave')) return;
         actionRef.current = true;
         setDeploying(true);
         try {
             const ok = await withEditorSave(async () => {
-                await api.engine.deploy(channel.id);
-                return isCurrent();
+                if (!isCurrent() || warnIfChannelSavedAsInvalid(channel) || warnIfChannelDisabled(channel)) return false;
+                return deploySavedChannel(channel.id, isCurrent);
             }, 'Deploying channel…');
             if (!isCurrent() || !ok) return;
             setStageFailure(null);
