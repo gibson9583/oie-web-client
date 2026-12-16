@@ -1,5 +1,5 @@
 import { channelEditState, isNewChannelDraft, loadChannelForEdit, metaDataColumns } from '../../core/channel-save.js';
-import { channelScripts } from '../channel-script-validation.js';
+import { channelScripts } from '../channel-settings.js';
 import { persistChannelModel, confirmLibraryOverwrite, channelSessionActive, warnIfChannelSavedAsInvalid, isChannelDisabled, warnIfChannelDisabled, deploySavedChannel } from '../channel-persistence.js';
 import { withEditorSave } from '../save-lock.js';
 import { loadErrorMessage } from '../load-error.js';

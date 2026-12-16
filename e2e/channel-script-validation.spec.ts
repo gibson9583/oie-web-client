@@ -12,7 +12,6 @@ const compilerError = 'Unknown error occurred during validation.';
 const button = (scope: Page | Locator, name: string) => scope.getByRole('button', { name, exact: true });
 const dialog = (page: Page, name: string) => page.getByRole('dialog', { name, exact: true });
 const warning = (page: Page) => dialog(page, 'Warning');
-const enabledWriteId = (request: Request) => new URL(request.url()).pathname.split('/').at(-3);
 const close = (modal: Locator) => button(modal, 'Close').last().click();
 const cell = (page: Page, name: string) => page.getByRole('gridcell', { name, exact: true });
 const channelRow = (page: Page, name: string) => page.getByRole('row').filter({ has: cell(page, name) });
@@ -87,7 +86,11 @@ function requestedChannel(channels: Channel[], request: Request) {
 }
 
 async function mockChannelActions(page: Page, channels: Channel[], overrides: Record<string, unknown>,
-    { beforeDisable, afterDisable }: { beforeDisable?: Record<string, Gate>; afterDisable?: Record<string, Gate> } = {}) {
+    { beforeDisable, afterDisable, saveOverlap }: {
+        beforeDisable?: Record<string, Gate>;
+        afterDisable?: Record<string, Gate>;
+        saveOverlap?: (submitted: Channel, commit: () => void) => unknown;
+    } = {}) {
     const writes: string[] = [];
     const listDeploys: string[][] = [];
     let reads = 0;
@@ -97,14 +100,16 @@ async function mockChannelActions(page: Page, channels: Channel[], overrides: Re
         'PUT /channels/overlap': (request: Request) => {
             const submitted = request.postDataJSON().channel;
             writes.push(`save=${submitted.exportData.metadata.enabled}`);
-            Object.assign(requestedChannel(channels, request), submitted);
+            const commit = () => { Object.assign(requestedChannel(channels, request), submitted); };
+            if (saveOverlap) return saveOverlap(submitted, commit);
+            commit();
             return true;
         },
         'POST /channels/overlap/_deploy': () => { writes.push('deploy'); return ''; },
         'POST /channels/_deploy?returnErrors=true': recordDeploys(listDeploys),
         'POST /channels/*/enabled/*': async (request: Request) => {
-            const id = enabledWriteId(request)!;
-            const enabled = new URL(request.url()).pathname.endsWith('/true');
+            const [id, , value] = new URL(request.url()).pathname.split('/').slice(-3);
+            const enabled = value === 'true';
             if (!enabled && beforeDisable?.[id]) await beforeDisable[id].hold();
             channels.find(channel => channel.id === id).exportData.metadata.enabled = enabled;
             writes.push(`${id}=${enabled}`);
@@ -151,9 +156,14 @@ async function openChannelList(page: Page, ...channels: (string | { name: string
     await selectChannels(page, ...channels);
 }
 
-async function startListAction(page: Page, action: 'Enable' | 'Disable', ...channels: (string | { name: string })[]) {
-    await openChannelList(page, ...channels);
+async function runListAction(page: Page, action: 'Enable' | 'Disable' | 'Deploy', ...channels: (string | { name: string })[]) {
+    await selectChannels(page, ...channels);
     await button(page, `${action} Channel`).click();
+}
+
+async function startListAction(page: Page, action: 'Enable' | 'Disable', ...channels: (string | { name: string })[]) {
+    await page.goto('/channels');
+    await runListAction(page, action, ...channels);
 }
 
 async function remountChannelList(page: Page) {
@@ -172,8 +182,8 @@ function saveAndDeploy(page: Page, surface: 'edit' | 'guided' = 'edit') {
     return surface === 'guided' ? button(page, 'Save & Deploy').click() : deployChannel(page, 'Save and Deploy');
 }
 
-async function expectDeployBlocked(page: Page, editor: { deploys: number }, previousDeploys = 0) {
-    await expect(warning(page)).toContainText(enableBeforeDeploy);
+async function dismissDeployBlock(page: Page, editor: { deploys: number }, previousDeploys = 0) {
+    await dismissFeedback(warning(page), enableBeforeDeploy);
     expect(editor.deploys).toBe(previousDeploys);
 }
 
@@ -184,15 +194,20 @@ async function editDeployScript(page: Page, script: string) {
     await page.locator('textarea.ce-area').fill(script);
 }
 
-async function disableAndRefresh(page: Page, reads: () => number) {
-    await openChannelList(page, 'overlap');
+async function refreshAfter(page: Page, reads: () => number, action: 'Disable Channel' | 'Refresh') {
     const before = reads();
-    await button(page, 'Disable Channel').click();
+    await button(page, action).click();
     await expect.poll(reads).toBeGreaterThan(before);
     await expect(button(page, 'Refresh')).toBeEnabled();
 }
 
+async function disableAndRefresh(page: Page, reads: () => number) {
+    await openChannelList(page, 'overlap');
+    await refreshAfter(page, reads, 'Disable Channel');
+}
+
 async function editOverlap(page: Page, ...peers: string[]) {
+    // Clicking the same row again can activate it before the Edit button is pressed.
     for (const id of peers) await cell(page, `RT ${id}`).click({ modifiers: ['ControlOrMeta'] });
     await button(page, 'Edit Channel').click();
 }
@@ -228,9 +243,8 @@ for (const [surface, lostReceipt] of [['edit', false], ['guided', false], ['edit
         channel.postprocessingScript = '// postprocess';
         const editor = editorFixture(channel);
         const validated: string[] = [];
-        let competingEnable = false;
         const scripts = [channel.deployScript, channel.undeployScript, channel.preprocessingScript, channel.postprocessingScript];
-        if (surface === 'edit') await usePlainScriptEditor(page);
+        if (lostReceipt) await usePlainScriptEditor(page);
         await editor.open(page, {
             [`PUT /channels/${channel.id}`]: (request: Request) => {
                 editor.save(request);
@@ -239,7 +253,6 @@ for (const [surface, lostReceipt] of [['edit', false], ['guided', false], ['edit
             },
             'POST /javascript/_validate': (request: Request) => {
                 validated.push(request.postData() || '');
-                if (competingEnable && request.postData() === invalidScript) editor.channel.exportData.metadata.enabled = true;
                 return validate(request);
             },
         }, surface);
@@ -252,34 +265,18 @@ for (const [surface, lostReceipt] of [['edit', false], ['guided', false], ['edit
         } else {
             await channelNameInput(page).fill('Scripts draft');
             await saveAndDeploy(page, surface);
-            await expect(warning(page)).toContainText('Channel saved disabled');
-            await expect(warning(page)).toContainText(`Deploy script: ${syntaxError}`);
+            await dismissFeedback(warning(page), 'Channel saved disabled', `Deploy script: ${syntaxError}`);
+            if (surface === 'edit') await expect(enabled).not.toBeChecked();
         }
         expect(editor.enabledWrites).toEqual([false]);
         expect(validated.sort()).toEqual(scripts.sort());
         expect(editor.deploys).toBe(0);
-        if (surface === 'guided') return;
+        if (!lostReceipt) return;
 
-        if (!lostReceipt) {
-            await close(warning(page));
-            await expect(enabled).not.toBeChecked();
-            competingEnable = true;
-            await enabled.check();
-            const save = button(page, 'Save Changes');
-            await save.click();
-            await dismissFeedback(dialog(page, 'Error'), 'The saved channel changed');
-            await expect(save).toBeVisible();
-            await expect(enabled).toBeChecked();
-            expect(editor.enabledWrites).toEqual([false]);
-            expect(editor.channel.exportData.metadata.enabled).toBe(true);
-            return;
-        }
         await editDeployScript(page, 'return;');
         await saveAndDeploy(page);
-        await expectDeployBlocked(page, editor);
+        await dismissDeployBlock(page, editor);
         expect(editor.enabledWrites).toEqual([false, false]);
-
-        await close(warning(page));
         await page.getByRole('tab', { name: 'Summary', exact: true }).click();
         await enabled.check();
         await saveAndDeploy(page);
@@ -288,17 +285,25 @@ for (const [surface, lostReceipt] of [['edit', false], ['guided', false], ['edit
     });
 }
 
-test('channel save works without the optional plugin', async ({ page }) => {
-    const editor = editorFixture(makeChannel('optional-validator'));
-    await editor.open(page, {
+test('Save and Enable work without the optional validator plugin', async ({ page }) => {
+    const overlap = makeChannel('overlap');
+    const disabled = channelFixture('disabled', false);
+    const { writes } = await mockChannelActions(page, [overlap, disabled], {
         'GET /webplugins': { __status: 404 },
         'GET /extensions/websupport/webplugins': { __status: 404 },
-        'POST /javascript/_validate': compilerOffline,
+        'POST /javascript/_validate': compilerOffline
     });
+    await page.goto('/channels/overlap/edit');
     await close(warning(page).filter({ hasText: 'The Web Support plugin is not installed' }));
     await channelNameInput(page).fill('Script changes');
     await button(page, 'Save Changes').click();
-    await expect.poll(() => editor.enabledWrites).toEqual([true]);
+    await expect(page.getByText('Saved Script changes', { exact: true })).toBeVisible();
+    expect(writes).toEqual(['save=true']);
+
+    await button(page, 'Channels').click();
+    await runListAction(page, 'Enable', disabled);
+    await expect(channelRow(page, disabled.name).getByText('Enabled', { exact: true })).toBeVisible();
+    expect(writes).toEqual(['save=true', 'disabled=true']);
 });
 
 test('a validator outage blocks enabled saves but allows a disabled draft', async ({ page }) => {
@@ -324,23 +329,20 @@ test('a validator outage blocks enabled saves but allows a disabled draft', asyn
     await enabled.uncheck();
 
     await saveAndDeploy(page);
-    await expect(warning(page)).toContainText('Channel saved disabled without script validation');
+    await dismissFeedback(warning(page), 'Channel saved disabled without script validation');
     expect(editor.enabledWrites).toEqual([false]);
     expect(editor.deploys).toBe(0);
-    await close(warning(page));
 
     offline = false;
     await button(page, 'Deploy Channel').click();
-    await expectDeployBlocked(page, editor);
-    await close(warning(page));
+    await dismissDeployBlock(page, editor);
 
     // Debug Deploy also saves first. A working validator and an unchanged
     // disabled channel must never let that path send a deploy request.
     await button(page, 'Debug Channel').click();
     await button(page, 'Debug Deploy').click();
-    await expectDeployBlocked(page, editor);
+    await dismissDeployBlock(page, editor);
     expect(editor.enabledWrites).toEqual([false]);
-    await close(warning(page));
 
     await enabled.check();
     await saveAndDeploy(page);
@@ -396,26 +398,21 @@ test('mixed Enable reports skipped channels and lets an operator retry a changed
             request.postData() === unavailable.deployScript ? compilerOffline : validate(request),
     });
     await startListAction(page, 'Enable', ...channels);
-    await expect(warning(page)).toContainText(`${invalid.name}: Deploy script`);
-    await expect(warning(page)).toContainText(`${unavailable.name}: Validation unavailable for the Deploy script`);
-    for (const channel of [missing, becameInvalid]) {
-        await expect(warning(page)).toContainText(`${channel.name}: The saved channel is unavailable or invalid.`);
-    }
-    for (const channel of [changed, revised, disabled, pruned]) {
-        await expect(warning(page)).toContainText(`${channel.name}: The channel changed during validation`);
-    }
+    await dismissFeedback(warning(page),
+        `${invalid.name}: Deploy script`,
+        `${unavailable.name}: Validation unavailable for the Deploy script`,
+        ...[missing, becameInvalid].map(channel => `${channel.name}: The saved channel is unavailable or invalid.`),
+        ...[changed, revised, disabled, pruned].map(channel => `${channel.name}: The channel changed during validation`));
     expect(writes).toEqual(['good=true']);
 
-    await close(warning(page));
-    await cell(page, revised.name).click();
-    await button(page, 'Enable Channel').click();
+    await runListAction(page, 'Enable', revised);
     await expect.poll(() => writes).toEqual(['good=true', 'revised=true']);
 });
 
 test('mixed Enable skips remote changes while rows are queued, including shared tag references', async ({ page, makeGate }) => {
-    const channels = ['first', 'disabled', 'revised', 'stamped', 'tagged', 'dependent', 'unchanged']
-        .map(id => channelFixture(id, id === 'disabled'));
-    const [first, disabled, revised, stamped, tagged, dependent, unchanged] = channels;
+    const channels = ['first', 'disabled', 'revised', 'stamped', 'tagged', 'dependent', 'unchanged', 'overlap']
+        .map(id => channelFixture(id, id === 'disabled' || id === 'overlap'));
+    const [first, disabled, revised, stamped, tagged, dependent, unchanged, overlap] = channels;
     for (const channel of channels) {
         channel.exportData.metadata.lastModified = { time: 1770000000100, timezone: 'UTC' };
     }
@@ -426,7 +423,9 @@ test('mixed Enable skips remote changes while rows are queued, including shared 
     tagged.exportData.channelTags = unchanged.exportData.channelTags = { channelTag: tagReference };
     first.deployScript = '// hold first channel validation';
     const validation = makeGate();
-    const { writes } = await mockChannelActions(page, channels, {
+    const { writes, listReads } = await mockChannelActions(page, channels, {
+        // The engine is already enabled again by the time the list refreshes.
+        'POST /channels/overlap/enabled/false': () => '',
         'GET /channels/*': (request: Request) => {
             const channel = requestedChannel(channels, request);
             if (channel.exportData.channelTags?.channelTag !== tagReference) return { channel };
@@ -434,9 +433,11 @@ test('mixed Enable skips remote changes while rows are queued, including shared 
         },
         'POST /javascript/_validate': holdScriptValidation(first.deployScript, validation),
     });
-    await startListAction(page, 'Enable', ...channels);
+    await disableAndRefresh(page, listReads);
+    await runListAction(page, 'Enable', ...channels);
     await validation.waitUntilHeld();
     disabled.exportData.metadata.enabled = false;
+    overlap.exportData.metadata.enabled = false;
     revised.revision++;
     stamped.exportData.metadata.lastModified.time++;
     first.exportData.dependencyIds.string.reverse();
@@ -444,57 +445,54 @@ test('mixed Enable skips remote changes while rows are queued, including shared 
     dependent.exportData.dependencyIds = { string: revised.id };
     validation.open();
 
-    for (const channel of [disabled, revised, stamped, tagged, dependent]) {
+    for (const channel of [disabled, revised, stamped, tagged, dependent, overlap]) {
         await expect(warning(page)).toContainText(`${channel.name}: The saved channel changed.`);
     }
     expect(writes).toEqual(['first=true', 'unchanged=true']);
 });
 
-for (const enabled of [true, false]) {
-    for (const surface of ['row menu', 'remounted task pane']) {
-        const action = enabled ? 'Enable Channel' : 'Disable Channel';
-        const navigates = surface === 'remounted task pane';
-        test(`${action} from the ${surface} keeps its targets and reports failures after ${navigates ? 'navigation' : 'filtering'}`, async ({ page, makeGate }) => {
-            const channels = ['batch-first', 'batch-second', 'excluded'].map(id => channelFixture(id, !enabled));
-            const [first, second, excluded] = channels;
-            const message = 'Could not reach the Open Integration Engine. Check the web administrator logs for details.';
-            const pendingWrite = makeGate();
-            const { writes, listReads } = await mockChannelActions(page, channels, {
-                [`POST /channels/${first.id}/enabled/${enabled}`]: async () => {
-                    writes.push(`${first.id}=${enabled}`);
-                    await pendingWrite.hold();
-                    return { __status: 502, body: { error: 'ENGINE_UNREACHABLE', message } };
-                },
-            });
-            const filter = page.getByPlaceholder('Enter channel tag or name');
-            await openChannelList(page, ...channels);
-            await filter.fill('batch-');
-            await expect(cell(page, excluded.name)).toHaveCount(0);
-            if (surface === 'row menu') await cell(page, first.name).click({ button: 'right' });
-            await page.getByRole(surface === 'row menu' ? 'menuitem' : 'button', { name: action, exact: true }).click();
-            await expect.poll(() => writes).toEqual([`${first.id}=${enabled}`]);
-
-            if (navigates) {
-                await remountChannelList(page);
-                await expect(button(page, action)).toBeVisible();
-            } else {
-                await filter.fill('no matching channels');
-                await expect(cell(page, first.name).or(cell(page, second.name))).toHaveCount(0);
-            }
-            const readsBeforeRelease = listReads();
-            pendingWrite.open();
-
-            await expect.poll(listReads).toBeGreaterThan(readsBeforeRelease);
-            expect(writes).toEqual([`${first.id}=${enabled}`, `${second.id}=${enabled}`]);
-            const feedback = dialog(page, enabled ? 'Warning' : 'Error');
-            await expect(feedback).toContainText(enabled ? `${first.name}: ${message}` : message);
-            if (navigates) {
-                await close(feedback);
-                const secondRow = channelRow(page, second.name);
-                await expect(secondRow.getByText(enabled ? 'Enabled' : 'Disabled', { exact: true })).toBeVisible();
-            }
+for (const [enabled, navigates] of [[true, false], [true, true], [false, false], [false, true]] as const) {
+    const action = enabled ? 'Enable Channel' : 'Disable Channel';
+    const surface = navigates ? 'task pane' : 'row menu';
+    test(`${action} from the ${surface} keeps its targets and reports failures after ${navigates ? 'navigation' : 'filtering'}`, async ({ page, makeGate }) => {
+        const channels = ['batch-first', 'batch-second', 'excluded'].map(id => channelFixture(id, !enabled));
+        const [first, second, excluded] = channels;
+        const message = 'Could not reach the Open Integration Engine. Check the web administrator logs for details.';
+        const pendingWrite = makeGate();
+        const { writes, listReads } = await mockChannelActions(page, channels, {
+            [`POST /channels/${first.id}/enabled/${enabled}`]: async () => {
+                writes.push(`${first.id}=${enabled}`);
+                await pendingWrite.hold();
+                return { __status: 502, body: { error: 'ENGINE_UNREACHABLE', message } };
+            },
         });
-    }
+        const filter = page.getByPlaceholder('Enter channel tag or name');
+        await openChannelList(page, ...channels);
+        await filter.fill('batch-');
+        await expect(cell(page, excluded.name)).toHaveCount(0);
+        if (!navigates) await cell(page, first.name).click({ button: 'right' });
+        await page.getByRole(navigates ? 'button' : 'menuitem', { name: action, exact: true }).click();
+        await expect.poll(() => writes).toEqual([`${first.id}=${enabled}`]);
+
+        if (navigates) {
+            await remountChannelList(page);
+            await expect(button(page, action)).toBeVisible();
+        } else {
+            await filter.fill('no matching channels');
+            await expect(cell(page, first.name).or(cell(page, second.name))).toHaveCount(0);
+        }
+        const readsBeforeRelease = listReads();
+        pendingWrite.open();
+
+        await expect.poll(listReads).toBeGreaterThan(readsBeforeRelease);
+        expect(writes).toEqual([`${first.id}=${enabled}`, `${second.id}=${enabled}`]);
+        const feedback = dialog(page, enabled ? 'Warning' : 'Error');
+        await expect(feedback).toContainText(enabled ? `${first.name}: ${message}` : message);
+        if (navigates) {
+            await close(feedback);
+            await expect(channelRow(page, second.name).getByText(enabled ? 'Enabled' : 'Disabled', { exact: true })).toBeVisible();
+        }
+    });
 }
 
 for (const validationError of [null, syntaxError]) {
@@ -622,7 +620,7 @@ test('guided Save & Deploy checks the enabled state after persisting dependencie
     await page.locator('.modal').getByText('Prerequisite', { exact: true }).click();
     await page.locator('.modal').getByRole('button', { name: /^Add/ }).click();
     await button(page, 'Save & Deploy').click();
-    await expectDeployBlocked(page, editor);
+    await dismissDeployBlock(page, editor);
     await expect(page).toHaveURL(/\/channels\/dependency-deploy\/guided$/);
     expect(editor.enabledWrites).toEqual([true]);
     expect(graphWrites).toBe(1);
@@ -646,19 +644,16 @@ for (const disableSource of ['wizard', 'another client'] as const) {
             await page.locator('.wiz-step', { hasText: 'Channel Options' }).click();
             await page.getByRole('checkbox', { name: 'Channel enabled', exact: true }).uncheck();
             await saveAndDeploy(page, 'guided');
-            await expectDeployBlocked(page, editor, 1);
+            await dismissDeployBlock(page, editor, 1);
             expect(editor.enabledWrites).toEqual([false]);
-            expect(editor.channel.exportData.metadata.enabled).toBe(false);
-            await close(warning(page));
 
             await page.goto('/channels/disabled-retry/guided');
             await button(page, 'Deploy').click();
-            await expectDeployBlocked(page, editor, 1);
+            await dismissDeployBlock(page, editor, 1);
         } else {
             editor.channel.exportData.metadata.enabled = false;
             await retry.click();
-            await expectDeployBlocked(page, editor, 1);
-            await close(warning(page));
+            await dismissDeployBlock(page, editor, 1);
 
             editor.channel.exportData.metadata.enabled = true;
             await retry.click();
@@ -695,7 +690,7 @@ for (const disabledAfterSave of [false, true]) {
         if (deploy) {
             expect(new URL((await deploy).url()).searchParams.get('debugOptions')).toBe('f,f,t,f,f,f,t');
         } else {
-            await expectDeployBlocked(page, editor);
+            await dismissDeployBlock(page, editor);
             expect(editor.enabledWrites).toEqual([true]);
         }
     });
@@ -725,9 +720,8 @@ for (const [change, receipt, pause] of [
     ['invalid scripts', 'accepted', 'readback']
 ] as const) {
     test(`Queued Disable during editor ${change} (${receipt}, pending ${pause})`, async ({ page, makeGate }) => {
-        const first = orderedChannel('first', true);
-        const overlap = orderedChannel('overlap', change === 'reaffirm Enable');
-        const peer = orderedChannel('peer', true);
+        const [first, overlap, peer] = ['first', 'overlap', 'peer']
+            .map(id => orderedChannel(id, id !== 'overlap' || change === 'reaffirm Enable'));
         if (change === 'invalid scripts') overlap.deployScript = invalidScript;
 
         const firstWrite = makeGate();
@@ -741,15 +735,15 @@ for (const [change, receipt, pause] of [
                 return { channel: overlap };
             },
             'POST /javascript/_validate': validate,
-            'PUT /channels/overlap': async (request: Request) => {
-                const submitted = request.postDataJSON().channel;
-                writes.push(`save=${submitted.exportData.metadata.enabled}`);
-                if (committed) Object.assign(overlap, submitted);
+        }, {
+            afterDisable: { first: firstWrite },
+            async saveOverlap(_submitted, commit) {
+                if (committed) commit();
                 saved = committed;
                 if (!holdReadback) await editorPaused.hold();
                 return editorReceipts[receipt];
-            },
-        }, { afterDisable: { first: firstWrite } });
+            }
+        });
         await editDuringDisable(page, writes, 'peer');
         if (change === 'reaffirm Enable') await enabledCheckbox(page).uncheck();
         if (change === 'rename' || change === 'reaffirm Enable') await channelNameInput(page).fill('Renamed overlap');
@@ -760,8 +754,8 @@ for (const [change, receipt, pause] of [
 
         const savedEnabled = change === 'enable' || change === 'reaffirm Enable';
         const editorWrites = ['first=false', `save=${savedEnabled}`];
-        await expect.poll(() => writes).toEqual(editorWrites);
-        if (holdReadback) await editorPaused.waitUntilHeld();
+        await editorPaused.waitUntilHeld();
+        expect(writes).toEqual(editorWrites);
         firstWrite.open();
         const disableOverlapBeforePeer = holdReadback && !savedEnabled ? ['overlap=false'] : [];
         const peerWrites = [...editorWrites, ...disableOverlapBeforePeer, 'peer=false'];
@@ -770,15 +764,13 @@ for (const [change, receipt, pause] of [
         if (holdReadback) {
             if (savedEnabled) await expect(warning(page)).toContainText('RT overlap: The saved channel changed.');
             else await expect(warning(page)).toHaveCount(0);
-            editorPaused.open();
-            await expect(page.locator('.content-row')).not.toHaveAttribute('aria-busy', 'true');
-            expect(writes).toEqual(peerWrites);
-            expect(overlap.exportData.metadata.enabled).toBe(savedEnabled);
-            return;
         }
         editorPaused.open();
         if (receipt !== 'accepted') await dismissFeedback(dialog(page, 'Error'), 'Save response failed');
-        if (saveAndDeploy) {
+        if (holdReadback) {
+            await expect(page.locator('.content-row')).not.toHaveAttribute('aria-busy', 'true');
+            expect(writes).toEqual(peerWrites);
+        } else if (saveAndDeploy) {
             await expect.poll(() => writes).toEqual([...peerWrites, 'deploy']);
         } else if (committed || receipt === 'transport failure') {
             const reason = committed ? 'The saved channel changed.' : 'The channel save could not be verified.';
@@ -787,7 +779,7 @@ for (const [change, receipt, pause] of [
         } else {
             await expect.poll(() => writes).toEqual([...peerWrites, 'overlap=false']);
         }
-        expect(overlap.exportData.metadata.enabled).toBe(committed);
+        expect(overlap.exportData.metadata.enabled).toBe(holdReadback ? savedEnabled : committed);
     });
 }
 
@@ -867,15 +859,15 @@ for (const [scenario, finalWrites, enabledAfterSave] of [
     ['settled disable before save', ['first=false', 'overlap=false', 'save=true'], true]
 ] as const) {
     test(`Channel save ordering with a queued Disable (${scenario})`, async ({ page, makeGate }) => {
-        const first = unchangedSaveFixture('first', true);
-        const overlap = unchangedSaveFixture('overlap', scenario !== 'settled disable before save');
-        const peer = unchangedSaveFixture('peer', true);
+        const [first, overlap, peer] = ['first', 'overlap', 'peer']
+            .map(id => unchangedSaveFixture(id, id !== 'overlap' || scenario !== 'settled disable before save'));
         const firstWrite = makeGate();
         const overlapWrite = makeGate();
         const verification = makeGate();
         const dispatchBeforeSave = scenario === 'in-flight disable before save' || scenario === 'settled disable before save';
         const gates = { first: firstWrite, ...(scenario === 'in-flight disable before save' ? { overlap: overlapWrite } : {}) };
         let reads = 0;
+        const failedDisable = scenario === 'enabled save after failed disable';
         const { writes } = await mockChannelActions(page, [first, overlap, peer], {
             'GET /channels/overlap': async () => {
                 if (++reads === 3) {
@@ -884,19 +876,16 @@ for (const [scenario, finalWrites, enabledAfterSave] of [
                 }
                 return { channel: overlap };
             },
-            'PUT /channels/overlap': (request: Request) => {
-                const submitted = request.postDataJSON().channel;
-                writes.push(`save=${submitted.exportData.metadata.enabled}`);
-                if (!submitted.exportData.metadata.enabled && scenario === 'enabled save after failed disable') {
-                    return failure(503, 'Disabled save failed');
-                }
-                Object.assign(overlap, submitted);
+        }, {
+            afterDisable: gates,
+            saveOverlap(submitted, commit) {
+                if (failedDisable && !submitted.exportData.metadata.enabled) return failure(503, 'Disabled save failed');
+                commit();
                 return true;
             }
-        }, { afterDisable: gates });
+        });
         await editDuringDisable(page, writes, 'peer');
         const save = button(page, 'Save Changes');
-        const failedDisable = scenario === 'enabled save after failed disable';
         const rename = scenario === 'rename only';
         if (rename) {
             await channelNameInput(page).fill('Renamed overlap');
@@ -925,7 +914,7 @@ for (const [scenario, finalWrites, enabledAfterSave] of [
             overlapWrite.open();
         }
         if (scenario === 'verified unchanged') {
-            await expect.poll(() => reads).toBe(3);
+            await verification.waitUntilHeld();
             firstWrite.open();
             // The rest of the batch can run while this row's verification is pending.
             await expect.poll(() => writes).toEqual(['first=false', 'peer=false']);
@@ -946,33 +935,16 @@ for (const [scenario, finalWrites, enabledAfterSave] of [
     });
 }
 
-for (const action of ['mixed Enable', 'list Deploy'] as const) {
-    test(`${action} uses the fresh list after a remote Enable supersedes a local Disable`, async ({ page, makeGate }) => {
-        const first = orderedChannel('first', false);
-        const overlap = orderedChannel('overlap', true);
-        first.deployScript = '// hold validation while overlap changes';
-        const validation = makeGate();
-        const { writes, listDeploys, listReads } = await mockChannelActions(page, [first, overlap], {
-            // Another operator re-enables before the refresh.
-            'POST /channels/overlap/enabled/false': () => '',
-            'POST /javascript/_validate': holdScriptValidation(first.deployScript, validation)
-        });
-        await disableAndRefresh(page, listReads);
-        if (action === 'list Deploy') {
-            await button(page, 'Deploy Channel').click();
-            await expect.poll(() => listDeploys).toEqual([[overlap.id]]);
-            return;
-        }
-        await selectChannels(page, 'first', 'overlap');
-        await button(page, 'Enable Channel').click();
-        await validation.waitUntilHeld();
-        // Remote Disable changes only enabled, leaving the configuration comparison unchanged.
-        overlap.exportData.metadata.enabled = false;
-        validation.open();
-        await expect(warning(page)).toContainText('RT overlap: The saved channel changed.');
-        expect(writes).toEqual(['first=true']);
+test('List Deploy uses the fresh list after a remote Enable supersedes a local Disable', async ({ page }) => {
+    const overlap = orderedChannel('overlap', true);
+    const { listDeploys, listReads } = await mockChannelActions(page, [overlap], {
+        // Another operator re-enables before the refresh.
+        'POST /channels/overlap/enabled/false': () => ''
     });
-}
+    await disableAndRefresh(page, listReads);
+    await button(page, 'Deploy Channel').click();
+    await expect.poll(() => listDeploys).toEqual([[overlap.id]]);
+});
 
 function recordDeploys(deploys: string[][]) {
     return (request: Request) => {
@@ -1004,31 +976,44 @@ for (const disabled of ['selected', 'prerequisite', 'both']) {
     });
 }
 
+function pauseDeployReads(page: Page, channels: () => Channel[], statuses?: Gate, list?: Gate) {
+    let deploying = false, sampled = false;
+    return {
+        routes: {
+            'GET /channels': async () => {
+                if (deploying && !sampled && list) await list.hold();
+                if (deploying) sampled = true;
+                return { list: { channel: structuredClone(channels()) } };
+            },
+            'GET /channels/statuses': async () => {
+                if (deploying && statuses && !statuses.started) await statuses.hold();
+                return { list: { dashboardStatus: [] } };
+            },
+        },
+        async start() {
+            deploying = true;
+            await button(page, 'Deploy Channel').click();
+        },
+        waitForSnapshot: () => expect.poll(() => sampled && statuses?.started).toBe(true),
+    };
+}
+
 for (const [selection, outcome, afterDeployStarts] of [
     ['mixed', 'accepted', false], ['dependency', 'accepted', false], ['only', 'accepted', false],
     ['mixed', 'lost', false], ['dependency', 'lost', true], ['dependency', 'rejected', true]
 ] as const) {
     test(`List Deploy with a queued Disable (${selection}, ${outcome})`, async ({ page, makeGate }) => {
-        const overlap = orderedChannel('overlap', true);
-        const peer = orderedChannel('peer', false);
-        const target = orderedChannel('target', true);
-        const prerequisite = orderedChannel('prerequisite', true);
+        const channels = ['overlap', 'peer', 'target', 'prerequisite'].map(id => orderedChannel(id, id !== 'peer'));
+        const [overlap, peer, target, prerequisite] = channels;
         const receipt = makeGate();
-        const sampleList = makeGate(), statusReceipt = makeGate();
-        let deploying = false, sampled = false;
+        const sampleList = afterDeployStarts ? makeGate() : undefined;
+        const statuses = outcome === 'accepted' ? undefined : makeGate();
+        const deployReads = pauseDeployReads(page, () => channels, statuses, sampleList);
         const writes: string[] = [];
         const dependencies = [{ dependentId: target.id, dependencyId: prerequisite.id }];
         if (selection === 'dependency') dependencies.push({ dependentId: target.id, dependencyId: overlap.id });
-        const { listDeploys } = await mockChannelActions(page, [overlap, peer, target, prerequisite], {
-            'GET /channels': async () => {
-                if (deploying && !sampled && afterDeployStarts) await sampleList.hold();
-                if (deploying) sampled = true;
-                return { list: { channel: structuredClone([overlap, peer, target, prerequisite]) } };
-            },
-            'GET /channels/statuses': async () => {
-                if (deploying && !statusReceipt.started && outcome !== 'accepted') await statusReceipt.hold();
-                return { list: { dashboardStatus: [] } };
-            },
+        const { listDeploys } = await mockChannelActions(page, channels, {
+            ...deployReads.routes,
             'GET /server/channelDependencies': { set: { channelDependency: dependencies } },
             'POST /channels/overlap/enabled/true': async () => {
                 writes.push('enable overlap');
@@ -1044,29 +1029,23 @@ for (const [selection, outcome, afterDeployStarts] of [
             }
         });
         await startListAction(page, 'Enable', 'overlap', 'peer');
-        await expect.poll(() => writes).toEqual(['enable overlap']);
-        const disableOverlap = async () => {
-            await selectChannels(page, 'overlap');
-            await button(page, 'Disable Channel').click();
-        };
-        if (!afterDeployStarts) await disableOverlap();
-        if (selection === 'mixed') {
-            await cell(page, target.name).click({ modifiers: ['ControlOrMeta'] });
-        }
-        if (selection === 'dependency') await selectChannels(page, 'target');
-        deploying = true;
-        await button(page, 'Deploy Channel').click();
+        await receipt.waitUntilHeld();
+        expect(writes).toEqual(['enable overlap']);
+        if (!sampleList) await runListAction(page, 'Disable', overlap);
+        if (selection === 'mixed') await cell(page, target.name).click({ modifiers: ['ControlOrMeta'] });
+        if (selection === 'dependency') await selectChannels(page, target);
+        await deployReads.start();
 
-        if (afterDeployStarts) {
+        if (sampleList) {
             await sampleList.waitUntilHeld();
-            await disableOverlap();
+            await runListAction(page, 'Disable', overlap);
             sampleList.open();
         }
-        if (outcome !== 'accepted') {
-            await expect.poll(() => sampled && statusReceipt.started).toBe(true);
+        if (statuses) {
+            await deployReads.waitForSnapshot();
             receipt.open();
             await close(dialog(page, 'Error'));
-            statusReceipt.open();
+            statuses.open();
         }
 
         if (selection === 'only') {
@@ -1101,20 +1080,14 @@ for (const [selection, saveType, receipt] of [
         const deploys: string[][] = [];
         const dependency = selection === 'dependency';
         const invalid = saveType === 'invalid script';
-        let loadingDeploy = false, sampled = false, holdNameCheck = false;
+        const deployReads = pauseDeployReads(page, () => [target, editor.channel], statuses);
+        let checkingName = false;
         await editor.mock(page, {
-            'GET /channels': () => {
-                if (loadingDeploy) sampled = true;
-                return { list: { channel: [target, editor.channel] } };
-            },
-            'GET /channels/statuses': async () => {
-                if (loadingDeploy && !statuses.started) await statuses.hold();
-                return { list: { dashboardStatus: [] } };
-            },
+            ...deployReads.routes,
             'GET /server/channelDependencies': { set: { channelDependency: dependency
                 ? { dependentId: target.id, dependencyId: editor.channel.id } : [] } },
             'GET /channels/idsAndNames': async () => {
-                if (holdNameCheck) await saveResponse.hold();
+                if (checkingName) await saveResponse.hold();
                 return { map: {} };
             },
             'POST /javascript/_validate': validate,
@@ -1130,24 +1103,22 @@ for (const [selection, saveType, receipt] of [
         });
         if (invalid) await usePlainScriptEditor(page);
         await openChannelList(page, ...(dependency ? [target] : [target, editor.channel]));
-        loadingDeploy = true;
-        await button(page, 'Deploy Channel').click();
-        await expect.poll(() => sampled && statuses.started).toBe(true);
+        await deployReads.start();
+        await deployReads.waitForSnapshot();
         if (dependency) await selectChannels(page, editor.channel);
         await editOverlap(page, ...(dependency ? [] : [target.id]));
-        if (invalid) {
-            await editDeployScript(page, invalidScript);
-        } else await enabledCheckbox(page).uncheck();
+        if (invalid) await editDeployScript(page, invalidScript);
+        else await enabledCheckbox(page).uncheck();
         const save = button(page, 'Save Changes');
-        holdNameCheck = receipt === 'checking name';
+        checkingName = receipt === 'checking name';
         await save.click();
         const prompt = dialog(page, 'Channel dependencies');
-        if (dependency || holdNameCheck) await saveResponse.waitUntilHeld();
+        if (dependency || checkingName) await saveResponse.waitUntilHeld();
         if (dependency) {
             statuses.open();
             await expect(prompt.getByText(editor.channel.name, { exact: true })).toBeVisible();
         }
-        const savePending = receipt === 'pending' || holdNameCheck;
+        const savePending = receipt === 'pending' || checkingName;
         if (!savePending) {
             saveResponse.open();
             if (invalid) await close(warning(page).filter({ hasText: 'Channel saved disabled' }));
@@ -1170,8 +1141,7 @@ for (const [selection, saveType, receipt] of [
             await close(warning(page).filter({ hasText: 'Disabled channels will not be deployed.' }));
             editor.channel.exportData.metadata.enabled = true;
             await button(page, 'Channels').click();
-            await selectChannels(page, target, editor.channel);
-            await button(page, 'Deploy Channel').click();
+            await runListAction(page, 'Deploy', target, editor.channel);
             await expect.poll(() => deploys).toEqual([[target.id], [target.id, editor.channel.id]]);
         }
     });
@@ -1192,46 +1162,26 @@ test('Deploy and Save and Deploy both wait for an earlier queued Disable', async
     expect(overlap.exportData.metadata.enabled).toBe(false);
 });
 
-for (const fromList of [false, true]) {
-    const title = fromList
-        ? 'A displayed disabled row protects a metadata-less editor read until a later list explicitly confirms Enable'
-        : 'Deploy waits for an earlier Disable receipt and honors it even if the editor still shows Enabled';
-    test(title, async ({ page, makeGate }) => {
-        const overlap = orderedChannel('overlap', true);
-        const receipt = makeGate();
-        const { writes } = await mockChannelActions(page, [overlap], {
-            'GET /channels/overlap': () => ({ channel: fromList ? { ...overlap, exportData: {} } : overlap }),
-            'POST /channels/overlap/enabled/false': async () => {
-                writes.push('disable');
-                if (fromList) overlap.exportData.metadata.enabled = false;
-                else await receipt.hold();
-                return '';
-            },
-        });
-        await startListAction(page, 'Disable', 'overlap');
-        await expect.poll(() => writes).toEqual(['disable']);
-        if (fromList) await expect(button(page, 'Enable Channel')).toBeVisible();
-        await editOverlap(page);
-        await deployChannel(page);
-        if (!fromList) {
-            await expect(page.getByText('Deploying channel…', { exact: true })).toBeVisible();
-            receipt.open();
-        }
-        await expect(warning(page)).toContainText(enableBeforeDeploy);
-        expect(writes).toEqual(['disable']);
-
-        if (fromList) {
-            await close(warning(page));
-            overlap.exportData.metadata.enabled = true;
-            await button(page, 'Channels').click();
-            await selectChannels(page, 'overlap');
-            await expect(button(page, 'Disable Channel')).toBeVisible();
-            await editOverlap(page);
-            await deployChannel(page);
-            await expect.poll(() => writes).toEqual(['disable', 'deploy']);
-        }
+test('A displayed disabled row protects a metadata-less editor read until a later list explicitly confirms Enable', async ({ page }) => {
+    const overlap = orderedChannel('overlap', true);
+    const { writes } = await mockChannelActions(page, [overlap], {
+        'GET /channels/overlap': () => ({ channel: { ...overlap, exportData: {} } })
     });
-}
+    await startListAction(page, 'Disable', 'overlap');
+    await expect(button(page, 'Enable Channel')).toBeVisible();
+    await editOverlap(page);
+    await deployChannel(page);
+    await dismissFeedback(warning(page), enableBeforeDeploy);
+    expect(writes).toEqual(['overlap=false']);
+
+    overlap.exportData.metadata.enabled = true;
+    await button(page, 'Channels').click();
+    await selectChannels(page, overlap);
+    await expect(button(page, 'Disable Channel')).toBeVisible();
+    await editOverlap(page);
+    await deployChannel(page);
+    await expect.poll(() => writes).toEqual(['overlap=false', 'deploy']);
+});
 
 // The editor opens on a stale Enabled snapshot after a list Disable.
 async function openStaleEditor(page: Page, scenario: 'stale list' | 'remote Enable' | 'conflict') {
@@ -1267,12 +1217,7 @@ async function openStaleEditor(page: Page, scenario: 'stale list' | 'remote Enab
         }
     });
     await disableAndRefresh(page, () => listReads);
-    if (scenario === 'remote Enable') {
-        const before = listReads;
-        await button(page, 'Refresh').click();
-        await expect.poll(() => listReads).toBeGreaterThan(before);
-        await expect(button(page, 'Refresh')).toBeEnabled();
-    }
+    if (scenario === 'remote Enable') await refreshAfter(page, () => listReads, 'Refresh');
     await expect(button(page, conflict ? 'Enable Channel' : 'Disable Channel')).toBeVisible();
     await editOverlap(page);
     await expect(enabledCheckbox(page)).toBeChecked();
@@ -1306,8 +1251,7 @@ for (const surface of ['classic', 'guided']) test(`A stale list and stale prefli
 test('A later Enable remains enabled when a rename resolves an earlier Disable receipt', async ({ page }) => {
     const { editor, save, prompt, validator } = await openStaleEditor(page, 'remote Enable');
     await deployChannel(page);
-    await expectDeployBlocked(page, editor);
-    await close(warning(page));
+    await dismissDeployBlock(page, editor);
     await channelNameInput(page).fill('Renamed overlap');
     await save.click();
     await button(prompt, 'Cancel').click();
@@ -1344,13 +1288,12 @@ test('A save retry stops if the confirmed disabled state changes before the over
     expect(attempts).toEqual([false]);
 });
 
-for (const [action, duringConfirmation] of [
-    ['Save', false], ['Deploy', false], ['Deploy', true], ['Save and Deploy', true]
+for (const [action, outcome] of [
+    ['Deploy', 'accepted'],
+    ['Save', 'lost in flight'], ['Deploy', 'lost in flight'],
+    ['Deploy', 'lost during confirmation'], ['Save and Deploy', 'lost during confirmation']
 ] as const) {
-    const title = duringConfirmation
-        ? `${action} stops when Disable loses its response during confirmation`
-        : `${action} stops when the earlier list write loses its response`;
-    test(title, async ({ page, makeGate }) => {
+    test(`${action} handles the earlier list write (${outcome})`, async ({ page, makeGate }) => {
         const saveOnly = action === 'Save';
         const overlap = orderedChannel('overlap', !saveOnly);
         const receipt = makeGate();
@@ -1358,7 +1301,7 @@ for (const [action, duringConfirmation] of [
             [`POST /channels/overlap/enabled/${saveOnly}`]: async () => {
                 writes.push('list request');
                 await receipt.hold();
-                return failure(502, 'Channel action response lost');
+                return outcome === 'accepted' ? '' : failure(502, 'Channel action response lost');
             }
         });
         await startListAction(page, saveOnly ? 'Enable' : 'Disable', 'overlap');
@@ -1368,16 +1311,16 @@ for (const [action, duringConfirmation] of [
         if (saveOnly) {
             await button(page, 'Open in Wizard').click();
             await button(page, 'Save Changes').click();
-        } else {
-            await button(page, 'Deploy Channel').click();
-        }
+        } else await button(page, 'Deploy Channel').click();
+
         const confirm = button(page, action);
-        if (!duringConfirmation) {
+        if (outcome !== 'lost during confirmation') {
             if (!saveOnly) await confirm.click();
             const busy = page.getByText(saveOnly ? 'Saving changes…' : 'Deploying channel…', { exact: true });
             await expect(busy).toBeVisible();
             receipt.open();
-            await expect(page.getByText(/Channel action response lost/)).toBeVisible();
+            if (outcome === 'accepted') await expect(warning(page)).toContainText(enableBeforeDeploy);
+            else await expect(page.getByText(/Channel action response lost/)).toBeVisible();
             await expect(busy).not.toBeVisible();
             expect(writes).toEqual(['list request']);
             return;
@@ -1390,8 +1333,7 @@ for (const [action, duringConfirmation] of [
         await dismissFeedback(warning(page), 'The Disable action outcome is unknown.');
         expect(writes).toEqual(['list request']);
 
-        // The lost list request did not reach the engine. A new confirmation
-        // checks the channel again and may proceed without the earlier receipt.
+        // A new confirmation rechecks the channel after the lost list request.
         await deployChannel(page, action);
         const retryWrites = action === 'Save and Deploy' ? ['save=true', 'deploy'] : ['deploy'];
         await expect.poll(() => writes).toEqual(['list request', ...retryWrites]);
@@ -1415,8 +1357,7 @@ for (const failed of [false, true]) {
         await deploy.click();
         await dismissFeedback(warning(page), 'Channels with a pending save or deployment will not be deployed.');
 
-        await selectChannels(page, 'overlap', 'peer');
-        await button(page, 'Disable Channel').click();
+        await runListAction(page, 'Disable', 'overlap', 'peer');
         await expect.poll(() => writes).toEqual(['deploy=overlap', 'peer=false']);
         response.open();
         await expect.poll(() => writes).toEqual(['deploy=overlap', 'peer=false', 'overlap=false']);

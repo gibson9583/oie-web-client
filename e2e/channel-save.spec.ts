@@ -136,51 +136,19 @@ function invalidMetadataSummary(...names: string[]) {
         + fixtureXml('channel', original) + '</channelStatus></channelSummary></list>';
 }
 
-test('an invalid channel with an old blank column can be repaired without losing named metadata', async ({ page }) => {
-    const replacement = makeChannel('metadata');
-    let persisted = invalidMetadataPlaceholder;
-    let reads = 0, writes = 0, deploys = 0;
+test('Revert recovers qualified metadata columns and a legacy blank row on an invalid channel', async ({ page }) => {
     await mockEngine(page, {
-        'GET /channels/metadata': () => persisted,
-        'POST /channels/_getSummary?ignoreNewChannels=true': () => { reads++; return invalidMetadataSummary('SOURCE', ''); },
-        'PUT /channels/metadata': (request: Request) => {
-            writes++;
-            const channel = request.postDataJSON().channel;
-            expect(channel.properties.metaDataColumns.metaDataColumn).toEqual([
-                { name: 'SOURCE', type: 'STRING', mappingName: 'mirth_source' }
-            ]);
-            persisted = fixtureXml('channel', channel);
-            return true;
-        },
-        'POST /channels/metadata/_deploy': () => { deploys++; return ''; },
+        'GET /channels/metadata': invalidMetadataPlaceholder,
+        'POST /channels/_getSummary?ignoreNewChannels=true': invalidMetadataSummary('SOURCE', '')
+            .replaceAll('metaDataColumn>', 'com.mirth.connect.donkey.model.channel.MetaDataColumn>')
     });
     await page.goto('/channels/metadata/edit');
-    const metadata = metadataPanel(page);
-    await button(metadata, 'Add').click();
-    await metadata.locator('input[type=text]').first().fill('ROUTE');
-    await metadata.locator('input[type=text]').last().fill('mirth_route');
-    // Keep the placeholder's identity and exercise the shared save path with usable connectors.
-    await page.evaluate(({ sourceConnector, destinationConnectors }) => {
-        return import(String('/core/store.js')).then(store => Object.assign(store.getState('editingChannel'), { sourceConnector, destinationConnectors }));
-    }, replacement);
-    await page.getByRole('checkbox', { name: 'Enabled', exact: true }).check();
-    await saveAndDeploy(page);
-    const warning = lossWarning(page);
-    await expect(warning).toContainText('SOURCE (STRING, removed)');
-    await button(warning, 'Cancel').click();
-    expect({ reads, writes, deploys }).toEqual({ reads: 2, writes: 0, deploys: 0 });
-
     await revert(page);
-    await expect(metadata.locator('input[value=SOURCE]')).toBeVisible();
-    await expect(metadata.locator('input[value=mirth_source]')).toBeVisible();
-    await save(page).click();
-    await dismissProblem(page, 'Custom metadata column names cannot be blank', 'Error');
-    expect(writes).toBe(0);
-    await metadata.getByTitle('Remove column', { exact: true }).last().click();
-    await save(page).click();
-    await expect.poll(() => writes).toBe(1);
-    expect(reads).toBe(4);
-    await expect(warning).toHaveCount(0);
+    const fields = metadataPanel(page).locator('input[type=text]');
+    await expect(fields).toHaveCount(4);
+    await expect(fields.nth(0)).toHaveValue('SOURCE');
+    await expect(fields.nth(1)).toHaveValue('mirth_source');
+    await expect(fields.nth(2)).toHaveValue('');
 });
 
 for (const scenario of ['missing schema', 'missing name', 'forbidden summary', 'session lost', 'ordinary conflict', 'invalid conflict']) {
@@ -194,7 +162,8 @@ for (const scenario of ['missing schema', 'missing name', 'forbidden summary', '
                 ? { channel: replacement } : invalidMetadataPlaceholder,
             'POST /channels/_getSummary?ignoreNewChannels=true': () => {
                 if (attempts.length) return invalidMetadataSummary(++summaryReads === 1 ? 'LATE' : 'NEW');
-                if (conflict) return invalidMetadataSummary('SOURCE');
+                // The repaired draft can remove a legacy blank row without losing named metadata.
+                if (conflict) return invalidMetadataSummary('SOURCE', '');
                 summaryReads++;
                 if (scenario === 'forbidden summary') return { __status: 403 };
                 if (scenario === 'missing schema') return invalidMetadataSummary().replace('<metaDataColumns/>', '');
@@ -243,7 +212,11 @@ test('metadata loss warnings and Revert survive editor handoff and failed save',
     let attempts = 0;
     await page.route('**/api/channels/metadata*', route => route.request().method() === 'PUT' && ++attempts === 1
         ? route.fulfill({ status: 503, json: { error: 'Save unavailable' } }) : route.fallback());
-    await page.locator('input[value=SOURCE]').fill('ROUTE');
+    const name = metadataPanel(page).locator('input[type=text]').first();
+    await name.fill('');
+    await save(page).click();
+    await dismissProblem(page, 'Custom metadata column names cannot be blank', 'Error');
+    await name.fill('ROUTE');
     await openWizard(page);
     await channelOptions(page).click();
     const fields = page.locator('.panel').filter({ has: button(page, 'Add column') });
@@ -273,8 +246,8 @@ test('metadata loss warnings and Revert survive editor handoff and failed save',
     const type = metadata.getByRole('combobox').last();
     await type.selectOption('STRING');
     await metadata.getByTitle('Remove column', { exact: true }).first().click();
-    await page.getByRole('tab', { name: 'Source', exact: true }).click();
-    await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+    await openTab(page, 'Source');
+    await openTab(page, 'Summary');
     await revert(page);
     await expect(metadata.locator('input[value=ROUTE]')).toBeVisible();
     await expect(type).toHaveValue('NUMBER');
@@ -287,12 +260,8 @@ test('metadata loss warnings and Revert survive editor handoff and failed save',
 test('empty metadata stays empty across guided handoff, failed readback and Revert', async ({ page }) => {
     const channel = makeChannel('empty');
     channel.properties.metaDataColumns = null;
-    let writes = 0;
-    await mockEngine(page, {
-        'GET /channels/empty': () => writes ? { __status: 503 } : { channel },
-        'PUT /channels/empty': () => { writes++; return true; },
-    });
-    await page.goto('/channels/empty/guided');
+    const writes = await openChannel(page, channel, 'guided');
+    await page.route('**/api/channels/empty', route => writes.length ? route.fulfill({ status: 503 }) : route.fallback());
     await channelOptions(page).click();
     await expect(page.getByText(/No custom columns/)).toBeVisible();
     await button(page, 'Classic editor').click();
@@ -300,7 +269,7 @@ test('empty metadata stays empty across guided handoff, failed readback and Reve
     await expect(empty).toBeVisible();
     await page.locator('.view-body input').first().fill('Updated name');
     await save(page).click();
-    await expect.poll(() => writes).toBe(1);
+    await expect.poll(() => writes.length).toBe(1);
     await expect(save(page)).toBeHidden();
     await button(metadataPanel(page), 'Add').click();
     await expect(page.getByTitle('Remove column', { exact: true })).toBeVisible();
@@ -315,8 +284,8 @@ test('Revert restores the initial metadata columns and mappings on a new channel
     await page.getByText('Classic editor', { exact: true }).click();
     await page.locator('input[value=SOURCE]').fill('UNSAVED');
     await page.locator('input[value=mirth_type]').fill('new_mapping');
-    await page.getByRole('tab', { name: 'Source', exact: true }).click();
-    await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+    await openTab(page, 'Source');
+    await openTab(page, 'Summary');
 
     await revert(page);
     await expect(page.locator('input[value=SOURCE]')).toBeVisible();
@@ -396,83 +365,77 @@ async function saveOnExit(page: Page) {
 }
 
 const typedTrue = { '@class': 'boolean', $: 'true' };
+const openTab = (page: Page, name: string) => page.getByRole('tab', { name, exact: true }).click();
+const storageMode = (page: Page) => page.getByRole('slider', { name: 'Message storage mode' });
+
+function gate() {
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    let started = false;
+    return { release, hold: () => { started = true; return wait; }, started: () => started };
+}
+
+async function openQueueImport(page: Page, tab: 'Source' | 'Destinations', format: 'xml' | 'json', imported: Record<string, any>,
+    pending?: { resources: ReturnType<typeof gate>; save: ReturnType<typeof gate> }) {
+    const channel = makeChannel('imported-queue');
+    // Start on the opposite source setting so the UI assertion waits for import.
+    const source = tab === 'Source';
+    if (source) channel.sourceConnector.properties.sourceConnectorProperties.respondAfterProcessing = !!pending;
+    let count = 0;
+    const writes = await openChannel(page, channel, 'edit', {
+        'POST /channels/imported-queue/_deploy': () => { count++; return ''; }
+    });
+    await storageMode(page).fill(tab === 'Destinations' && !pending ? '3' : '1');
+    await openTab(page, tab);
+    if (pending) {
+        await page.route('**/api/server/resources', async route => { await pending.resources.hold(); await route.fallback(); });
+        await page.route('**/api/channels/imported-queue*', async route => {
+            if (route.request().method() === 'PUT') await pending.save.hold();
+            await route.fallback();
+        });
+    }
+    imported.name = 'Imported queue';
+    if (format === 'json') imported.properties = [imported.properties];
+    await importFile(page, 'Connector', imported, format);
+    return { writes, deployments: () => count };
+}
 
 for (const tab of ['Source', 'Destinations'] as const) {
     test(`${tab} connector import and Save and Deploy cannot overlap`, async ({ page }) => {
-        let channel = makeChannel('queue-import');
-        const imported = structuredClone(tab === 'Source' ? channel.sourceConnector : channel.destinationConnectors.connector[0]);
-        if (tab === 'Source') {
-            const settings = imported.properties.sourceConnectorProperties;
-            delete settings.respondAfterProcessing;
-            settings.processingThreads = 2;
+        const source = tab === 'Source';
+        const template = makeChannel('template');
+        const imported = source ? template.sourceConnector : template.destinationConnectors.connector[0];
+        if (source) {
+            delete imported.properties.sourceConnectorProperties.respondAfterProcessing;
+            imported.properties.sourceConnectorProperties.processingThreads = 2;
         } else {
-            imported.name = 'Imported queue';
             const queue = imported.properties.destinationConnectorProperties;
-            queue.queueEnabled = typedTrue;
-            queue.retryCount = { '@class': 'int', $: '010' };
-            queue.queueBufferSize = '010';
-            delete queue.threadCount;
-            delete queue.retryIntervalMillis;
-            delete queue.reattachAttachments;
+            Object.assign(queue, { queueEnabled: typedTrue, retryCount: { '@class': 'int', $: '010' }, queueBufferSize: '010' });
+            for (const key of ['threadCount', 'retryIntervalMillis', 'reattachAttachments']) delete queue[key];
         }
-        let releaseResources!: () => void, releaseSave!: () => void;
-        const resources = new Promise<void>(resolve => { releaseResources = resolve; });
-        const writeGate = new Promise<void>(resolve => { releaseSave = resolve; });
-        let readingResources = false, saving = false;
-        const mutations: string[] = [];
-        await mockEngine(page, {
-            'GET /channels/queue-import': () => ({ channel }),
-            'PUT /channels/queue-import': async (request: Request) => {
-                saving = true;
-                await writeGate;
-                channel = request.postDataJSON().channel;
-                mutations.push(channel.properties.messageStorageMode);
-                return true;
-            },
-            'POST /channels/queue-import/_deploy': () => { mutations.push('deploy'); return ''; }
-        });
-        const storage = page.getByRole('slider', { name: 'Message storage mode' });
-        const save = button(page, 'Save Changes');
-        const deploy = button(page, 'Deploy Channel');
-        const openTab = (name: string) => page.getByRole('tab', { name, exact: true }).click();
+        const pending = { resources: gate(), save: gate() };
         try {
-            await page.goto('/channels/queue-import/edit');
-            await storage.fill('1');
-            await expect(storage).toHaveValue('1');
-            await openTab(tab);
-            await page.route('**/api/server/resources', async route => {
-                readingResources = true;
-                await resources;
-                await route.fallback();
-            });
-            await importFile(page, 'Connector', imported, 'xml');
-            await expect.poll(() => readingResources).toBe(true);
-
-            for (const action of [save, deploy, button(page, 'Debug Channel')]) {
-                await action.click();
+            const { writes, deployments } = await openQueueImport(page, tab, 'xml', imported, pending);
+            await expect.poll(pending.resources.started).toBe(true);
+            for (const action of ['Save Changes', 'Deploy Channel', 'Debug Channel']) {
+                await button(page, action).click();
                 await dismissProblem(page, 'Wait for the connector import to finish, then try again.', 'Warning');
             }
-            expect(mutations).toEqual([]);
-            expect(saving).toBe(false);
-
-            releaseResources();
-            if (tab === 'Source') await expect(sourceQueue(page)).toHaveValue('on');
+            expect(pending.save.started()).toBe(false);
+            expect(deployments()).toBe(0);
+            pending.resources.release();
+            if (source) await expect(sourceQueue(page)).toHaveValue('on');
             else await expect(page.getByRole('radio', { name: 'Always', exact: true })).toBeChecked();
-            await save.click();
-            await dismissProblem(page, `Disable ${tab === 'Source' ? 'source connector' : 'destination'} queueing`);
-            expect(mutations).toEqual([]);
-
-            if (tab === 'Source') {
-                await sourceQueue(page).selectOption('off');
-            } else {
-                await openTab('Summary');
-                await storage.fill('5');
-                await expect(storage).toHaveValue('5');
-                await openTab(tab);
-                await save.click();
+            await save(page).click();
+            await dismissProblem(page, `Disable ${source ? 'source connector' : 'destination'} queueing`);
+            if (source) await sourceQueue(page).selectOption('off');
+            else {
+                await openTab(page, 'Summary');
+                await storageMode(page).fill('5');
+                await openTab(page, tab);
+                await save(page).click();
                 await expect(dialog(page, 'Cannot Save Channel')).toContainText('Retry interval must be greater than zero');
                 await dismissProblem(page, 'Queue threads must be greater than zero');
-                expect(saving).toBe(false);
                 await page.getByRole('row', { name: /Imported queue/ }).getByRole('cell', { name: '2', exact: true }).click();
                 await button(page, 'Advanced Queue Settings').click();
                 const settings = dialog(page, 'Settings');
@@ -481,55 +444,51 @@ for (const tab of ['Source', 'Destinations'] as const) {
                 await numbers.nth(2).fill('2');
                 await button(settings, 'OK').click();
             }
+            expect(pending.save.started()).toBe(false);
             await saveAndDeploy(page);
-            await expect.poll(() => saving).toBe(true);
-            // A queued task event must still be rejected inside the save lock.
+            await expect.poll(pending.save.started).toBe(true);
+            // Dispatch even when the editor is inert to simulate a queued task event.
             await page.locator('button').filter({ hasText: /^Import Connector$/ }).dispatchEvent('click');
             await expect(page.locator('input[type="file"]')).toHaveCount(0);
-            releaseSave();
-            await expect.poll(() => mutations).toEqual([tab === 'Source' ? 'DISABLED' : 'DEVELOPMENT', 'deploy']);
-            if (tab === 'Source') {
-                expect(channel.sourceConnector.properties.sourceConnectorProperties).toMatchObject({
-                    respondAfterProcessing: true, processingThreads: 2
-                });
-            } else {
-                const destinations = channel.destinationConnectors.connector;
-                expect(destinations).toHaveLength(2);
-                expect(destinations[1].properties.destinationConnectorProperties).toMatchObject({
-                    '@version': '4.6.0', queueEnabled: typedTrue, retryCount: 8, queueBufferSize: 8,
-                    threadCount: 2, retryIntervalMillis: 10000, reattachAttachments: false
-                });
-            }
+            expect(deployments()).toBe(0);
+            pending.save.release();
+            await expect.poll(deployments).toBe(1);
+            expect(writes).toHaveLength(1);
+            expect(writes[0].properties.messageStorageMode).toBe(source ? 'DISABLED' : 'DEVELOPMENT');
+            if (!source) expect(writes[0].destinationConnectors.connector).toHaveLength(2);
+            if (source) expect(writes[0].sourceConnector.properties.sourceConnectorProperties).toMatchObject({
+                respondAfterProcessing: true, processingThreads: 2
+            });
+            else expect(writes[0].destinationConnectors.connector[1].properties.destinationConnectorProperties).toMatchObject({
+                '@version': '4.6.0', queueEnabled: typedTrue, retryCount: 8, queueBufferSize: 8,
+                threadCount: 2, retryIntervalMillis: 10000, reattachAttachments: false
+            });
         } finally {
-            releaseResources();
-            releaseSave();
+            pending.resources.release();
+            pending.save.release();
         }
     });
 }
 
-// The model tests cover the other Boolean spellings and missing settings records.
 for (const [format, flag] of [['xml', typedTrue], ['json', [typedTrue]]] as const) {
     test(`${format.toUpperCase()} source connector import preserves a typed response flag`, async ({ page }) => {
-        const channel = makeChannel('imported-queue');
-        const imported = structuredClone(channel.sourceConnector);
-        imported.properties.sourceConnectorProperties = { respondAfterProcessing: flag, processingThreads: 2 };
-        const { writes, deployments } = await openQueueImport(page, channel, imported, format, 'Source');
+        const imported = makeChannel('template').sourceConnector;
+        const settings = { respondAfterProcessing: flag, processingThreads: 2 };
+        imported.properties.sourceConnectorProperties = settings;
+        const { writes, deployments } = await openQueueImport(page, 'Source', format, imported);
         await expect(sourceQueue(page)).toHaveValue('off');
         await saveAndDeploy(page);
         await expect.poll(deployments).toBe(1);
         expect(writes).toHaveLength(1);
-        expect(writes[0].sourceConnector.properties.sourceConnectorProperties).toMatchObject({
-            respondAfterProcessing: flag, processingThreads: 2
-        });
+        expect(writes[0].sourceConnector.properties.sourceConnectorProperties).toMatchObject(settings);
     });
 }
 
 test('a disabled imported destination with singleton queue settings blocks guided deployment', async ({ page }) => {
-    const channel = makeChannel('imported-queue');
-    const imported = structuredClone(channel.destinationConnectors.connector[0]);
+    const imported = makeChannel('template').destinationConnectors.connector[0];
     imported.properties.destinationConnectorProperties = [{ queueEnabled: [typedTrue], retryCount: 7 }];
     imported.enabled = [false];
-    const { writes, deployments } = await openQueueImport(page, channel, imported, 'json', 'Destinations');
+    const { writes, deployments } = await openQueueImport(page, 'Destinations', 'json', imported);
     const always = page.getByRole('radio', { name: 'Always', exact: true });
     await expect(always).toBeChecked();
     await expect(page.getByRole('row', { name: /Imported queue/ })).toContainText('Disabled');
@@ -567,25 +526,6 @@ test('a disabled imported destination with singleton queue settings blocks guide
     });
     expect(saved.properties.destinationConnectorProperties).not.toHaveProperty('reattachAttachments');
 });
-
-async function openQueueImport(page: Page, channel: ReturnType<typeof makeChannel>, imported: Record<string, any>,
-    format: 'xml' | 'json', tab: 'Source' | 'Destinations') {
-    let count = 0;
-    const writes = await openChannel(page, channel, 'edit', {
-        'POST /channels/imported-queue/_deploy': () => { count++; return ''; }
-    });
-    await page.getByRole('slider', { name: 'Message storage mode' }).fill(tab === 'Source' ? '1' : '3');
-    await page.getByRole('tab', { name: tab, exact: true }).click();
-    imported.name = 'Imported queue';
-    if (format === 'json') imported.properties = [imported.properties];
-    await importFile(page, 'Connector', imported, format);
-    if (tab === 'Source') {
-        await expect.poll(() => page.evaluate(async () =>
-            (await import(String('/core/store.js'))).getState('editingChannel').sourceConnector.name
-        )).toBe('Imported queue');
-    } else await expect(page.getByRole('row', { name: /Imported queue/ })).toBeVisible();
-    return { writes, deployments: () => count };
-}
 
 for (const surface of ['source', 'destination', 'guided'] as const) {
     test(`singleton JSON channel settings block incompatible ${surface} saves until corrected`, async ({ page }) => {
@@ -627,7 +567,7 @@ for (const surface of ['source', 'destination', 'guided'] as const) {
         await page.goto('/channels');
         await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
         await importFile(page, 'Channel', channel, 'json');
-        const storage = page.getByRole('slider', { name: 'Message storage mode' });
+        const storage = storageMode(page);
         await expect(storage).toBeVisible();
         const problem = source
             ? 'Disable source connector queueing before using Disabled message storage.'
@@ -659,7 +599,7 @@ for (const surface of ['source', 'destination', 'guided'] as const) {
             await interval.fill('10000');
         } else {
             await expect(storage).toHaveValue('3');
-            await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
+            await openTab(page, 'Destinations');
             await expect(page.getByRole('radio', { name: 'Always', exact: true })).toBeChecked();
             for (const label of ['Validate Response', 'Reattach Attachments']) {
                 await expect(page.getByText(label, { exact: true }).locator('..').getByRole('radio', { name: 'No', exact: true })).toBeChecked();

@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import { transform } from 'esbuild';
 import { channels } from '../web-administrator/client/core/api.js';
 import * as defaults from '../web-administrator/client/core/connector-defaults.js';
-import { defaultSourceConnector, defaultDestinationConnector, isXStreamBooleanTrue, xStreamText } from '../web-administrator/client/core/oie.js';
+import { defaultSourceConnector, defaultDestinationConnector } from '../web-administrator/client/core/oie.js';
+import { destinationQueueValues } from '../web-administrator/client/react/channel-settings.ts';
 import { loadChannelForEdit, saveChannelModel } from '../web-administrator/client/core/channel-save.js';
 
 // Run the real hook with controlled API/UI boundaries; no browser or engine.
@@ -180,9 +181,9 @@ for (const size of [0, 1000, 2048]) {
         let dialog, changes = 0;
         const fields = new Map();
         const input = (value, options) => ({ value, ...options });
-        const open = new Function('h', 'numberInput', 'textInput', 'field', 'modal', 'oie',
+        const open = new Function('h', 'numberInput', 'textInput', 'field', 'modal', 'destinationQueueValues',
             `${queueDialogCode}\nreturn openAdvancedQueueSettings;`)(() => ({}), input, input,
-            (name, control) => { fields.set(name, control); return control; }, value => { dialog = value; }, { isXStreamBooleanTrue, xStreamText });
+            (name, control) => { fields.set(name, control); return control; }, value => { dialog = value; }, destinationQueueValues);
         const properties = { queueEnabled: true, queueBufferSize: size };
         const before = structuredClone(properties);
         open(properties, () => { changes++; }, () => {});

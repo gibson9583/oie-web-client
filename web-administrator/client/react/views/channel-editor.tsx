@@ -1,10 +1,10 @@
 import { describeTargets } from '../action-targets.js';
-import { normalizeImportedConnectorProperties, pruningAgeDraft } from '../channel-settings.js';
+import { CHANNEL_SCRIPTS, channelScripts, channelScriptsMatch, destinationQueueValues, normalizeImportedConnectorProperties, pruningAgeDraft } from '../channel-settings.js';
 import { loadErrorMessage } from '../load-error.js';
 import { channelEditState, loadChannelForEdit, metaDataColumns, savedChannelXml, savedMetaDataColumns } from '../../core/channel-save.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
 import { channelEditorOrigin } from '../channel-editor-return.js';
-import { persistChannelEdits, notifyChannelSaved, warnIfChannelSavedAsInvalid, confirmLibraryOverwrite, channelSessionActive, warnIfChannelDisabled, deploySavedChannel, capturePendingChannelDisable, recordChannelEnabledChoice } from '../channel-persistence.js';
+import { persistChannelEdits, notifyChannelSaved, warnIfChannelSavedAsInvalid, confirmLibraryOverwrite, channelSessionActive, warnIfChannelDisabled, deploySavedChannel, capturePendingChannelDisable, recordChannelEnabledChoice, validateChannelScripts as checkChannelScripts } from '../channel-persistence.js';
 import { channelDependencyState, copyLibrarySelection, copyDependencySelection, dependencySelection, librarySelection, refreshLibraryChoices, refreshDependencyChoices, hasDependencyChanges, hasLibraryChanges, persistChannelDependencies, persistLibraryAssociations } from '../../core/channel-dependencies.js';
 /*
  * Channel editor — parity with the Swing Administrator's channel setup pane,
@@ -49,7 +49,6 @@ import { captureEngineSession } from '../../core/engine-fetch.js';
 import * as router from '../../core/router.js';
 import { routeUrl } from '../../core/deployment.js';
 import { registerUnsavedCheck } from '../../core/unsaved.js';
-import { CHANNEL_SCRIPTS, channelScripts, channelScriptsMatch, validateChannelScripts as checkChannelScripts } from '../channel-script-validation.js';
 import { channelResponseVariables, loadCustomResponseVariables } from '../../core/channel-response.js';
 import { setActiveScope, clearActiveScope } from '../../core/script-completions.js';
 import { getPref } from '../../core/prefs.js';
@@ -109,25 +108,24 @@ import { ConnectorMappingProvider } from '../../connectors/react-forms.js';
    the Swing DestinationSettingsPanel.updateAdvancedSettingsLabel(). */
 function advancedQueueSummary(dcp: any) {
     const parts: any[] = [];
-    const queueEnabled = oie.isXStreamBooleanTrue(dcp.queueEnabled);
-    const sendFirst = queueEnabled && oie.isXStreamBooleanTrue(dcp.sendFirst);
-    const retryCount = Number(oie.xStreamText(dcp.retryCount)) || 0;
-    const interval = Number(oie.xStreamText(dcp.retryIntervalMillis)) || 0;
-    const threads = Number(oie.xStreamText(dcp.threadCount)) || 1;
-    const assignment = oie.xStreamText(dcp.threadAssignmentVariable);
+    const queueEnabled = !!dcp.queueEnabled;
+    const sendFirst = queueEnabled && !!dcp.sendFirst;
+    const retryCount = Number(dcp.retryCount) || 0;
+    const interval = Number(dcp.retryIntervalMillis) || 0;
+    const threads = Number(dcp.threadCount) || 1;
     const retries = `${retryCount} ${retryCount === 1 ? 'Retry' : 'Retries'}`;
     if (!queueEnabled) {
         parts.push(retries);
         if (retryCount > 0) parts.push(`Interval ${interval} ms`);
     } else {
-        if (oie.isXStreamBooleanTrue(dcp.regenerateTemplate)) parts.push('Regenerate');
-        if (oie.isXStreamBooleanTrue(dcp.rotate)) parts.push('Rotate');
-        if (oie.isXStreamBooleanTrue(dcp.includeFilterTransformer)) parts.push('Including Transformer');
+        if (dcp.regenerateTemplate) parts.push('Regenerate');
+        if (dcp.rotate) parts.push('Rotate');
+        if (dcp.includeFilterTransformer) parts.push('Including Transformer');
         if (sendFirst) parts.push(retries);
         parts.push(`Interval ${interval} ms`);
         if (threads > 1) {
             parts.push(`${threads} Threads`);
-            if (assignment) parts.push(`Group By ${assignment}`);
+            if (dcp.threadAssignmentVariable) parts.push(`Group By ${dcp.threadAssignmentVariable}`);
         }
     }
     return parts.join(' / ');
@@ -1008,18 +1006,19 @@ async function openDependenciesModal(channel: any, version: any, markDirty: any)
 /* Modal mirror of the Swing advanced queue settings dialog; edits a draft
    and commits on OK so Cancel discards. Enablement rules follow
    DestinationSettingsPanel.updateComponentsEnabled(). */
-function openAdvancedQueueSettings(dcp: any, markDirty: any, onDone: any) {
-    const queueEnabled = oie.isXStreamBooleanTrue(dcp.queueEnabled);
-    const sendFirst = queueEnabled && oie.isXStreamBooleanTrue(dcp.sendFirst);
+function openAdvancedQueueSettings(settings: any, markDirty: any, onDone: any) {
+    const dcp = destinationQueueValues(settings);
+    const queueEnabled = dcp.queueEnabled;
+    const sendFirst = queueEnabled && !!dcp.sendFirst;
     const draft = {
-        retryCount: Number(oie.xStreamText(dcp.retryCount)) || 0,
-        retryIntervalMillis: Number(oie.xStreamText(dcp.retryIntervalMillis) ?? 10000),
-        regenerateTemplate: oie.isXStreamBooleanTrue(dcp.regenerateTemplate),
-        rotate: oie.isXStreamBooleanTrue(dcp.rotate),
-        includeFilterTransformer: oie.isXStreamBooleanTrue(dcp.includeFilterTransformer),
-        threadCount: Number(oie.xStreamText(dcp.threadCount) ?? 1),
-        threadAssignmentVariable: String(oie.xStreamText(dcp.threadAssignmentVariable) ?? ''),
-        queueBufferSize: Number(oie.xStreamText(dcp.queueBufferSize)) || 0
+        retryCount: Number(dcp.retryCount) || 0,
+        retryIntervalMillis: Number(dcp.retryIntervalMillis ?? 10000),
+        regenerateTemplate: !!dcp.regenerateTemplate,
+        rotate: !!dcp.rotate,
+        includeFilterTransformer: !!dcp.includeFilterTransformer,
+        threadCount: Number(dcp.threadCount ?? 1),
+        threadAssignmentVariable: String(dcp.threadAssignmentVariable ?? ''),
+        queueBufferSize: Number(dcp.queueBufferSize) || 0
     };
 
     function ynGroup(name: any, value: any, onChange: any) {
@@ -1089,14 +1088,7 @@ function openAdvancedQueueSettings(dcp: any, markDirty: any, onDone: any) {
             {
                 label: 'OK', primary: true,
                 onClick: () => {
-                    dcp.retryCount = draft.retryCount;
-                    dcp.retryIntervalMillis = draft.retryIntervalMillis;
-                    dcp.regenerateTemplate = draft.regenerateTemplate;
-                    dcp.rotate = draft.rotate;
-                    dcp.includeFilterTransformer = draft.includeFilterTransformer;
-                    dcp.threadCount = draft.threadCount;
-                    dcp.threadAssignmentVariable = draft.threadAssignmentVariable.trim() || null;
-                    dcp.queueBufferSize = draft.queueBufferSize;
+                    Object.assign(settings, draft, { threadAssignmentVariable: draft.threadAssignmentVariable.trim() || null });
                     markDirty();
                     onDone();
                 }
@@ -2029,21 +2021,20 @@ function mappingResolveEditorAt(node: any) {
 }
 
 /* Destination Settings (classic Queue Messages / Validate Response). */
-function DestinationSettings({ dcp, markDirty }: any) {
+function DestinationSettings({ dcp: settings, markDirty }: any) {
     const [, bump] = useReducer((x: any) => x + 1, 0);
     // Classic Swing mapping (DestinationSettingsPanel.fillProperties):
     //   Never      → queueEnabled=false, sendFirst=false
     //   On Failure → queueEnabled=true,  sendFirst=true
     //   Always     → queueEnabled=true,  sendFirst=false
-    const mode = !oie.isXStreamBooleanTrue(dcp.queueEnabled) ? 'never' : (oie.isXStreamBooleanTrue(dcp.sendFirst) ? 'failure' : 'always');
-    const reattach = dcp.reattachAttachments;
-    const reattachAttachments = reattach === undefined || oie.isXStreamBooleanTrue(reattach);
+    const dcp = destinationQueueValues(settings);
+    const mode = !dcp.queueEnabled ? 'never' : (dcp.sendFirst ? 'failure' : 'always');
     const queueRadio = (value: any, label: any) => (
         <label className="check" key={value}>
             <input type="radio" name="dest-queue-mode" checked={mode === value}
                 onChange={() => {
-                    dcp.queueEnabled = value !== 'never';
-                    dcp.sendFirst = value === 'failure';
+                    settings.queueEnabled = value !== 'never';
+                    settings.sendFirst = value === 'failure';
                     markDirty(); bump();
                 }} />
             {label}
@@ -2071,7 +2062,7 @@ function DestinationSettings({ dcp, markDirty }: any) {
                     <div className="field">
                         <label>Advanced Queue Settings</label>
                         <div className="flex items-center gap-2.5 flex-wrap">
-                            <button className="btn" onClick={() => openAdvancedQueueSettings(dcp, markDirty, () => bump())}>
+                            <button className="btn" onClick={() => openAdvancedQueueSettings(settings, markDirty, () => bump())}>
                                 Advanced Queue Settings
                             </button>
                             <span className="text-text-faint">{advancedQueueSummary(dcp)}</span>
@@ -2079,13 +2070,13 @@ function DestinationSettings({ dcp, markDirty }: any) {
                     </div>
                     <div className="field">
                         <label>Validate Response</label>
-                        {ynRadios('dest-validate-response', oie.isXStreamBooleanTrue(dcp.validateResponse),
-                            (v: any) => { dcp.validateResponse = v; markDirty(); bump(); })}
+                        {ynRadios('dest-validate-response', !!dcp.validateResponse,
+                            (v: any) => { settings.validateResponse = v; markDirty(); bump(); })}
                     </div>
                     <div className="field">
                         <label>Reattach Attachments</label>
-                        {ynRadios('dest-reattach-attachments', reattachAttachments,
-                            (v: any) => { dcp.reattachAttachments = v; markDirty(); bump(); })}
+                        {ynRadios('dest-reattach-attachments', dcp.reattachAttachments !== false,
+                            (v: any) => { settings.reattachAttachments = v; markDirty(); bump(); })}
                     </div>
                 </div>
             </div>

@@ -207,7 +207,8 @@ async function readInvalidMetaDataColumns(placeholder: Element, assertSession: (
         return Array.from(schema.children, element => {
             const column = readXStreamElement(element, channelScalar) as MetaDataColumn;
             // Older drafts could store <name/>. Keep that row editable, but reject a missing field.
-            if (element.tagName !== 'metaDataColumn' || typeof column?.name !== 'string'
+            if ((element.tagName !== 'metaDataColumn' && element.tagName !== 'com.mirth.connect.donkey.model.channel.MetaDataColumn')
+                || typeof column?.name !== 'string'
                 || !['STRING', 'NUMBER', 'BOOLEAN', 'TIMESTAMP'].includes(column.type ?? '')
                 || (column.mappingName !== undefined && typeof column.mappingName !== 'string')) {
                 throw new Error('Unreadable metadata column.');
@@ -387,6 +388,10 @@ function matchesDisabledMetadata(saved: any, submitted: any): boolean {
         && pruning(actual) === pruning(expected);
 }
 
+export function channelWriteRejected(error: unknown): boolean {
+    return error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408;
+}
+
 type VerifyChannelWrite = () => Promise<'changed' | 'unchanged' | 'unverified'>;
 
 /** Shared legacy-engine contract. The preflight catches revision/metadata changes
@@ -450,9 +455,8 @@ export async function saveChannelModel(channel: any, options: {
         if (checkCreateId) {
             current = await readCurrentIfPresent();
             assertSession();
-        }
-        if (state.isNew && state.imported && !state.creationAttempts?.length) {
-            if (current && !savedByUser(current, options.userId) && !await confirm(options.confirmConflict())) return false;
+            if (current && !state.creationAttempts?.length && !savedByUser(current, options.userId)
+                && !await confirm(options.confirmConflict())) return false;
         }
         if (state.isNew && state.creationAttempts?.length) {
             if (current) {
@@ -581,9 +585,13 @@ export async function saveChannelModel(channel: any, options: {
             return true;
         }
         const confirmedLosses = new Set<string>();
-        const confirmMetaDataLoss = async (savedColumns: MetaDataColumn[]) => {
+        let approvedInvalidColumns: MetaDataColumn[] | undefined;
+        const confirmMetaDataLoss = async (saved: any, previous: MetaDataColumn[] = []) => {
+            approvedInvalidColumns = currentPlaceholder ? await readInvalidMetaDataColumns(currentPlaceholder, assertSession) : undefined;
+            assertSession();
             const affected = new Map<string, MetaDataLoss>();
-            for (const { name, type } of savedColumns) {
+            // Either saved schema may have been deployed while the editor was open.
+            for (const { name, type } of [...previous, ...(approvedInvalidColumns ?? metaDataColumns(saved))]) {
                 if (!name) continue;
                 const replacement = columns.get(name);
                 if (replacement && replacement.type === type) continue;
@@ -597,13 +605,7 @@ export async function saveChannelModel(channel: any, options: {
             for (const key of affected.keys()) confirmedLosses.add(key);
             return true;
         };
-        // Either saved schema may have been deployed while the editor was open.
-        let approvedInvalidColumns = currentPlaceholder ? await readInvalidMetaDataColumns(currentPlaceholder, assertSession) : undefined;
-        assertSession();
-        if (current) {
-            const previous = state.isNew ? [] : state.savedColumns;
-            if (!await confirmMetaDataLoss([...previous, ...(approvedInvalidColumns ?? metaDataColumns(current))])) return false;
-        }
+        if (current && !await confirmMetaDataLoss(current, state.isNew ? [] : state.savedColumns)) return false;
         normalizeChannelDataTypeArrays(submitted);
         const originalTagIds = new Set<string>(api.asList(original?.exportData?.channelTags, 'channelTag')
             .map(tag => String(tag?.id)));
@@ -622,22 +624,22 @@ export async function saveChannelModel(channel: any, options: {
         const serialize = () => state.serialize ? state.serialize(submitted) : submitted;
         let body = serialize();
         const writeChannel = async (dispatch: () => Promise<unknown>, previous?: any) => {
-            let receipt: unknown;
+            let receipt: string | undefined;
             let rejected = false;
             let engineFinished = false;
             try {
-                receipt = await dispatch();
+                receipt = String(await dispatch());
                 engineFinished = true;
                 return receipt;
             } catch (error) {
-                rejected = error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408;
+                rejected = channelWriteRejected(error);
                 engineFinished = error instanceof ApiError && error.status === 500;
                 throw error;
             } finally {
                 // A dispatched invalid save may have applied the disabled
                 // payload even if its receipt was lost. Clear the old Enable
                 // choice so a script-only retry cannot re-enable the channel.
-                if (!['true', 'false'].includes(String(receipt)) && (invalidScripts || previous)) {
+                if (receipt !== 'true' && receipt !== 'false' && (invalidScripts || previous)) {
                     assertSession();
                     if (invalidScripts) disableChannel(channel);
                     if (previous) {
@@ -649,14 +651,13 @@ export async function saveChannelModel(channel: any, options: {
                         } else delete state.interruptedDisabledUpdate;
                     }
                 }
-                if (options.onChannelWrite && !rejected && String(receipt) !== 'false') {
+                if (options.onChannelWrite && !rejected && receipt !== 'false') {
                     assertSession();
-                    const accepted = String(receipt) === 'true';
                     const explicitEnable = explicitEnabledChoice?.enabled === true;
                     const enabledChoice = isChannelDisabled(submitted) ? false
                         : isExplicitlyEnabled(submitted) && (isChannelDisabled(original) || verifiedDisabledSave || enableAfterLocalDisable || explicitEnable)
                             ? true : undefined;
-                    const verify: VerifyChannelWrite | undefined = accepted ? undefined : async () => {
+                    const verify: VerifyChannelWrite | undefined = receipt === 'true' ? undefined : async () => {
                         const { model: saved } = await readEditorChannel(channel.id).catch(() => ({ model: null }));
                         assertSession();
                         if (saved?.id !== submitted.id) return 'unverified';
@@ -707,9 +708,7 @@ export async function saveChannelModel(channel: any, options: {
                         // also reported disabled. Revisit the choice on retry.
                         if (chooseEnabledState && currentConfirmsDisable && !isChannelDisabled(latest)) throw savedChannelChanged();
                         approved = fingerprint(latest);
-                        approvedInvalidColumns = currentPlaceholder ? await readInvalidMetaDataColumns(currentPlaceholder, assertSession) : undefined;
-                        assertSession();
-                        if (!await confirmMetaDataLoss(approvedInvalidColumns ?? metaDataColumns(latest))) return false;
+                        if (!await confirmMetaDataLoss(latest)) return false;
                         assertSession();
                         if (mustKeepDisabled(latest)) {
                             disableChannel(submitted);

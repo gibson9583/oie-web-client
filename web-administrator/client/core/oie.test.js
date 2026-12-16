@@ -83,6 +83,12 @@ eq('one enabled destination -> ok', validateChannel(withDests(connector(false), 
 eq('absent enabled flag means enabled', validateChannel(withDests(connector(undefined))).includes(NEEDS_ENABLED), false);
 eq('no destinations reports the missing-destination problem instead', validateChannel(withDests()).includes(NEEDS_ENABLED), false);
 
+for (const [age, valid] of [[0, true], [2147483647, true], [-1, false], [1.5, false], [2147483648, false]]) {
+    const channel = withDests(connector(true));
+    channel.exportData = { metadata: { pruningSettings: { pruneMetaDataDays: age, pruneContentDays: age } } };
+    eq(`pruning age ${age}`, validateChannel(channel).length, valid ? 0 : 2);
+}
+
 function channelWithQueues(mode, source, destination) {
     const channel = withDests(connector(true), { ...connector(false), name: 'Archive' });
     channel.properties = { messageStorageMode: mode };

@@ -1,12 +1,14 @@
 import { describeTargets } from './action-targets.js';
 import { confirmDialog, h, modal, toast } from '@oie/web-ui';
-import api, { ApiError } from '../core/api.js';
+import api from '../core/api.js';
 import * as store from '../core/store.js';
-import { channelEditState, isChannelDisabled, saveChannelModel } from '../core/channel-save.js';
+import { channelEditState, channelWriteRejected, isChannelDisabled, saveChannelModel } from '../core/channel-save.js';
 import { isInvalidChannelPlaceholder } from '../core/channel-xml.js';
 import { captureEngineSession } from '../core/engine-fetch.js';
 import { parseMessageDocument } from '../core/message-xml.js';
-import { channelScripts, validateChannelScripts } from './channel-script-validation.js';
+import { channelScripts } from './channel-settings.js';
+import { validateScript } from '../core/serialize.js';
+import { webSupportBase } from '../core/websupport.js';
 import { channelDependencyState, persistLibraryAssociations, persistChannelDependencies } from '../core/channel-dependencies.js';
 
 export type ChannelEnabledIntent = {
@@ -64,17 +66,13 @@ export function acknowledgedEnabledWrites() {
     return new Map([...enabledWrites].filter(([, write]) => write.acknowledged));
 }
 
-function acknowledgedChannelDisable(id: string) {
+function localChannelDisable(id: string, state?: 'acknowledged') {
     const write = localEnabledWrite(id);
-    return write?.acknowledged && !write.enabled ? write : write?.previousDisable;
-}
-
-function disableOutcomeUnknown(error: unknown): boolean {
-    return !(error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408);
+    return write && !write.enabled && (state !== 'acknowledged' || write.acknowledged) ? write : write?.previousDisable;
 }
 
 export async function writeChannelEnabled(id: string, intent: ChannelEnabledIntent, assertSession: () => void) {
-    const previousDisable = acknowledgedChannelDisable(id);
+    const previousDisable = localChannelDisable(id, 'acknowledged');
     const { enabled } = intent;
     const write: ChannelEnabledWrite = { request: api.channels.setEnabled(id, enabled), assertSession, enabled, acknowledged: false, previousDisable };
     intent.write = write;
@@ -85,7 +83,7 @@ export async function writeChannelEnabled(id: string, intent: ChannelEnabledInte
         write.acknowledged = true;
     } catch (error) {
         // A lost receipt can outlive the local write while Deploy still has an older list.
-        if (!enabled && disableOutcomeUnknown(error) && localEnabledWrite(id) === write) {
+        if (!enabled && !channelWriteRejected(error) && localEnabledWrite(id) === write) {
             blockActiveBulkDeploys(id);
         }
         throw error;
@@ -104,14 +102,12 @@ function isQueued(intent?: ChannelEnabledIntent): intent is ChannelEnabledIntent
 
 export function hasLocalChannelDisable(id: string, observedWrite?: ChannelEnabledWrite): boolean {
     const intent = channelEnabledIntents.get(id);
-    const write = localEnabledWrite(id);
-    const disable = write?.enabled === false ? write : write?.previousDisable;
+    const disable = localChannelDisable(id);
     return (isQueued(intent) && !intent.enabled) || (disable !== undefined && disable !== observedWrite);
 }
 
 export function recordChannelEnabledChoice(channel: { id: string }, enabled: boolean) {
-    const write = localEnabledWrite(channel.id);
-    const disable = enabled ? (write?.enabled === false ? write : write?.previousDisable) : undefined;
+    const disable = enabled ? localChannelDisable(channel.id) : undefined;
     const pending = channelEnabledIntents.get(channel.id);
     // Bind the choice to the opposing action that was already pending.
     const intent = isQueued(pending) && pending.enabled !== enabled ? pending : undefined;
@@ -133,7 +129,7 @@ export function capturePendingChannelDisable(id: string, isCurrent: () => boolea
             if (!isCurrent()) return false;
             // A lost response can leave the engine processing Disable after the
             // confirmation opens. Ask the operator to check before trying again.
-            if (disableOutcomeUnknown(error)) {
+            if (!channelWriteRejected(error)) {
                 toast('The Disable action outcome is unknown. Check the saved channel before deploying again.', 'warn');
                 return false;
             }
@@ -238,7 +234,7 @@ export async function deploySavedChannel(channelId: string, isCurrent: () => boo
         const write = localEnabledWrite(channelId);
         if (write?.enabled === false && !await waitForEnabledWrite(write)) return false;
         if (!isCurrent()) return false;
-        if (acknowledgedChannelDisable(channelId)) {
+        if (localChannelDisable(channelId, 'acknowledged')) {
             toast('This channel was disabled from Channels. Enable and save the channel before deploying. If the enabled checkbox is already selected, clear and select it again.', 'warn');
             return false;
         }
@@ -273,6 +269,36 @@ function skipEnabledIntentAfterSave(intent: ChannelEnabledIntent, reason: string
     intent.skip = `${reason} Try ${action} it again.`;
 }
 
+export async function validateChannelScripts(scripts: ReturnType<typeof channelScripts>, assertSession: () => void) {
+    const errors: string[] = [];
+    const unavailable: string[] = [];
+    const pending = scripts.filter(script => script.text.trim());
+    if (!pending.length) return { errors, unavailable, unsupported: false };
+
+    assertSession();
+    let base: string | null;
+    try {
+        base = await webSupportBase();
+    } catch (e) {
+        assertSession();
+        unavailable.push(`Script validation unavailable: ${(e as Error)?.message || e}`);
+        return { errors, unavailable, unsupported: false };
+    }
+    assertSession();
+    // Only confirmed missing endpoints establish the optional capability is
+    // absent. An installed validator's failure is a separate result.
+    if (base === null) return { errors, unavailable, unsupported: true };
+
+    const results = await Promise.all(pending.map(script => validateScript(script.text)));
+    assertSession();
+    results.forEach((result, index) => {
+        const label = pending[index].label;
+        if (result.ok === false && result.message !== 'Unknown error occurred during validation.') errors.push(`${label} script: ${result.message}`);
+        else if (result.ok !== true) unavailable.push(`Validation unavailable for the ${label} script: ${result.message}`);
+    });
+    return { errors, unavailable, unsupported: false };
+}
+
 async function saveEditorChannel(channel: any, assertSession: () => void, release: () => void): Promise<boolean> {
     assertSession();
     const wasDisabled = isChannelDisabled(channel);
@@ -281,7 +307,7 @@ async function saveEditorChannel(channel: any, assertSession: () => void, releas
     const earlierWrite = localEnabledWrite(channel.id);
     if (!await waitForEnabledWrite(earlierWrite)) return false;
     assertSession();
-    const disable = acknowledgedChannelDisable(channel.id);
+    const disable = localChannelDisable(channel.id, 'acknowledged');
     const enableAfterDisable = disable !== undefined
         && (choice?.disable === disable || choice?.intent?.write === disable);
     const conflictingIntent = earlierIntent === choice?.intent && isQueued(earlierIntent) ? earlierIntent : undefined;

@@ -363,35 +363,31 @@ async function assertEnabledWrites(edit, before, enabled, message, options = scr
     return attempts;
 }
 
+async function recoverDisabledSave(edit, {
+    mutate, expectedEnabled = true, retryEnabled = true, retain = false, options = scriptSave
+}) {
+    const baseline = channelEditState(edit).workingBaseline;
+    const before = await loseReceipt(edit, options, retain);
+    assert.equal(edit.exportData.metadata.enabled, false, 'a lost receipt clears the stale Enable choice');
+    assert.equal(channelEditState(edit).workingBaseline, baseline, 'a lost receipt does not mark the draft clean');
+    mutate?.(server);
+    if (edit.deployScript === invalidScript) edit.deployScript = 'return;';
+    if (retryEnabled) edit.exportData.metadata.enabled = true;
+    return assertEnabledWrites(edit, before, [false, expectedEnabled], edit.id, options);
+}
+
 for (const initial of ['enabled', 'disabled', 'new']) {
     const model = original();
     if (initial === 'disabled') model.exportData.metadata.enabled = false;
     const edit = await openDraft(model, initial === 'new');
-    const baseline = channelEditState(edit).workingBaseline;
     edit.exportData.metadata.enabled = true;
     edit.deployScript = invalidScript;
-    const before = await loseReceipt(edit);
-    assert.equal(edit.exportData.metadata.enabled, false, 'an invalid write with a lost receipt clears the stale Enable choice');
-    assert.equal(channelEditState(edit).workingBaseline, baseline, 'a lost receipt does not mark the draft clean');
-    edit.deployScript = 'return;';
-    const attempts = await assertEnabledWrites(edit, before, [false, false], initial);
-    assert.equal(edit.exportData.metadata.enabled, false);
+    const attempts = await recoverDisabledSave(edit, { retryEnabled: false, expectedEnabled: false });
     assert.equal(attempts.filter(write => write.url.endsWith('/channels')).length, initial === 'new' ? 1 : 0);
     await assertSaved(edit, scriptSave, 0);
     edit.exportData.metadata.enabled = true;
     await assertSaved(edit);
     assert.equal(server.exportData.metadata.enabled, true, 'a new Enable choice after the retry is preserved');
-}
-
-async function recoverDisabledSave(edit, {
-    mutate, expectedEnabled = true, retryEnabled = true, retain = false, options = scriptSave
-}) {
-    const before = await loseReceipt(edit, options, retain);
-    assert.equal(edit.exportData.metadata.enabled, false);
-    mutate(server);
-    if (edit.deployScript === invalidScript) edit.deployScript = 'return;';
-    edit.exportData.metadata.enabled = retryEnabled;
-    return assertEnabledWrites(edit, before, [false, expectedEnabled], `recovering ${edit.id}`, options);
 }
 
 // XStream restores omitted booleans as false. Genuine settings changes invalidate the receipt.

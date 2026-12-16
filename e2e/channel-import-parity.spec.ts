@@ -155,13 +155,28 @@ for (const collection of ['unwrapped', 'wrapped', 'qualified'] as const) {
     });
 }
 
-for (const [shape, collection] of [['empty object', {}], ['linked list', { '@class': 'linked-list' }], ['empty text', '']] as const) {
-    test(`JSON import preserves empty metadata columns (${shape})`, async ({ page }) => {
+for (const [shape, collection, wrapper] of [
+    ['empty object', {}, 'exportData'], ['linked list', { '@class': 'linked-list' }, 'metadata'], ['empty text', '', 'metadata']
+] as const) {
+    test(`JSON import with singleton ${wrapper} preserves ${shape} columns and saves invalid scripts disabled`, async ({ page }) => {
         const channel = makeChannel('empty-metadata');
         channel.properties.metaDataColumns = [collection];
+        const script = { '@class': 'string', $: invalidLifecycleScript };
+        channel.deployScript = wrapper === 'exportData' ? [script] : script;
+        channel.undeployScript = [];
+        const metadata = { enabled: true, pruningSettings: [{ pruneMetaDataDays: 10 }] };
+        channel.exportData = wrapper === 'exportData' ? [{ metadata }] : { metadata: [metadata] };
         const { save } = await importNewDraft(page, channel.id, JSON.stringify({ channel }));
         await expect(page.getByText('No custom metadata columns', { exact: true })).toBeVisible();
-        expect((await save()).postDataJSON().channel.properties.metaDataColumns).toEqual(collection);
+        await expect(page.getByRole('spinbutton', { name: 'Metadata pruning age (days)' })).toHaveValue('10');
+        await expect(page.getByRole('checkbox', { name: 'Allow message archiving' })).not.toBeChecked();
+        const saved = (await save()).postDataJSON().channel;
+        await expect(page.getByRole('dialog', { name: 'Warning', exact: true })).toContainText('Channel saved disabled');
+        expect(saved.properties.metaDataColumns).toEqual(collection);
+        expect(saved).toMatchObject({
+            deployScript: invalidLifecycleScript, undeployScript: '',
+            exportData: { metadata: { enabled: false, pruningSettings: { pruneMetaDataDays: 10, archiveEnabled: false } } }
+        });
     });
 }
 
@@ -210,27 +225,6 @@ for (const format of ['json', 'xml'] as const) {
             } else for (const [key, value] of Object.entries(expected)) expect(write.postData()).toContain(`<${key}>${value}</${key}>`);
         });
     }
-}
-
-for (const field of ['exportData', 'metadata'] as const) {
-    test(`JSON import with singleton ${field} saves invalid scripts disabled`, async ({ page }) => {
-        const channel = makeChannel('script-record');
-        const typedScript = { '@class': 'string', $: invalidLifecycleScript };
-        channel.deployScript = field === 'exportData' ? [typedScript] : typedScript;
-        channel.undeployScript = [];
-        channel.exportData = { metadata: { enabled: true, pruningSettings: [{ pruneMetaDataDays: 10 }] } };
-        if (field === 'exportData') channel.exportData = [channel.exportData];
-        else channel.exportData.metadata = [channel.exportData.metadata];
-        const { save } = await importNewDraft(page, channel.id, JSON.stringify({ channel }));
-        await expect(page.getByRole('spinbutton', { name: 'Metadata pruning age (days)' })).toHaveValue('10');
-        await expect(page.getByRole('checkbox', { name: 'Allow message archiving' })).not.toBeChecked();
-        const write = await save();
-        await expect(page.getByRole('dialog', { name: 'Warning', exact: true })).toContainText('Channel saved disabled');
-        expect(write.postDataJSON().channel).toMatchObject({
-            deployScript: invalidLifecycleScript, undeployScript: '',
-            exportData: { metadata: { enabled: false, pruningSettings: { pruneMetaDataDays: 10, archiveEnabled: false } } }
-        });
-    });
 }
 
 test('XML import retains and validates typed lifecycle script text before deployment', async ({ page }) => {

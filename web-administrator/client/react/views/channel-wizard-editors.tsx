@@ -21,9 +21,8 @@ import { mountReact } from '../mount.jsx';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
 import { CodeEditor } from '../ui.jsx';
 import { loadErrorMessage } from '../load-error.js';
-import { CHANNEL_SCRIPTS } from '../channel-script-validation.js';
 import { recordChannelEnabledChoice } from '../channel-persistence.js';
-import { pruningAgeDraft } from '../channel-settings.js';
+import { CHANNEL_SCRIPTS, destinationQueueValues, pruningAgeDraft } from '../channel-settings.js';
 import { Icon } from '../bridges.jsx';
 import { openRadixDialog } from '../dialog-host.jsx';
 import { metaDataColumns } from '../../core/channel-save.js';
@@ -468,23 +467,22 @@ export function ConnectorPropertiesPanels({ channel, connector, mode, onChange }
 // Queue Settings section. Rendered ABOVE the connector panel (classic layout).
 export function QueueSettings({ connector, onChange }: any) {
     const savedSettings = connector.properties?.destinationConnectorProperties;
-    const dcp = oie.xStreamConnectorSettings(savedSettings);
+    const settings = oie.xStreamConnectorSettings(savedSettings);
     const [, tick] = useReducer((x: any) => x + 1, 0);
     const [open, setOpen] = useState(false);
-    if (!dcp) return null;
+    if (!settings) return null;
+    const dcp = destinationQueueValues(settings);
     const changed = () => {
-        if (savedSettings !== dcp) connector.properties.destinationConnectorProperties = dcp;
+        if (savedSettings !== settings) connector.properties.destinationConnectorProperties = settings;
         tick();
         if (onChange) onChange();
     };
-    const set = (k: any, v: any) => { dcp[k] = v; changed(); };
-    const num = (k: any, v: any) => { dcp[k] = String(parseInt(v, 10) || 0); changed(); };
-    const mode = !oie.isXStreamBooleanTrue(dcp.queueEnabled) ? 'never' : (oie.isXStreamBooleanTrue(dcp.sendFirst) ? 'failure' : 'always');
-    const reattach = dcp.reattachAttachments;
-    const reattachAttachments = reattach === undefined || oie.isXStreamBooleanTrue(reattach);
-    const setMode = (m: any) => { dcp.queueEnabled = m !== 'never'; dcp.sendFirst = m === 'failure'; changed(); };
+    const set = (k: any, v: any) => { settings[k] = v; changed(); };
+    const num = (k: any, v: any) => set(k, String(parseInt(v, 10) || 0));
+    const mode = !dcp.queueEnabled ? 'never' : (dcp.sendFirst ? 'failure' : 'always');
+    const setMode = (m: any) => { settings.queueEnabled = m !== 'never'; settings.sendFirst = m === 'failure'; changed(); };
     const nm = `q-${connector.metaDataId}`;
-    const retries = Number(oie.xStreamText(dcp.retryCount)) || 0;
+    const retries = Number(dcp.retryCount) || 0;
 
     const col = (label: any, control: any) => (
         <div className="flex flex-col gap-1.5">
@@ -515,17 +513,17 @@ export function QueueSettings({ connector, onChange }: any) {
                             <span className="text-text-faint text-[11px]">{retries} {retries === 1 ? 'retry' : 'retries'}</span>
                         </div>
                     ))}
-                    {col('Validate Response', radios(`${nm}-vr`, YN, oie.isXStreamBooleanTrue(dcp.validateResponse), (v: any) => set('validateResponse', v)))}
-                    {col('Reattach Attachments', radios(`${nm}-ra`, YN, reattachAttachments, (v: any) => set('reattachAttachments', v)))}
+                    {col('Validate Response', radios(`${nm}-vr`, YN, dcp.validateResponse, (v: any) => set('validateResponse', v)))}
+                    {col('Reattach Attachments', radios(`${nm}-ra`, YN, dcp.reattachAttachments !== false, (v: any) => set('reattachAttachments', v)))}
                 </div>
                 {open && (
                     <div className="border-t border-line pt-3 grid sm:grid-cols-2 gap-x-6 gap-y-3">
-                        <label className="flex items-center gap-3"><span className="w-[135px] text-text-dim text-[11px]">Retry count</span><input type="number" className="w-[81px]" value={String(oie.xStreamText(dcp.retryCount) ?? '0')} onChange={(e: any) => num('retryCount', e.target.value)} /></label>
-                        <label className="flex items-center gap-3"><span className="w-[135px] text-text-dim text-[11px]">Retry interval (ms)</span><input type="number" className="w-[99px]" value={String(oie.xStreamText(dcp.retryIntervalMillis) ?? '10000')} onChange={(e: any) => num('retryIntervalMillis', e.target.value)} /></label>
-                        <label className="flex items-center gap-3"><span className="w-[135px] text-text-dim text-[11px]">Queue threads</span><input type="number" className="w-[81px]" value={String(oie.xStreamText(dcp.threadCount) ?? '1')} onChange={(e: any) => num('threadCount', e.target.value)} /></label>
-                        <label className="flex items-center gap-3"><span className="w-[135px] text-text-dim text-[11px]">Queue buffer size</span><input type="number" min={0} title="0 uses the server default" className="w-[99px]" value={String(oie.xStreamText(dcp.queueBufferSize) ?? '0')} onChange={(e: any) => num('queueBufferSize', e.target.value)} /></label>
-                        <label className="flex items-center gap-2"><input type="checkbox" checked={oie.isXStreamBooleanTrue(dcp.rotate)} disabled={mode === 'never'} onChange={(e: any) => set('rotate', e.target.checked)} />Rotate queue on failure</label>
-                        <label className="flex items-center gap-2"><input type="checkbox" checked={oie.isXStreamBooleanTrue(dcp.regenerateTemplate)} onChange={(e: any) => set('regenerateTemplate', e.target.checked)} />Regenerate template on retry</label>
+                        <label className="flex items-center gap-3"><span className="w-[135px] text-text-dim text-[11px]">Retry count</span><input type="number" className="w-[81px]" value={dcp.retryCount ?? '0'} onChange={(e: any) => num('retryCount', e.target.value)} /></label>
+                        <label className="flex items-center gap-3"><span className="w-[135px] text-text-dim text-[11px]">Retry interval (ms)</span><input type="number" className="w-[99px]" value={dcp.retryIntervalMillis ?? '10000'} onChange={(e: any) => num('retryIntervalMillis', e.target.value)} /></label>
+                        <label className="flex items-center gap-3"><span className="w-[135px] text-text-dim text-[11px]">Queue threads</span><input type="number" className="w-[81px]" value={dcp.threadCount ?? '1'} onChange={(e: any) => num('threadCount', e.target.value)} /></label>
+                        <label className="flex items-center gap-3"><span className="w-[135px] text-text-dim text-[11px]">Queue buffer size</span><input type="number" min={0} title="0 uses the server default" className="w-[99px]" value={dcp.queueBufferSize ?? 0} onChange={(e: any) => num('queueBufferSize', e.target.value)} /></label>
+                        <label className="flex items-center gap-2"><input type="checkbox" checked={dcp.rotate} disabled={mode === 'never'} onChange={(e: any) => set('rotate', e.target.checked)} />Rotate queue on failure</label>
+                        <label className="flex items-center gap-2"><input type="checkbox" checked={dcp.regenerateTemplate} onChange={(e: any) => set('regenerateTemplate', e.target.checked)} />Regenerate template on retry</label>
                     </div>
                 )}
             </div>
