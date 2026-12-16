@@ -485,14 +485,14 @@ function isPositiveXStreamInteger(value: unknown): boolean {
     return typeof count === 'number' && Number.isInteger(count) && count > 0 && count <= 2147483647;
 }
 
-function validateDestinationQueue(destination: WireConnector): string[] {
-    const settings = xStreamConnectorSettings((destination?.properties as OieObject | undefined)?.destinationConnectorProperties);
-    if (destination?.enabled === false || (destination?.enabled as unknown) === 'false' || !isXStreamBooleanTrue(settings?.queueEnabled)) return [];
-
+function validateDestinationSettings(destination: WireConnector): string[] {
+    const settings = xStreamConnectorSettings((destination.properties as OieObject | undefined)?.destinationConnectorProperties);
+    const queued = isXStreamBooleanTrue(settings?.queueEnabled);
+    const needsRetryInterval = queued || isPositiveXStreamInteger(settings?.retryCount);
     const name = destination.name || `Destination ${destination.metaDataId}`;
     return [
-        !isPositiveXStreamInteger(settings?.threadCount) && 'Queue threads',
-        !isPositiveXStreamInteger(settings?.retryIntervalMillis) && 'Retry interval'
+        queued && !isPositiveXStreamInteger(settings?.threadCount) && 'Queue threads',
+        needsRetryInterval && !isPositiveXStreamInteger(settings?.retryIntervalMillis) && 'Retry interval'
     ].filter(Boolean).map(label => `${label} must be greater than zero (${name}).`);
 }
 
@@ -518,12 +518,9 @@ export function validateChannelPruning(channel: OieObject): string[] {
 
 /** Validate the destination collection and active queues in either editor. */
 export function validateChannelDestinations(destinations: WireConnector[]): string[] {
-    const problems: string[] = [];
-    if (!destinations.length) problems.push('At least one destination connector is required');
-    else if (!destinations.some(d => d && d.enabled !== false && (d.enabled as unknown) !== 'false')) {
-        problems.push('At least one destination must be enabled');
-    }
-    return problems.concat(destinations.flatMap(validateDestinationQueue));
+    if (!destinations.length) return ['At least one destination connector is required'];
+    const enabled = destinations.filter(d => d && d.enabled !== false && (d.enabled as unknown) !== 'false');
+    return enabled.length ? enabled.flatMap(validateDestinationSettings) : ['At least one destination must be enabled'];
 }
 
 export function validateChannel(channel: OieObject | null | undefined): string[] {

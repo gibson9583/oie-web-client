@@ -210,5 +210,19 @@ for (const [value, warnings] of [
     eq(`active queue numeric settings from ${JSON.stringify(value)}`, validateChannel(channel).length, warnings);
 }
 
+const retryWarning = 'Retry interval must be greater than zero (Archive).';
+for (const [retryCount, retryIntervalMillis, enabled, warning] of [
+    [3, 0, true, retryWarning],
+    [[{ '@class': 'int', $: '+0x3' }], 0, true, retryWarning],
+    [3, 1000, true, ''],
+    [0, 0, true, ''],
+    [3, 0, false, '']
+]) {
+    const channel = channelWithQueues('PRODUCTION', {}, { queueEnabled: false, threadCount: 0, retryCount, retryIntervalMillis });
+    channel.destinationConnectors.connector[1].enabled = enabled;
+    eq(`nonqueued retries ${JSON.stringify(retryCount)} at ${retryIntervalMillis}ms (enabled=${enabled})`,
+        validateChannel(channel).join(', '), warning);
+}
+
 console.log(`\noie.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
