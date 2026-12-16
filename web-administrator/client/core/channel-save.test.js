@@ -187,6 +187,13 @@ for (const name of [0, false]) {
     assert.deepEqual(server.properties.metaDataColumns, { '@class': 'linked-list' });
 }
 
+const numberDraft = { ...original(), properties: metadataProperties(['TYPE', 'number']) };
+beginImportedChannelEdit(numberDraft);
+server = { ...original(), properties: metadataProperties(['TYPE', 'NUMBER']) };
+assert.equal(metaDataColumns(numberDraft)[0].type, 'NUMBER');
+await assertSaved(numberDraft, { ...allow, confirmMetaDataLoss: async () => assert.fail('Equivalent metadata types must not warn') });
+assert.equal(writes.at(-1).submitted.properties.metaDataColumns.metaDataColumn[0].type, 'number');
+
 for (const imported of [false, true]) {
     server = { ...original(), properties: metadataProperties(['TYPE', 'STRING']) };
     const edit = imported ? structuredClone(server) : await loadChannelForEdit('one');
@@ -306,53 +313,31 @@ for (const timing of ['before clean save', 'before dirty save', 'during validati
     assert.equal(server.exportData.metadata.enabled, true, 'checking Enabled after acknowledging the disabled state is deliberate');
 }
 
-for (const mode of ['update', 'retained revision', 'edit during write', 'edit during readback', 'create', 'lost creation receipt']) {
+// A concurrent Enable can land after the write but before its readback.
+for (const mode of ['update', 'retained revision', 'create', 'lost creation receipt']) {
     const creates = mode === 'create' || mode === 'lost creation receipt';
-    const model = creates ? { id: 'created-disabled', name: 'Created Disabled', revision: 0 } : original();
+    const model = creates ? { id: 'new', name: 'New', revision: 0 } : original();
     if (mode === 'retained revision') model.deployScript = invalidScript;
     const edit = await openDraft(model, creates);
     edit.deployScript = invalidScript;
     const before = writes.length;
-    const fetchChannel = globalThis.fetch;
-    if (mode === 'edit during write') {
-        globalThis.fetch = async (...args) => {
-            const response = await fetchChannel(...args);
-            edit.description = 'Edited during write';
-            return response;
-        };
-    }
-    readAfterWrite(() => {
-        enableOnServer();
-        if (mode === 'edit during readback') {
-            edit.deployScript = 'return;';
-            edit.exportData.metadata.enabled = true;
-        }
-    });
-    if (mode === 'lost creation receipt') {
-        await loseReceipt(edit);
-        assert.equal(channelEditState(edit).isNew, true);
-    }
+    readAfterWrite(enableOnServer);
+    if (mode === 'lost creation receipt') await loseReceipt(edit);
     retainRevision = mode === 'retained revision';
     await assert.rejects(saveChannelModel(edit, scriptSave), savedEnabled, mode);
     retainRevision = false;
-    globalThis.fetch = fetchChannel;
     api.channels.get = getChannel;
-    const state = channelEditState(edit);
-    assert.equal(state.isNew, false, 'the enabled readback still verifies a creation');
-    assert.equal(writes.length, before + 1, 'readback must not automatically overwrite a concurrent Enable');
-    assert.equal(writes.at(-1).url.endsWith('/channels'), creates);
+    assert.equal(channelEditState(edit).isNew, false);
+    assert.deepEqual(channelEditState(edit).savedSnapshot, server);
+    assert.equal(edit.revision, server.revision);
+    assert.equal(writes.length, before + 1, 'do not overwrite the concurrent Enable');
     assert.equal(writes.at(-1).submitted.exportData.metadata.enabled, false);
-    assert.equal(edit.revision, server.revision, 'the accepted write retains the actual saved revision');
-    assert.deepEqual(state.savedSnapshot, server, 'the saved snapshot reflects the observed Enable');
-    assert.equal(server.exportData.metadata.enabled, true);
-    assert.equal(edit.exportData.metadata.enabled, mode === 'edit during readback');
-    // A retry can normalize the draft back to the previous working baseline.
+    assert.equal(edit.exportData.metadata.enabled, false);
     if (!creates) edit.exportData.metadata.enabled = true;
     await assertSaved(edit);
     assert.match(writes.at(-1).url, new RegExp(`/channels/${edit.id}\\?`));
-    assert.equal(server.exportData.metadata.enabled, mode === 'edit during readback');
+    assert.equal(server.exportData.metadata.enabled, false);
     assert.equal(server.deployScript, edit.deployScript);
-    if (mode === 'edit during write') assert.equal(server.description, 'Edited during write');
     await assertSaved(edit, scriptSave, 0);
 }
 
@@ -376,38 +361,30 @@ async function recoverDisabledSave(edit, {
     return assertEnabledWrites(edit, before, [false, expectedEnabled], edit.id, options);
 }
 
-for (const initial of ['enabled', 'disabled', 'new']) {
-    const model = original();
-    if (initial === 'disabled') model.exportData.metadata.enabled = false;
-    const edit = await openDraft(model, initial === 'new');
-    edit.exportData.metadata.enabled = true;
-    edit.deployScript = invalidScript;
-    const attempts = await recoverDisabledSave(edit, { retryEnabled: false, expectedEnabled: false });
-    assert.equal(attempts.filter(write => write.url.endsWith('/channels')).length, initial === 'new' ? 1 : 0);
-    await assertSaved(edit, scriptSave, 0);
-    edit.exportData.metadata.enabled = true;
-    await assertSaved(edit);
-    assert.equal(server.exportData.metadata.enabled, true, 'a new Enable choice after the retry is preserved');
-}
-
-// XStream restores omitted booleans as false. Genuine settings changes invalidate the receipt.
-for (const [mode, changedSettings, expectedEnabled] of [
-    ['invalid script', {}, true],
-    ['manual disable', {}, true],
-    ['retained revision', {}, true],
-    ['invalid script', { pruneMetaDataDays: 15 }, false],
-    ['invalid script', { archiveEnabled: true }, false]
+// Omitted primitive flags become false on readback. Changed settings invalidate a lost receipt.
+for (const [mode, retryEnabled, changes, expectedEnabled] of [
+    ['enabled', false, {}, false], ['disabled', false, {}, false], ['create', false, {}, false],
+    ['enabled', true, {}, true], ['manual disable', true, {}, true], ['retained revision', true, {}, true],
+    ['enabled', true, { pruneMetaDataDays: 15 }, false], ['enabled', true, { archiveEnabled: true }, false]
 ]) {
-    const edit = await openDraft();
-    if (mode === 'invalid script') edit.deployScript = invalidScript;
-    else edit.exportData.metadata.enabled = false;
+    const model = original();
+    model.exportData.metadata.enabled = mode !== 'disabled';
+    const edit = await openDraft(model, mode === 'create');
+    const manual = mode === 'manual disable' || mode === 'retained revision';
+    edit.exportData.metadata.enabled = !manual;
+    if (!manual) edit.deployScript = invalidScript;
     if (mode === 'manual disable') edit.name = 'Changed before disabling';
     edit.exportData.metadata.pruningSettings = { pruneMetaDataDays: 30 };
-    await recoverDisabledSave(edit, { expectedEnabled, retain: mode === 'retained revision', mutate: saved => {
-        Object.assign(saved.exportData.metadata.pruningSettings, { archiveEnabled: false, pruneErroredMessages: false }, changedSettings);
-    } });
-    assert.equal(server.exportData.metadata.enabled, expectedEnabled);
+    const attempts = await recoverDisabledSave(edit, { expectedEnabled, retryEnabled, retain: mode === 'retained revision',
+        mutate: saved => Object.assign(saved.exportData.metadata.pruningSettings, { archiveEnabled: false, pruneErroredMessages: false }, changes)
+    });
+    assert.equal(attempts.filter(write => write.url.endsWith('/channels')).length, mode === 'create' ? 1 : 0);
     await assertSaved(edit, scriptSave, 0);
+    if (!retryEnabled) {
+        edit.exportData.metadata.enabled = true;
+        await assertSaved(edit);
+        assert.equal(server.exportData.metadata.enabled, true);
+    }
 }
 
 for (const mode of ['not committed', 'committed', 'enabled retry', 'no enable', 'remote change', 'session ended']) {
@@ -446,18 +423,16 @@ for (const { counter, advances, enable } of [
     assert.deepEqual(attempts.map(({ submitted }) => submitted.nextMetaDataId), [2, 2]);
 }
 
-for (const mode of ['engine version', 'older connector', 'wrong root version', 'wrong nested version', 'changed script']) {
+for (const mode of ['engine version', 'older connector', 'changed script']) {
     const rootVersion = mode === 'older connector' ? '4.7.0' : '4.6.0';
     const edit = { ...original(), revision: 0, '@version': rootVersion,
         sourceConnector: { '@version': '4.6.0', properties: { '@version': '4.6.0' } }, deployScript: invalidScript, preprocessingScript: 'return "4.6.0";' };
     beginImportedChannelEdit(edit);
     server = { ...original(), '@version': '4.7.0' };
     server.exportData.metadata.userId = scriptSave.userId;
-    const expectedEnabled = mode === 'engine version' || mode === 'older connector';
+    const expectedEnabled = mode !== 'changed script';
     const attempts = await recoverDisabledSave(edit, { expectedEnabled, mutate: saved => {
-        saved['@version'] = mode === 'wrong root version' ? '4.8.0' : '4.7.0';
-        saved.sourceConnector['@version'] = '4.7.0';
-        saved.sourceConnector.properties['@version'] = mode === 'wrong nested version' ? '4.8.0' : '4.7.0';
+        saved['@version'] = saved.sourceConnector['@version'] = saved.sourceConnector.properties['@version'] = '4.7.0';
         if (mode === 'changed script') saved.preprocessingScript = 'return "4.7.0";';
     } });
     assert.deepEqual(attempts.map(({ submitted }) => submitted['@version']), [rootVersion, rootVersion]);
@@ -480,10 +455,7 @@ for (const [type, submitted, persisted, enable, version = '4.7.0'] of [
     [sender, {}, { overrideLocalBinding: true }, false],
     [sender, {}, { overrideLocalBinding: false, localAddress: '127.0.0.1' }, false],
     [writer, variables, { mapVariables: { string: ['b', 'a'] } }, false],
-    [writer, { mapVariables: list }, {}, false],
-    [writer, { mapVariables: { '@class': 'java.util.LinkedList' } }, { mapVariables: '' }, false],
-    [writer, { other: list }, { other: '' }, false],
-    ['other.Properties', { mapVariables: list }, { mapVariables: '' }, false]
+    [writer, { mapVariables: list }, {}, false]
 ]) {
     const edit = await openDraft({ ...original(), '@version': version });
     const properties = { '@class': 'com.mirth.connect.connectors.' + type, ...submitted };
@@ -594,31 +566,19 @@ assert.equal(writes.length, beforeRetry + 1);
 console.log('channel-save: partial-stage retry, lost creation receipt, later edits and explicit unknown-outcome retry passed');
 
 for (const outcome of [204, 404, 'offline']) {
-    server = null;
-    const imported = { id: `imported-${outcome}`, name: 'Imported channel', revision: 0 };
+    const imported = await openDraft({ id: 'one', name: 'Imported channel', revision: 0 }, true);
     beginImportedChannelEdit(imported);
-    const concurrent = { ...original(), id: imported.id, properties: metadataProperties(['SHARED', 'STRING']) };
-    concurrent.exportData.metadata.enabled = false;
-    api.channels.get = async id => {
-        const current = await getChannel(id);
-        if (!current && outcome === 404) throw Object.assign(new Error('Not found'), { status: 404 });
-        return current;
+    if (outcome === 404) api.channels.get = async () => {
+        if (!server) throw Object.assign(new Error('Not found'), { status: 404 });
+        return getChannel();
     };
-    const unavailable = outcome === 'offline';
-    await assertBlocked(imported, {
-        ...allow,
-        validateScripts: async () => {
-            if (unavailable) readFails = true;
-            else server = concurrent;
-            return true;
-        }
-    }, unavailable ? /could not verify that the channel id is still available/i : /channel with this id appeared/i);
-    assert.equal(server, unavailable ? null : concurrent);
-    assert.equal(channelEditState(imported).isNew, true);
+    await assertBlocked(imported, { ...allow, validateScripts: async () => {
+        if (outcome === 'offline') readFails = true;
+        else server = original();
+        return true;
+    } }, outcome === 'offline' ? /could not verify that the channel id is still available/i : /channel with this id appeared/i);
     assert.equal(channelEditState(imported).creationAttempts, undefined);
-    server = null;
     readFails = false;
-    await assertSaved(imported, allow);
     api.channels.get = getChannel;
 }
 

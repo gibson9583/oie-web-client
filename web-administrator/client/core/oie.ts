@@ -444,7 +444,7 @@ const MAX_PRUNING_DAYS = 2147483647;
 /** Read the effective storage mode without changing the channel's wire representation. */
 export function channelMessageStorageMode(channel: OieObject): string | undefined {
     const mode = xStreamText(channel.properties?.messageStorageMode);
-    return typeof mode === 'string' ? mode : undefined;
+    return typeof mode === 'string' ? mode.toUpperCase() : undefined;
 }
 
 /** Match the storage requirements checked by Swing ChannelSetup on save. */

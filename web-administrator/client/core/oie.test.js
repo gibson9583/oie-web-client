@@ -132,8 +132,8 @@ for (const [source, destination, warnings, mode = 'METADATA'] of [
     [{ respondAfterProcessing: [typedBoolean('true')] }, {}, []],
     [{ respondAfterProcessing: true }, [{ queueEnabled: [typedBoolean('true')] }], [destinationWarning]],
     [{ respondAfterProcessing: true }, [{ queueEnabled: [typedBoolean('false')] }], []],
-    [null, [{ queueEnabled: [true] }], [sourceWarning, destinationWarning], ['METADATA']],
-    [null, [{ queueEnabled: [true] }], [sourceWarning, destinationWarning], { $: 'METADATA' }],
+    [null, [{ queueEnabled: [true] }], [sourceWarning, destinationWarning], ['Metadata']],
+    [null, [{ queueEnabled: [true] }], [sourceWarning, destinationWarning], { $: 'metadata' }],
     [null, [{ queueEnabled: [true] }], [], null],
     [null, [{ queueEnabled: [true] }], [], ['PRODUCTION']]
 ]) {

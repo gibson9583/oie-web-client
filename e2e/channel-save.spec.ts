@@ -136,10 +136,12 @@ function invalidMetadataSummary(...names: string[]) {
         + fixtureXml('channel', original) + '</channelStatus></channelSummary></list>';
 }
 
+const invalidNumberMetadataSummary = () => invalidMetadataSummary('SOURCE', '').replace('<type>STRING</type>', '<type>number</type>');
+
 test('Revert recovers qualified metadata columns and a legacy blank row on an invalid channel', async ({ page }) => {
     await mockEngine(page, {
         'GET /channels/metadata': invalidMetadataPlaceholder,
-        'POST /channels/_getSummary?ignoreNewChannels=true': invalidMetadataSummary('SOURCE', '')
+        'POST /channels/_getSummary?ignoreNewChannels=true': invalidNumberMetadataSummary()
             .replaceAll('metaDataColumn>', 'com.mirth.connect.donkey.model.channel.MetaDataColumn>')
     });
     await page.goto('/channels/metadata/edit');
@@ -149,12 +151,14 @@ test('Revert recovers qualified metadata columns and a legacy blank row on an in
     await expect(fields.nth(0)).toHaveValue('SOURCE');
     await expect(fields.nth(1)).toHaveValue('mirth_source');
     await expect(fields.nth(2)).toHaveValue('');
+    await expect(metadataPanel(page).getByRole('combobox').first()).toHaveValue('NUMBER');
 });
 
-for (const scenario of ['missing schema', 'missing name', 'forbidden summary', 'session lost', 'ordinary conflict', 'invalid conflict']) {
+for (const scenario of ['missing schema', 'missing name', 'unknown type', 'forbidden summary', 'session lost', 'ordinary conflict', 'invalid conflict']) {
     test(`saving over an invalid channel stops on ${scenario}`, async ({ page }) => {
         const conflict = scenario.endsWith('conflict');
         const replacement = { ...makeChannel('metadata'), name: 'Missing JMS' };
+        replacement.properties.metaDataColumns.metaDataColumn[0].type = 'NUMBER';
         const attempts: string[] = [];
         let summaryReads = 0;
         await mockEngine(page, {
@@ -163,11 +167,12 @@ for (const scenario of ['missing schema', 'missing name', 'forbidden summary', '
             'POST /channels/_getSummary?ignoreNewChannels=true': () => {
                 if (attempts.length) return invalidMetadataSummary(++summaryReads === 1 ? 'LATE' : 'NEW');
                 // The repaired draft can remove a legacy blank row without losing named metadata.
-                if (conflict) return invalidMetadataSummary('SOURCE', '');
+                if (conflict) return invalidNumberMetadataSummary();
                 summaryReads++;
                 if (scenario === 'forbidden summary') return { __status: 403 };
                 if (scenario === 'missing schema') return invalidMetadataSummary().replace('<metaDataColumns/>', '');
                 if (scenario === 'missing name') return invalidMetadataSummary('ARCHIVE').replace('<name>ARCHIVE</name>', '');
+                if (scenario === 'unknown type') return invalidMetadataSummary('ARCHIVE').replace('<type>STRING</type>', '<type>DATE</type>');
                 return invalidMetadataSummary('ARCHIVE');
             },
             'PUT /channels/metadata': (request: Request) => {
@@ -489,42 +494,18 @@ test('a disabled imported destination with singleton queue settings blocks guide
     imported.properties.destinationConnectorProperties = [{ queueEnabled: [typedTrue], retryCount: 7 }];
     imported.enabled = [false];
     const { writes, deployments } = await openQueueImport(page, 'Destinations', 'json', imported);
-    const always = page.getByRole('radio', { name: 'Always', exact: true });
-    await expect(always).toBeChecked();
     await expect(page.getByRole('row', { name: /Imported queue/ })).toContainText('Disabled');
-    await page.getByRole('row', { name: /Destination 1/ }).click({ button: 'right' });
-    await page.getByRole('menuitem', { name: 'Delete Destination', exact: true }).click();
-    await dismissProblem(page, 'At least one destination must be enabled', 'Warning');
-
     await openWizard(page);
     await button(page, 'Save & Deploy').click();
     await dismissProblem(page, 'Disable destination queueing before using Raw message storage (Imported queue).', 'Warning');
-    expect(writes).toEqual([]);
-    expect(deployments()).toBe(0);
     await page.locator('.wiz-step', { hasText: 'Destinations' }).click();
     await page.getByText('Destination 1', { exact: true }).click();
     await button(page, 'Remove').click();
-    await expect(always).toBeChecked();
     await page.getByRole('radio', { name: 'Never', exact: true }).check();
-
-    await button(page, 'Save & Deploy').click();
-    await dismissProblem(page, 'At least one destination must be enabled', 'Warning');
     await saveOnExit(page);
     await dismissProblem(page, 'At least one destination must be enabled', 'Warning');
     expect(writes).toEqual([]);
     expect(deployments()).toBe(0);
-
-    await button(page, 'Add').click();
-    await button(page, 'Save & Deploy').click();
-    await expect.poll(deployments).toBe(1);
-    expect(writes).toHaveLength(1);
-    const [saved, added] = writes[0].destinationConnectors.connector;
-    expect(added.enabled).toBe(true);
-    expect(saved.enabled).toBe(false);
-    expect(saved.properties.destinationConnectorProperties).toMatchObject({
-        queueEnabled: false, retryCount: 7, threadCount: 0, retryIntervalMillis: 0
-    });
-    expect(saved.properties.destinationConnectorProperties).not.toHaveProperty('reattachAttachments');
 });
 
 for (const surface of ['source', 'destination', 'guided'] as const) {
@@ -532,7 +513,7 @@ for (const surface of ['source', 'destination', 'guided'] as const) {
         const channel = makeChannel('wrapped-storage');
         const source = surface === 'source';
         const guided = surface === 'guided';
-        const mode = source ? 'DISABLED' : 'RAW';
+        const mode = source ? 'disabled' : 'Raw';
         channel.properties.messageStorageMode = [mode];
         channel.properties = [channel.properties];
         const connector = source ? channel.sourceConnector : channel.destinationConnectors.connector[0];

@@ -1,6 +1,6 @@
 import { channelEditState, isNewChannelDraft, loadChannelForEdit, metaDataColumns } from '../../core/channel-save.js';
 import { channelScripts } from '../channel-settings.js';
-import { persistChannelModel, confirmLibraryOverwrite, channelSessionActive, warnIfChannelSavedAsInvalid, isChannelDisabled, warnIfChannelDisabled, deploySavedChannel } from '../channel-persistence.js';
+import { persistChannelModel, confirmLibraryOverwrite, channelSessionActive, warnIfChannelSavedAsInvalid, isChannelDisabled, warnIfChannelDisabled, deploySavedChannel, capturePendingChannelDisable } from '../channel-persistence.js';
 import { withEditorSave } from '../save-lock.js';
 import { loadErrorMessage } from '../load-error.js';
 import { channelDependencyState, persistLibraryAssociations, persistChannelDependencies } from '../../core/channel-dependencies.js';
@@ -835,6 +835,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
     async function saveChannelUnlocked(deploy: any) {
         const isCurrent = channelSessionActive(isEditorActive);
         if (!isCurrent()) return false;
+        const checkDisable = deploy ? capturePendingChannelDisable(channel.id, isCurrent) : undefined;
         const probs = allProblems();
         if (probs.length) {
             const s = firstProblemStep();
@@ -845,6 +846,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
         let stage = 'channel';
         setStageFailure(null);
         try {
+            if (checkDisable && !await checkDisable()) return false;
             const saved = await persistChannelModel(channel);
             if (!isCurrent() || !saved) return false;
             stage = 'code template libraries';
@@ -859,9 +861,9 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
             dirtyRef.current = false;
             store.setState('editingChannelDirty', false);
             if (warnIfChannelSavedAsInvalid(channel)) return true;
-            if (deploy && !editState.savedScriptIssue && !warnIfChannelDisabled(channel)) {
+            if (checkDisable && !editState.savedScriptIssue && !warnIfChannelDisabled(channel)) {
                 stage = 'deployment';
-                if (!await deploySavedChannel(channel.id, isCurrent)) return false;
+                if (!await checkDisable() || !await deploySavedChannel(channel.id, isCurrent)) return false;
             }
             return true;
         } catch (e: any) {

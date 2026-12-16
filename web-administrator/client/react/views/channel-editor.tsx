@@ -1137,6 +1137,7 @@ function openDebugDeployModal(channel: any, save: () => Promise<boolean>, isEdit
                     if (!isCurrent() || !saved) return false;
                     const editState = channelEditState(channel);
                     if (editState.savedAsInvalid || editState.savedScriptIssue || warnIfChannelDisabled(channel)) return true;
+                    if (!await checkDisable()) return true;
                     const debugOptions = state.map(on => on ? 't' : 'f').join(',');
                     try {
                         const deployed = await withEditorSave(() => deploySavedChannel(channel.id, isCurrent, debugOptions), 'Deploying channel…');

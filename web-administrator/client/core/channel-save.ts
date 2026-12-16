@@ -132,15 +132,27 @@ export function beginImportedChannelEdit(channel: object, serialize?: (submitted
     state.serialize = serialize;
 }
 
+const metaDataColumnTypes = ['STRING', 'NUMBER', 'BOOLEAN', 'TIMESTAMP'] as const;
+
+function normalizeMetaDataType(type: unknown) {
+    if (typeof type !== 'string') return undefined;
+    const lowerCase = type.toLowerCase();
+    return metaDataColumnTypes.find(candidate => candidate.toLowerCase() === lowerCase);
+}
+
 export function metaDataColumns(channel: any): MetaDataColumn[] {
     const columns = channel?.properties?.metaDataColumns;
     // An empty XStream list can retain its implementation class without any rows.
     if (columns && Object.keys(columns).every(key => key === '@class')) return [];
-    // The engine's JSON writer coerces some string names to numbers or booleans.
-    // Compare and display the XML text without mutating the imported payload.
-    return api.asList<MetaDataColumn>(columns, 'metaDataColumn').map(column =>
-        Number.isFinite(column?.name) || typeof column?.name === 'boolean'
-            ? { ...column, name: String(column.name) } : column);
+    // Compare and display strings without mutating the imported payload.
+    return api.asList<MetaDataColumn>(columns, 'metaDataColumn').map(column => {
+        // The engine's JSON writer coerces some string names to numbers or booleans.
+        if (Number.isFinite(column?.name) || typeof column?.name === 'boolean') {
+            column = { ...column, name: String(column.name) };
+        }
+        const type = normalizeMetaDataType(column?.type);
+        return type && type !== column.type ? { ...column, type } : column;
+    });
 }
 
 /** Read a detached copy so edits and tab remounts cannot move the saved baseline. */
@@ -206,14 +218,15 @@ async function readInvalidMetaDataColumns(placeholder: Element, assertSession: (
         }
         return Array.from(schema.children, element => {
             const column = readXStreamElement(element, channelScalar) as MetaDataColumn;
+            const type = normalizeMetaDataType(column?.type);
             // Older drafts could store <name/>. Keep that row editable, but reject a missing field.
             if ((element.tagName !== 'metaDataColumn' && element.tagName !== 'com.mirth.connect.donkey.model.channel.MetaDataColumn')
                 || typeof column?.name !== 'string'
-                || !['STRING', 'NUMBER', 'BOOLEAN', 'TIMESTAMP'].includes(column.type ?? '')
+                || !type
                 || (column.mappingName !== undefined && typeof column.mappingName !== 'string')) {
                 throw new Error('Unreadable metadata column.');
             }
-            return column;
+            return { ...column, type };
         });
     } catch (cause) {
         assertSession();
