@@ -226,7 +226,16 @@ for (const lookup of ['tags', 'channel']) {
         }
         await page.getByText('Tagged channel', { exact: true }).click();
         await page.getByRole('button', { name: 'Clone Channel', exact: true }).click();
+        const prompt = page.getByRole('dialog', { name: 'Clone Channel' });
+        await prompt.getByRole('textbox').fill('Tagged copy');
+        await prompt.getByRole('button', { name: 'OK' }).click();
+        await expect(page.getByTitle('Remove tag')).toHaveCount(2);
+        expect(creates).toHaveLength(0);
+        await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
         await expect.poll(() => creates.length).toBe(1);
+        for (const tag of creates[0].exportData.channelTags.channelTag) {
+            expect(tag.channelIds.string).toEqual(expect.arrayContaining(['xml-tags', creates[0].id]));
+        }
         expect(creates[0].id).not.toBe('xml-tags');
         expect(creates[0].exportData.channelTags.channelTag.map((tag: any) => [tag.id, tag.name]))
             .toEqual([['tag-negzero', '-0'], ['tag-null', 'null']]);

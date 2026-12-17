@@ -176,10 +176,17 @@ test('Clone normalizes its isolated model and preserves the source channel', asy
     const { writes } = await setup(page, [source]);
     await page.getByText(source.name, { exact: true }).click();
     await page.getByRole('button', { name: 'Clone Channel', exact: true }).click();
-    await expect(page.getByText(`Cloned ${source.name}`, { exact: true })).toBeVisible();
+    const prompt = page.getByRole('dialog', { name: 'Clone Channel' });
+    await prompt.getByRole('textbox').fill('Delimited clone');
+    await prompt.getByRole('button', { name: 'OK' }).click();
+    const save = page.getByRole('button', { name: 'Save Changes', exact: true });
+    await expect(save).toBeEnabled();
+    expect(writes).toHaveLength(0);
+    await save.click();
+    await expect(page.getByText('Saved Delimited clone', { exact: true })).toBeVisible();
     expect(writes).toHaveLength(1);
     expect(writes[0].id).not.toBe(source.id);
-    expect(writes[0].name).toBe(`${source.name} copy`);
+    expect(writes[0].name).toBe('Delimited clone');
     expect(writes[0].revision).toBe(0);
     expectNormalized(writes[0], 'xml');
     expect(await page.evaluate(() => {

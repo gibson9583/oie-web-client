@@ -1,6 +1,6 @@
 import type { Page, Request } from '@playwright/test';
 import { test, expect } from './base.js';
-import { login, mockEngine } from './mock.js';
+import { fixtureXml, login, mockEngine } from './mock.js';
 import { SAMPLE_CHANNELS, SAMPLE_STATUSES } from './fixtures.js';
 import { CASES, makeChannel } from './connector-fixtures.js';
 
@@ -251,17 +251,16 @@ for (const responseStatus of [200, 503, 403]) {
     });
 }
 
-test('the focused Clone task remains mounted throughout its post-action refresh', async ({ page }) => {
+test('keyboard Clone opens one prompt and preserves selection on cancel', async ({ page }) => {
     const held = gate();
-    let written: any = null, waiting = false;
+    let reads = 0;
     await mockEngine(page, {
         ...fixtures,
-        'GET /channels': async () => {
-            if (written) { waiting = true; await held.promise; }
-            return channelList([...SAMPLE_CHANNELS, ...(written ? [written] : [])]);
+        'GET /channels/c-started': async () => {
+            reads++;
+            await held.promise;
+            return { channel: { ...makeChannel('c-started'), name: 'Demo Started' } };
         },
-        'GET /channels/c-started': { channel: { ...makeChannel('c-started'), name: 'Demo Started' } },
-        'POST /channels': (request: Request) => { written = request.postDataJSON().channel; return true; },
     });
     try {
         await page.goto('/channels');
@@ -270,13 +269,17 @@ test('the focused Clone task remains mounted throughout its post-action refresh'
         const clone = page.getByRole('button', { name: 'Clone Channel', exact: true });
         await clone.focus();
         await clone.press('Enter');
-        await expect.poll(() => waiting).toBe(true);
+        await expect.poll(() => reads).toBe(1);
         await expect(clone).toBeFocused();
+        await clone.press('Enter');
+        held.release();
+        const prompt = page.getByRole('dialog', { name: 'Clone Channel' });
+        await expect(prompt.getByRole('textbox')).toBeFocused();
+        await page.keyboard.press('Escape');
+        await expect(prompt).toHaveCount(0);
         await expect(page.getByRole('row').filter({ has: page.getByText('Demo Started', { exact: true }) }))
             .toHaveAttribute('aria-selected', 'true');
-        await finishChannels(page, held);
-        await expect(name(page, 'Demo Started copy')).toBeVisible();
-        await expect(clone).toBeFocused();
+        expect(reads).toBe(1);
     } finally { held.release(); }
 });
 
@@ -586,7 +589,10 @@ test('a forbidden group list preserves individual channel actions in flat mode',
     await expect(page.getByRole('button', { name: 'Assign To Group', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Export All Groups', exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: 'Clone Channel', exact: true }).click();
-    await expect.poll(() => writes).toBe(1);
+    await page.getByRole('dialog', { name: 'Clone Channel' }).getByRole('textbox').fill('Flat clone');
+    await page.getByRole('dialog', { name: 'Clone Channel' }).getByRole('button', { name: 'OK' }).click();
+    await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeEnabled();
+    expect(writes).toBe(0);
 });
 
 for (const responseStatus of [503, 403]) {
@@ -968,7 +974,7 @@ test('a failed or signed-out channel list worker never publishes a partial inven
     await expect(read()).resolves.toHaveLength(64);
 });
 
-test('Clone reads the current source model before writing its independent copy', async ({ page }) => {
+test('Clone reads the current source and opens an independent draft until Save', async ({ page }) => {
     const held = gate();
     const source = makeChannel('c-started');
     Object.assign(source, { name: 'Renamed by another administrator', description: 'Current engine description', revision: 9 });
@@ -987,15 +993,127 @@ test('Clone reads the current source model before writing its independent copy',
         await expect.poll(() => reads).toBe(1);
         expect(writes).toHaveLength(0);
         held.release();
-        await expect.poll(() => writes.length).toBe(1);
+        const prompt = page.getByRole('dialog', { name: 'Clone Channel' });
+        await expect(prompt.getByRole('textbox')).toHaveValue(source.name);
+        await prompt.getByRole('textbox').fill('Reviewed channel');
+        await prompt.getByRole('button', { name: 'OK' }).click();
+        await expect(page).toHaveURL(/\/channels\/[\da-f-]{36}\/edit\?new=1$/);
+        const id = new URL(page.url()).pathname.split('/')[2];
+        const save = page.getByRole('button', { name: 'Save Changes', exact: true });
+        await expect(save).toBeEnabled();
+        await expect(page.locator('.view-body input').first()).toHaveValue('Reviewed channel');
+        expect(writes).toHaveLength(0);
+        await save.click();
+        await expect(page.getByText('Saved Reviewed channel', { exact: true })).toBeVisible();
+        expect(writes).toHaveLength(1);
         expect(writes[0]).toMatchObject({
-            name: 'Renamed by another administrator copy', description: 'Current engine description', revision: 0,
+            id, name: 'Reviewed channel', description: 'Current engine description', revision: 0,
             preprocessingScript: source.preprocessingScript,
         });
-        expect(writes[0].id).not.toBe(source.id);
-        expect(source.revision).toBe(9);
-        await expect(page.getByText('Cloned Renamed by another administrator', { exact: true })).toBeVisible();
+        await expect(page).toHaveURL(`/channels/${id}/edit?new=1`);
     } finally { held.release(); }
+});
+
+test('Clone rejects invalid and duplicate names, then allows cancel or discard without writing', async ({ page }) => {
+    const writes: string[] = [];
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started': { channel: { ...makeChannel('c-started'), name: 'Demo Started' } },
+        'POST /channels': () => { writes.push('create'); return true; },
+        'PUT /channels/*': () => { writes.push('update'); return true; },
+    });
+    await page.goto('/channels');
+    await loaded(page);
+    await name(page, 'Demo Started').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Clone Channel', exact: true }).click();
+    const prompt = page.getByRole('dialog', { name: 'Clone Channel' });
+    for (const [input, message] of [['   ', 'empty'], ['a'.repeat(41), '40 characters'], ['a/b', 'special characters'],
+        ['Demo Started', 'already exists'], ['DEMO stopped', 'already exists']]) {
+        await prompt.getByRole('textbox').fill(input);
+        await prompt.getByRole('button', { name: 'OK' }).click();
+        const warning = page.getByRole('dialog', { name: 'Warning' });
+        await expect(warning).toContainText(message);
+        await warning.getByRole('button', { name: 'OK' }).click();
+    }
+    await prompt.getByRole('button', { name: 'Cancel' }).click();
+    await expect(page).toHaveURL(/\/channels$/);
+    await page.getByRole('button', { name: 'Clone Channel', exact: true }).click();
+    await prompt.getByRole('textbox').fill('Temporary copy');
+    await prompt.getByRole('textbox').press('Enter');
+    await page.getByRole('button', { name: 'Back to Channels', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Unsaved Changes' }).getByRole('button', { name: "Don't Save" }).click();
+    await loaded(page);
+    expect(writes).toEqual([]);
+});
+
+test('Clone rechecks a concurrent name collision on Save and keeps the same draft for correction', async ({ page }) => {
+    const writes: any[] = [];
+    let taken = false;
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started': { channel: { ...makeChannel('c-started'), exportData: { metadata: { enabled: false } } } },
+        'GET /channels/idsAndNames': () => taken ? { map: { entry: { string: ['other', 'taken'] } } } : {},
+        'POST /channels': (req: Request) => { writes.push(req.postDataJSON().channel); return true; },
+    });
+    await page.goto('/channels');
+    await loaded(page);
+    await name(page, 'Demo Started').click();
+    await page.getByRole('button', { name: 'Clone Channel', exact: true }).click();
+    const prompt = page.getByRole('dialog', { name: 'Clone Channel' });
+    await prompt.getByRole('textbox').fill('Taken');
+    await prompt.getByRole('button', { name: 'OK' }).click();
+    const save = page.getByRole('button', { name: 'Save Changes', exact: true });
+    await expect(save).toBeEnabled();
+    const id = new URL(page.url()).pathname.split('/')[2];
+    taken = true;
+    await save.click();
+    const warning = page.getByRole('dialog', { name: 'Cannot Save Channel' });
+    await expect(warning).toContainText('already exists');
+    expect(writes).toHaveLength(0);
+    await warning.getByRole('button', { name: 'OK' }).click();
+    await page.locator('.view-body input').first().fill('Available');
+    await save.click();
+    await expect(page.getByText('Saved Available', { exact: true })).toBeVisible();
+    expect(writes).toMatchObject([{ id, name: 'Available', exportData: { metadata: { enabled: false } } }]);
+});
+
+test('Clone keeps shared XML references in the draft through Save', async ({ page }) => {
+    const source = makeChannel('c-started');
+    source.destinationConnectors.connector[0].filter = { '@reference': '../../../sourceConnector/filter' };
+    const writes: string[] = [];
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started': fixtureXml('channel', source),
+        'POST /channels': (req: Request) => { writes.push(req.postData()!); return true; },
+    });
+    await page.goto('/channels');
+    await loaded(page);
+    await name(page, 'Demo Started').click();
+    await page.getByRole('button', { name: 'Clone Channel', exact: true }).click();
+    const prompt = page.getByRole('dialog', { name: 'Clone Channel' });
+    await prompt.getByRole('textbox').fill('Shared filter');
+    await prompt.getByRole('button', { name: 'OK' }).click();
+    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    await expect(page.getByText('Saved Shared filter', { exact: true })).toBeVisible();
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toContain('<name>Shared filter</name>');
+    expect(writes[0]).toContain('reference="../../../sourceConnector/filter"');
+});
+
+test('Clone refuses the engine placeholder for an invalid channel', async ({ page }) => {
+    await mockEngine(page, {
+        ...fixtures,
+        'GET /channels/c-started': '<channel version="4.6.0"><id>c-started</id><name>Demo Started</name>'
+            + '<revision>1</revision><nextMetaDataId>1</nextMetaDataId>'
+            + '<description>This channel is invalid. Verify all required extensions are loaded correctly.</description>'
+            + '<sourceConnector><filter/><transformer/></sourceConnector><destinationConnectors/></channel>',
+    });
+    await page.goto('/channels');
+    await loaded(page);
+    await name(page, 'Demo Started').click();
+    await page.getByRole('button', { name: 'Clone Channel', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText('invalid and cannot be cloned');
+    await expect(page.getByRole('dialog', { name: 'Clone Channel' })).toHaveCount(0);
 });
 
 test('Clone performs no write when its source has been removed since the list loaded', async ({ page }) => {

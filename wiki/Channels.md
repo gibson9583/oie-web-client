@@ -21,12 +21,18 @@ Choose **New Channel**, then select:
 The default can be changed under **Settings → Administrator** while retaining
 the chooser when “Ask each time” is selected.
 
+## Clone a channel
+
+Select a channel and choose **Clone Channel**. Enter a unique name to open the
+copy in the classic editor. Review the endpoints, tags, and enabled state before
+choosing **Save Changes**. Cancelling the name prompt or leaving the editor
+with **Don't Save** creates no channel.
+
 ## Organize channels
 
 - Create, rename, and delete channel groups.
 - Assign or drag channels between groups.
 - Use tags for cross-group operational classification.
-- Clone a channel when a new design should start from an existing definition.
 
 Group changes replace a shared server-side set. Refresh before editing and
 resolve any conflict warning instead of overwriting another administrator’s

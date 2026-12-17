@@ -33,7 +33,7 @@ import { channelDraftFromXml } from '../../core/channel-draft-xml.js';
 import { isInvalidChannelPlaceholder } from '../../core/channel-xml.js';
 import { decodeChannelTemplates } from '../../core/oie.js';
 import { channelScripts, channelScriptsMatch, normalizeImportedChannelRecords, normalizeImportedChannelScripts } from '../channel-settings.js';
-import { beginImportedChannelEdit, channelEditState, readOriginalInvalidChannels, updateChannelWithConflict } from '../../core/channel-save.js';
+import { beginImportedChannelEdit, channelEditState, loadChannelForClone, readOriginalInvalidChannels, updateChannelWithConflict } from '../../core/channel-save.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
 import { acknowledgedEnabledWrites, channelEnabledIntents, confirmChannelOverwrite, enabledWrites, isChannelDisabled, localEnabledWrite, pendingChannelOperation, readSavedChannel, validateChannelScripts, writeChannelEnabled, type ChannelEnabledIntent } from '../channel-persistence.js';
 import * as router from '../../core/router.js';
@@ -89,9 +89,9 @@ const ENGINE_DEFAULT_GROUP_NAME = '[Default Group]';
    exportData.codeTemplateLibraries on channel create (ChannelPanel does it client-side). */
 
 // OK-only warning (Swing alertWarning).
-function alertWarning(message: any) {
+function alertWarning(message: any, signal?: AbortSignal) {
     return new Promise(resolve => modal({
-        title: 'Warning', body: h('div', String(message)), onClose: resolve as any,
+        title: 'Warning', signal, body: h('div', String(message)), onClose: resolve as any,
         buttons: [{ label: 'OK', primary: true, onClick: resolve as any }]
     }));
 }
@@ -247,7 +247,16 @@ function exportFileName(name: any, fallback: string, used: Set<string>) {
     return candidate;
 }
 
-const CHANNEL_NAME_RE = /^[a-zA-Z_0-9\-\s]*$/;
+// Swing Frame.checkChannelName checks the entire inventory, including filtered rows.
+function channelNameError(name: string, id: string, existing: readonly { id: string; name?: string }[]) {
+    if (!name) return 'Channel name cannot be empty.';
+    if (name.length > 40) return 'Channel name cannot be longer than 40 characters.';
+    if (!/^[a-zA-Z_0-9\-\s]*$/.test(name)) return 'Channel name cannot have special characters besides hyphen, underscore, and space.';
+    if (existing.some(c => c.id !== id && String(c.name ?? '').toLowerCase() === name.toLowerCase())) {
+        return `Channel "${name}" already exists.`;
+    }
+    return null;
+}
 
 /* Resolve a name/id collision on channel import, mirroring Swing's
    ChannelPanel.importChannel + Frame.checkChannelName: warn that the channel
@@ -265,15 +274,12 @@ async function resolveImportName(name: any, id: any, existing: any, assertSessio
         if (!importIds.has(key)) importIds.set(key, tempId);
         tempId = importIds.get(key)!;
     }
-    const nameClash = (n: any, candidateId: any) => existing.some((c: any) =>
-        String(c.name || '').toLowerCase() === String(n).toLowerCase() && c.id !== candidateId);
-
     async function checkName(n: any, candidateId: any) {
-        if (!n) { await alertWarning('Channel name cannot be empty.'); assertSession(); return false; }
-        if (n.length > 40) { await alertWarning('Channel name cannot be longer than 40 characters.'); assertSession(); return false; }
-        if (!CHANNEL_NAME_RE.test(n)) { await alertWarning('Channel name cannot have special characters besides hyphen, underscore, and space.'); assertSession(); return false; }
-        if (nameClash(n, candidateId)) { await alertWarning(`Channel "${n}" already exists.`); assertSession(); return false; }
-        return true;
+        const error = channelNameError(String(n || ''), candidateId, existing);
+        if (!error) return true;
+        await alertWarning(error);
+        assertSession();
+        return false;
     }
 
     const validName = await checkName(name, tempId);
@@ -755,6 +761,7 @@ export function ChannelsView() {
     const liveModelsRef = useRef({ channels: false, groups: false });
     const mountedRef = useRef(false);
     const importBusyRef = useRef(false);
+    const cloneRef = useRef<AbortController | null>(null);
     const pendingImportRef = useRef<{ content: string; ids: Map<string, string> } | null>(null);
     function importIdsFor(content: string) {
         if (pendingImportRef.current?.content !== content) pendingImportRef.current = { content, ids: new Map() };
@@ -1155,7 +1162,7 @@ export function ChannelsView() {
             { label: 'Enable Channel', icon: 'check', task: 'doEnableChannel', group: 'channel', hidden: !anyDisabled, onClick: () => setEnabledTask(true, targets()) },
             { label: 'Disable Channel', icon: 'x', task: 'doDisableChannel', group: 'channel', hidden: !anyEnabled, onClick: () => setEnabledTask(false, targets()) },
             '-',
-            { label: 'Clone Channel', icon: 'copy', task: 'doCloneChannel', group: 'channel', onClick: () => cloneTask(targets()) },
+            { label: 'Clone Channel', icon: 'copy', task: 'doCloneChannel', group: 'channel', hidden: !platform.checkTask('channel', 'doNewChannel'), onClick: () => cloneTask(targets()) },
             { label: 'Export Channel', icon: 'export', task: 'doExportChannel', group: 'channel', onClick: () => exportTask(targets()) },
             { label: 'Move to Group…', icon: 'folder', task: 'doAssignChannelToGroup', group: 'channelGroup', hidden: !groupView || !groupsReady, onClick: () => moveToGroupTask(targets()) },
             ...(pluginItems.length ? ['-', ...pluginItems] : []),
@@ -1525,9 +1532,7 @@ export function ChannelsView() {
                 if (!mountedRef.current) return;
                 normalizeImportedChannelScripts(draft.model);
                 beginImportedChannelEdit(draft.model, draft.serialize);
-                store.setState('editingChannel', draft.model);
-                store.setState('editingChannelDirty', true);
-                router.navigate(`/channels/${encodeURIComponent(draft.model.id)}/edit?new=1`);
+                openChannelDraft(draft.model);
                 return;
             }
             toast(`Imported ${file.name}`);
@@ -1589,28 +1594,49 @@ export function ChannelsView() {
         }
     }
 
+    function openChannelDraft(model: any) {
+        store.setState('editingChannel', model);
+        store.setState('editingChannelDirty', true);
+        router.navigate(`/channels/${encodeURIComponent(model.id)}/edit?new=1`);
+    }
+
     async function cloneTask(rows: any) {
         const channel = requireSingle(rows);
-        if (!channel) return;
+        if (!channel || cloneRef.current) return;
         let assertSession: () => void;
         try { assertSession = captureEngineSession(); } catch { return; }
+        const controller = new AbortController();
+        cloneRef.current = controller;
+        const active = () => {
+            assertSession();
+            return !controller.signal.aborted && actionsReadyRef.current
+                && platform.checkTask('channel', 'doCloneChannel') && platform.checkTask('channel', 'doNewChannel')
+                && dataRef.current.channels.some(c => c.id === channel.id);
+        };
         try {
-            const current = await api.channels.get(channel.id);
-            assertSession();
-            if (!current || current.id !== channel.id) throw new Error('Channel is no longer available. Refresh and try again.');
-            const copy = structuredClone(current);
-            normalizeChannelDataTypeArrays(copy);
-            copy.id = uuid();
-            copy.name = `${current.name} copy`;
-            copy.revision = 0;
-            await api.channels.create(copy);
-            assertSession();
-            toast(`Cloned ${current.name}`);
-            refresh();
+            if (!active()) return;
+            const copy = await loadChannelForClone(channel.id);
+            const sourceName = String(copy.name ?? '');
+            let name = sourceName;
+            while (active()) {
+                const entered = await promptDialog('Clone Channel', 'Please enter a new name for the channel.', name, { signal: controller.signal });
+                if (entered == null || !active()) return;
+                name = entered.trim() ? entered : '';
+                // The fresh source may have been renamed since the list loaded.
+                const existing = dataRef.current.channels.map(c => c.id === channel.id ? { id: channel.id, name: sourceName } : c);
+                const error = channelNameError(name, copy.id, existing);
+                if (error) {
+                    await alertWarning(error, controller.signal);
+                    continue;
+                }
+                copy.name = name;
+                openChannelDraft(copy);
+                return;
+            }
         } catch (e: any) {
             try { assertSession(); } catch { return; }
-            toast(e.message, 'error');
-        }
+            if (!controller.signal.aborted) toast(e.message, 'error');
+        } finally { cloneRef.current = null; }
     }
 
     async function deleteTask(selRows: any) {
@@ -2238,6 +2264,7 @@ export function ChannelsView() {
         const off = platform.events.on('channels:changed', () => refresh());
         return () => {
             mountedRef.current = false;
+            cloneRef.current?.abort();
             actionsReadyRef.current = false;
             groupsReadyRef.current = false;
             liveModelsRef.current = { channels: false, groups: false };
@@ -2257,7 +2284,7 @@ export function ChannelsView() {
     const showDeploy = deployable && eff.some(isEnabled);
     const showExport = channelSel;
     const showDelete = channelSel;
-    const showClone = singleChannel;
+    const showClone = singleChannel && platform.checkTask('channel', 'doNewChannel');
     const showEdit = singleChannel;
     const showEnable = deployable && eff.some((c: any) => !isEnabled(c));
     const showDisable = deployable && eff.some((c: any) => isEnabled(c));
