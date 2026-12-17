@@ -4,7 +4,7 @@ import { channelDraftFromXml } from './channel-draft-xml.js';
 import { channelScalar, isInvalidChannelPlaceholder } from './channel-xml.js';
 import { parseMessageDocument, readXStreamElement } from './message-xml.js';
 import { toXStreamXml } from './xstream-xml.js';
-import { destinationsOf, encodeChannelTemplates, validateChannelStorageQueues } from './oie.js';
+import { destinationsOf, encodeChannelTemplates, uuid, validateChannelStorageQueues } from './oie.js';
 import { captureEngineSession } from './engine-fetch.js';
 import { compareVersions } from './import-guard.js';
 import { normalizeChannelDataTypeArrays } from './datatype-arrays.js';
@@ -96,6 +96,22 @@ async function readEditorChannel(id) {
             return { ...channelDraftFromXml(element), xml, placeholder: undefined };
     }
     return { model, xml, placeholder: undefined, serialize: undefined };
+}
+/** Clone an independent editor model without inheriting the source's save baseline. */
+export async function loadChannelForClone(id) {
+    const { model, placeholder, serialize } = await readEditorChannel(id);
+    if (!model || model.id !== id)
+        throw new Error('Channel is no longer available. Refresh and try again.');
+    if (placeholder || !model.sourceConnector)
+        throw new Error('This channel is invalid and cannot be cloned.');
+    // Reference-bearing XML was already parsed into a private draft. Its
+    // serializer tracks object identities through edits and connector reorders.
+    const copy = serialize ? model : structuredClone(model);
+    normalizeChannelDataTypeArrays(copy);
+    copy.id = uuid();
+    copy.revision = 0;
+    channelEditState(copy, true).serialize = serialize;
+    return copy;
 }
 export async function loadChannelForEdit(id) {
     const assertSession = captureEngineSession();

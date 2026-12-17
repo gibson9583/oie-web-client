@@ -963,3 +963,18 @@ for (const { family, kind, child, segment, module, group, task } of retainedDraf
         expect(errors).toEqual([]);
     });
 }
+
+for (const denied of ['doNewChannel', 'doCloneChannel']) {
+    test(`Clone is unavailable from both channel menus without ${denied}`, async ({ page }) => {
+        await installRbacPlugin(page, `g === 'channel' && t === '${denied}'`);
+        await mockEngine(page);
+        await page.goto('/channels');
+        const row = page.getByText('Demo Started', { exact: true });
+        await row.click();
+        await expect(page.getByRole('button', { name: 'Edit Channel', exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Clone Channel', exact: true })).toHaveCount(0);
+        await row.click({ button: 'right' });
+        await expect(page.getByRole('menuitem', { name: 'Edit Channel', exact: true })).toBeVisible();
+        await expect(page.getByRole('menuitem', { name: 'Clone Channel', exact: true })).toHaveCount(0);
+    });
+}
