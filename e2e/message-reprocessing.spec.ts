@@ -19,6 +19,12 @@ const message = {
     })) },
 };
 
+function withRaw(metaDataId = 0, content = 'input') {
+    return { ...message, connectorMessages: { entry: message.connectorMessages.entry.map(entry =>
+        entry.int === metaDataId ? { ...entry, connectorMessage: { ...entry.connectorMessage, raw: { content } } } : entry
+    ) } };
+}
+
 function status(connectors = entries) {
     return { dashboardStatus: { channelId, statusType: 'CHANNEL', childStatuses: {
         dashboardStatus: connectors.map(({ int, string }) => ({
@@ -27,11 +33,11 @@ function status(connectors = entries) {
     } } };
 }
 
-async function browse(page: Page, saved = entries, deployment: unknown = status(), summary: unknown = { __status: 403 }) {
+async function browse(page: Page, saved = entries, deployment: unknown = status(), summary: unknown = { __status: 403 }, detail: unknown = withRaw()) {
     let writes = 0;
     await mockEngine(page, {
         [`GET ${messagesPath}`]: { list: { message } },
-        [`GET ${messagesPath}/${messageId}`]: message,
+        [`GET ${messagesPath}/${messageId}`]: detail,
         [`GET /channels/${channelId}/connectorNames`]: { map: { entry: saved } },
         [`GET /channels/${channelId}/status`]: deployment,
         'POST /channels/_getSummary': summary,
@@ -218,4 +224,63 @@ test('a late deployment lookup cannot open a dialog for a previously selected ro
     await (await response).finished();
     await expectReplay(page, 'all');
     await expect(dialog).toHaveCount(0);
+});
+
+for (const action of ['source task', 'destination task', 'destination row menu']) {
+    test(`${action} blocks missing source raw even with destination raw`, async ({ page }) => {
+        let reads = 0;
+        const writes = await browse(page, entries, status(), undefined, () => { reads++; return withRaw(7); });
+        const dialog = await reprocess(page, action);
+        await expect(page.getByRole('dialog', { name: 'Error' })).toContainText('no source raw content was found');
+        await expect(dialog).toHaveCount(0);
+        expect(reads).toBe(1);
+        expect(writes()).toBe(0);
+    });
+}
+
+test('a missing source in detail prompts a fresh read and an empty stored string is valid', async ({ page }) => {
+    let reads = 0;
+    const partial = { ...message, connectorMessages: { entry: message.connectorMessages.entry.slice(1) } };
+    await browse(page, entries, status(), undefined, () => ++reads === 1 ? partial : withRaw(0, ''));
+    await reprocess(page);
+    await expectReplay(page, ['7']);
+    await expect(page.getByText('Reprocess task submitted. Completion has not been confirmed.')).toBeVisible();
+    expect(reads).toBe(3);
+});
+
+for (const [reason, response, expected] of [
+    ['pruned', message, 'no source raw content was found'],
+    ['unavailable', { __status: 503 }, 'Could not verify source raw content'],
+    ['wrong message', { ...withRaw(), messageId: '999' }, 'different message'],
+    ['missing source', { ...message, connectorMessages: {} }, 'source connector was not returned'],
+] as const) {
+    test(`confirmation stops on ${reason} detail and can retry without widening replay`, async ({ page }) => {
+        let detail: unknown = withRaw();
+        const writes = await browse(page, entries, status(), undefined, () => detail);
+        const dialog = await reprocess(page);
+        await expect(dialog).toBeVisible();
+        detail = response;
+        await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+        const error = page.getByRole('dialog', { name: 'Error', exact: true });
+        await expect(error).toContainText(expected);
+        expect(writes()).toBe(0);
+        await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+        detail = withRaw();
+        await expectReplay(page, ['7']);
+        await expect(dialog).toHaveCount(0);
+        expect(writes()).toBe(1);
+    });
+}
+
+test('a failed detail load can be retried from the task pane without reselecting', async ({ page }) => {
+    let reads = 0;
+    const writes = await browse(page, entries, status(), undefined, () => ++reads === 1 ? { __status: 503 } : withRaw());
+    await page.getByRole('cell', { name: 'Failed Sender', exact: true }).click();
+    const error = page.getByRole('dialog', { name: 'Error', exact: true });
+    await expect(error).toContainText('Failed to load message content');
+    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await page.getByRole('button', { name: 'Reprocess Message', exact: true }).click();
+    await expectReplay(page, ['7']);
+    await expect.poll(writes).toBe(1);
+    expect(reads).toBe(3);
 });
