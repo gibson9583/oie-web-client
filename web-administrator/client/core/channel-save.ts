@@ -3,7 +3,7 @@ import { channelDraftFromXml } from './channel-draft-xml.js';
 import { channelScalar, isInvalidChannelPlaceholder } from './channel-xml.js';
 import { parseMessageDocument, readXStreamElement } from './message-xml.js';
 import { toXStreamXml } from './xstream-xml.js';
-import { destinationsOf, encodeChannelTemplates, uuid, validateChannelStorageQueues } from './oie.js';
+import { destinationsOf, encodeChannelTemplates, uuid, validateChannelStorageQueues, validateMetaDataNames } from './oie.js';
 import { captureEngineSession } from './engine-fetch.js';
 import { compareVersions } from './import-guard.js';
 import { normalizeChannelDataTypeArrays } from './datatype-arrays.js';
@@ -448,6 +448,8 @@ export async function saveChannelModel(channel: any, options: {
     if (state.saving) return false;
     state.saving = true;
     try {
+        const [reserved] = validateMetaDataNames(channel);
+        if (reserved) throw new Error(reserved);
         let current: any = null;
         let verifiedDisabledSave: string | undefined;
         let currentXml: string | undefined;
@@ -548,8 +550,9 @@ export async function saveChannelModel(channel: any, options: {
         if (conflict && !savedByUser(current, options.userId) && !await confirm(options.confirmConflict())) return false;
         const original = state.baseline ? JSON.parse(state.baseline) : null;
         const submitted = clone(channel);
-        const queueProblems = validateChannelStorageQueues(submitted);
-        if (queueProblems.length) throw new Error(queueProblems.join('\n'));
+        // Check the submitted snapshot again after asynchronous conflict handling.
+        const problems = [...validateChannelStorageQueues(submitted), ...validateMetaDataNames(submitted)];
+        if (problems.length) throw new Error(problems.join('\n'));
         const columns = new Map<string, MetaDataColumn>();
         for (const column of metaDataColumns(submitted)) {
             const name = column?.name;

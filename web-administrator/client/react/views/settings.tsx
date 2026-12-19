@@ -29,6 +29,8 @@ import { captureEngineSession } from '../../core/engine-fetch.js';
 import api from '@oie/web-api';
 import { platform } from '@oie/web-shell';
 import { getPref, setPrefs, resetPrefs, onPrefsChange, PREF_DEFAULTS, DASHBOARD_REFRESH_SECONDS } from '../../core/prefs.js';
+import { checkImportedMetaData } from './channel-export.js';
+import { parseMessageDocument } from '../../core/message-xml.js';
 import { checkImportVersionFromDoc } from '../../core/import-guard.js';
 import { setTheme, setTableDensity, setFontUi, setFontMono, FONT_UI_OPTIONS, FONT_MONO_OPTIONS, getState, setState } from '../../core/store.js';
 import { ViewTasks, mountReact } from '../mount.jsx';
@@ -411,8 +413,15 @@ function ServerTab({ ctx }: any) {
         catch (e: any) { if (current()) toast(`Restore failed: ${e.message}`, 'error'); return; }
         if (!current() || !file) return;
         // Swing promptObjectMigration("server configuration") before the restore prompt.
-        const verdict = checkImportVersionFromDoc(
-            new DOMParser().parseFromString(String(file.content || '').trim(), 'text/xml'), 'server configuration');
+        let doc: XMLDocument;
+        try {
+            doc = parseMessageDocument(String(file.content || '').trim());
+            checkImportedMetaData(doc.documentElement);
+        } catch (e: any) {
+            toast(`Restore failed: ${e.message}`, 'error');
+            return;
+        }
+        const verdict = checkImportVersionFromDoc(doc, 'server configuration');
         if (verdict.action !== 'ok' && !await migrationDialog(verdict)) return;
         if (!current()) return;
         // Match the Swing import prompt: deploy ON by default, overwrite config map OFF.

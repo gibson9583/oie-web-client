@@ -59,6 +59,29 @@ async function importFile(page: Page, xml: string, task = 'Import Group') {
     await (await chooser).setFiles({ name: `parity.${format}`, mimeType: `application/${format}`, buffer: Buffer.from(xml) });
 }
 
+for (const format of ['xml', 'json', 'group']) {
+    test(`reserved metadata blocks ${format} import before prompts and writes`, async ({ page }) => {
+        const writes = await setup(page);
+        const channel = makeChannel('c-started');
+        channel.name = 'Demo Started';
+        channel.properties.metaDataColumns.metaDataColumn[0].name = 'mEsSaGe_Id';
+        const xml = fixtureXml('channel', channel);
+        channel.properties = [{ metaDataColumns: [{ 'com.mirth.connect.donkey.model.channel.MetaDataColumn':
+            { name: { '@class': 'string', $: 'metadata_id' }, type: 'STRING' } }] }];
+        const content = format === 'xml' ? xml : format === 'json' ? JSON.stringify({ channel })
+            : `<list>${groupXml('new', 'New', channelXml('first', 'First', importedLibrary) + xml)}</list>`;
+        const updates: string[] = [];
+        page.on('request', request => {
+            if (['POST', 'PUT'].includes(request.method()) && /\/api\/channels(?:\/c-started|\/first)?(?:\?|$)/.test(request.url())) updates.push(request.url());
+        });
+        await importFile(page, content, format === 'group' ? 'Import Group' : 'Import Channel');
+        const keyword = format === 'json' ? 'METADATA_ID' : 'MESSAGE_ID';
+        await expect(page.getByRole('dialog', { name: 'Error' })).toContainText(`${keyword} is a reserved keyword`);
+        expect(updates).toEqual([]);
+        expect(writes).toEqual([]);
+    });
+}
+
 type ChannelWrite = { override: string | null; startEdit: string | null; body: string | null };
 function channelWrite(request: any): ChannelWrite {
     const params = new URL(request.url()).searchParams;

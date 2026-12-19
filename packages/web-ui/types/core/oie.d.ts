@@ -57,4 +57,6 @@ export declare function validateChannelStorageQueues(channel: OieObject): string
 export declare function validateChannelPruning(channel: OieObject): string[];
 /** Validate the destination collection and active queues in either editor. */
 export declare function validateChannelDestinations(destinations: WireConnector[]): string[];
+export declare function reservedColumnProblem(name: unknown): string | undefined;
+export declare function validateMetaDataNames(channel: OieObject): string[];
 export declare function validateChannel(channel: OieObject | null | undefined): string[];

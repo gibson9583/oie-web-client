@@ -753,7 +753,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
     function stepProblems(i: any) {
         const name = STEPS[i];
         if (name === 'Basics') return nameError() ? [nameError()] : [];
-        if (name === 'Channel Options') return [...oie.validateChannelStorageQueues(channel), ...oie.validateChannelPruning(channel)];
+        if (name === 'Channel Options') return [...oie.validateChannelStorageQueues(channel), ...oie.validateChannelPruning(channel), ...oie.validateMetaDataNames(channel)];
         if (name === 'Source') return connectorProblems(channel.sourceConnector, 'SOURCE', 'Source');
         if (name === 'Destinations') {
             const destinations = oie.destinationsOf(channel);
