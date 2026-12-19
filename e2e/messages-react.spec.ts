@@ -370,10 +370,11 @@ test('audits the first explicit PHI search after metadata loading recovers', asy
     expect(messageSearches).toBe(0);
     expect(queried).toBe(0);
 
+    await page.getByPlaceholder('Search message content…').fill('lookup');
     const queriedRequest = page.waitForRequest(request =>
         request.method() === 'POST' && new URL(request.url()).pathname === '/api/channels/_auditQueriedPHIMessage');
     await page.getByRole('button', { name: 'Search', exact: true }).click();
-    await queriedRequest;
+    expect((await queriedRequest).postData()).toContain('PATIENT_ID');
 
     await expect(page.getByText('12345', { exact: true })).toBeVisible();
     expect(metadataLoads).toBe(2);
