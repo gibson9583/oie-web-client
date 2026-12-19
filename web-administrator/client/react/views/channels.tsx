@@ -31,7 +31,7 @@ import * as store from '../../core/store.js';
 import { captureEngineSession } from '../../core/engine-fetch.js';
 import { channelDraftFromXml } from '../../core/channel-draft-xml.js';
 import { isInvalidChannelPlaceholder } from '../../core/channel-xml.js';
-import { decodeChannelTemplates } from '../../core/oie.js';
+import { decodeChannelTemplates, validateMetaDataNames } from '../../core/oie.js';
 import { channelScripts, channelScriptsMatch, normalizeImportedChannelRecords, normalizeImportedChannelScripts } from '../channel-settings.js';
 import { beginImportedChannelEdit, channelEditState, loadChannelForClone, readOriginalInvalidChannels, updateChannelWithConflict } from '../../core/channel-save.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
@@ -52,7 +52,7 @@ import { readLibraryImport, prepareLibraryImport } from './code-template-import.
 import { libraryImportCallbacks } from './code-template-import-dialogs.js';
 import { applyGroupImports, bundledLibrarySaveError, consolidateBundledLibraries, resolveGroupImport } from './channel-import.js';
 import { invalidate as invalidateCompletions } from '../../core/script-completions.js';
-import { channelXmlElements, includeExportLibraries, readExportChannels, readLibraryDefinitions, serializeChannelExport, standaloneChannelReader } from './channel-export.js';
+import { checkImportedMetaData, channelXmlElements, includeExportLibraries, readExportChannels, readLibraryDefinitions, serializeChannelExport, standaloneChannelReader } from './channel-export.js';
 import { runLifecycle } from './channel-lifecycle.js';
 import { usePaletteContext } from '../palette-context.js';
 import { useListState } from '../list-state.js';
@@ -1422,6 +1422,7 @@ export function ChannelsView() {
             if (root && root.tagName !== 'channel' && !root.tagName.endsWith('.InvalidChannel')) {
                 throw new Error('Not a valid channel XML file');
             }
+            if (root) checkImportedMetaData(root);
             const importIds = importIdsFor(content);
             let draft: { model: any; serialize?: (submitted: any) => string } | undefined;
             let openSavedId: string | undefined;
@@ -1484,6 +1485,8 @@ export function ChannelsView() {
                     }
                 };
                 // Validate the parsed model before identity and library actions.
+                const [reserved] = validateMetaDataNames(obj);
+                if (reserved) throw new Error(reserved);
                 preserveColumnNames(obj?.properties);
                 normalizeChannelDataTypeArrays(obj);
                 const resolved = await resolveImportName(obj.name || '', obj.id || '', existingChannels, assertSession, importIds);
@@ -1938,6 +1941,7 @@ export function ChannelsView() {
             const content = String(file.content || '').trim();
             const importIds = importIdsFor(content);
             const doc = parseImportDocument(content, 'Not a valid XML file');
+            checkImportedMetaData(doc.documentElement);
             const verdict = checkImportVersionFromDoc(doc, 'group');
             if (verdict.action === 'block') { await alertInformation(verdict.message); return; }
             if (verdict.action === 'confirm' && !await optionYesNo('Select an Option', verdict.message)) return;

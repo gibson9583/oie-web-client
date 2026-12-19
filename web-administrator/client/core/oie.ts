@@ -523,11 +523,34 @@ export function validateChannelDestinations(destinations: WireConnector[]): stri
     return enabled.length ? enabled.flatMap(validateDestinationSettings) : ['At least one destination must be enabled'];
 }
 
+export function reservedColumnProblem(name: unknown): string | undefined {
+    if (typeof name !== 'string') return;
+    const canonical = name.trim().toUpperCase();
+    if (canonical === 'MESSAGE_ID' || canonical === 'METADATA_ID') {
+        return `${canonical} is a reserved keyword and cannot be used as a column name in the custom metadata table.`;
+    }
+}
+
+// Check raw JSON too. An overwrite can bypass draft normalization, and XStream
+// can wrap a single properties record, collection or scalar in an array.
+export function validateMetaDataNames(channel: OieObject): string[] {
+    const values = (value: any): any[] => Array.isArray(value) ? value : [value];
+    const collections = values(channel?.properties).flatMap(properties => values(properties?.metaDataColumns));
+    for (const collection of collections) {
+        const columns = collection?.metaDataColumn ?? collection?.['com.mirth.connect.donkey.model.channel.MetaDataColumn'] ?? collection;
+        for (const name of values(columns).flatMap(column => values(column?.name))) {
+            const problem = reservedColumnProblem(name?.$ ?? name);
+            if (problem) return [problem];
+        }
+    }
+    return [];
+}
+
 export function validateChannel(channel: OieObject | null | undefined): string[] {
     const problems: string[] = [];
     if (!channel || typeof channel !== 'object') return ['Channel is empty'];
     if (!channel.name || !String(channel.name).trim()) problems.push('Channel name is required');
-    problems.push(...validateChannelStorageQueues(channel), ...validateChannelPruning(channel));
+    problems.push(...validateChannelStorageQueues(channel), ...validateChannelPruning(channel), ...validateMetaDataNames(channel));
     connectorProblems(channel.sourceConnector, 'Source connector', problems);
     const dests = destinationsOf(channel);
     problems.push(...validateChannelDestinations(dests));

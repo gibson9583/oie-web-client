@@ -158,10 +158,27 @@ for (const isNew of [false, true]) {
         edit.properties = { metaDataColumns: { '@class': 'linked-list', metaDataColumn: { name, type: 'STRING' } } };
         await assertBlocked(edit, options, /metadata column names cannot be blank/);
     }
+    for (const name of ['MESSAGE_ID', 'metadata_id', 'Message_Id', ' MeTaDaTa_Id ']) {
+        edit.properties = metadataProperties(['TYPE', 'STRING'], [name, 'STRING']);
+        await assertBlocked(edit, options, /is a reserved keyword/);
+    }
     edit.properties = metadataProperties(['TYPE', 'NUMBER'], ['TYPE', 'STRING']);
     await assertBlocked(edit, options, /Rename or remove the duplicate "TYPE"/);
     edit.properties = { ...metadataProperties(['OTHER', 'NUMBER'], ['TYPE', 'STRING']), messageStorageMode: 'DEVELOPMENT' };
     await assertSaved(edit, options);
+}
+
+// A conflict prompt can outlive the original validation of the working model.
+{
+    const edit = await openDraft();
+    server.revision++;
+    await assertBlocked(edit, { ...allow, confirmConflict: async () => {
+        edit.properties = metadataProperties(['message_id', 'STRING']);
+        return true;
+    } }, /MESSAGE_ID is a reserved keyword/);
+    edit.properties = metadataProperties(['MY_MESSAGE_ID', 'STRING']);
+    edit.properties.metaDataColumns.metaDataColumn[0].mappingName = 'METADATA_ID';
+    await assertSaved(edit, allow);
 }
 
 // OIE JSON can turn a string column name into a primitive. Compare the

@@ -268,6 +268,16 @@ for (const expired of [false, true]) {
 }
 }
 
+test('server restore rejects reserved metadata before confirmation', async ({ page }) => {
+    await mockEngine(page, fixtures);
+    await page.goto('/settings');
+    const channels = '<channels><channel><properties><metaDataColumns><metaDataColumn><name>MetaData_Id</name>'
+        + '</metaDataColumn></metaDataColumns></properties></channel></channels>';
+    await chooseConfig(page, 'Restore Config', serverConfiguration.replace('</serverConfiguration>', channels + '</serverConfiguration>'));
+    await expect(page.getByRole('dialog', { name: 'Error' })).toContainText('METADATA_ID is a reserved keyword');
+    await expect(page.getByRole('dialog', { name: 'Restore Server Configuration' })).toHaveCount(0);
+});
+
 for (const expired of [false, true]) {
     test(`Server restore file read ${expired ? 'is discarded after expiry' : 'opens the existing restore confirmation'}`, async ({ page }) => {
         await page.addInitScript(() => {

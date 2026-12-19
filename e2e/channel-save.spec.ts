@@ -207,6 +207,24 @@ for (const scenario of ['missing schema', 'missing name', 'unknown type', 'forbi
     });
 }
 
+test('reserved metadata names block classic and wizard saves before loss confirmation', async ({ page }) => {
+    const writes = await openChannel(page, makeChannel('metadata'));
+    await metadataPanel(page).locator('input[type=text]').first().fill('Message_Id');
+    await save(page).click();
+    await dismissProblem(page, 'MESSAGE_ID is a reserved keyword');
+    await openWizard(page);
+    await channelOptions(page).click();
+    const fields = page.locator('.panel').filter({ has: button(page, 'Add column') }).locator('input[type=text]');
+    await fields.first().fill('metadata_id');
+    await save(page).click();
+    await dismissProblem(page, 'METADATA_ID is a reserved keyword', 'Warning');
+    expect(writes).toHaveLength(0);
+    await fields.first().fill('SOURCE_MESSAGE_ID');
+    await save(page).click();
+    await button(lossWarning(page), 'Save Anyway').click();
+    await expect.poll(() => writes.length).toBe(1);
+});
+
 test('metadata loss warnings and Revert survive editor handoff and failed save', async ({ page }) => {
     const channel = makeChannel('metadata');
     channel.properties.metaDataColumns.metaDataColumn.push(

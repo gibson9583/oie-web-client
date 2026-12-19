@@ -1,8 +1,28 @@
 import { invalidReference, referenceTargets, relativeReference } from '../../core/channel-draft-xml.js';
 export { serializeXStreamNode as serializeChannelExport } from '../../core/channel-draft-xml.js';
 import { parseMessageDocument } from '../../core/message-xml.js';
+import { reservedColumnProblem } from '../../core/oie.js';
 
 const isChannel = (element: Element) => element.tagName === 'channel' || element.tagName.endsWith('.InvalidChannel');
+
+// Validate the entire import before any migration, overwrite or library prompt.
+// Follow shared XStream objects without inspecting connector settings or mappings.
+export function checkImportedMetaData(root: Element) {
+    let targets: Map<Element, Element> | undefined;
+    function resolve(element: Element) {
+        if (!element.hasAttribute('reference')) return element;
+        return (targets ??= referenceTargets(root)).get(element)!;
+    }
+    const children = (parents: Element[], tag?: string) => parents.flatMap(parent =>
+        [...resolve(parent).children].filter(child => !tag || child.tagName === tag));
+    const containers = [root, ...children([root], 'channelGroup')];
+    const channels = isChannel(root) ? [root] : children(children(containers, 'channels')).filter(isChannel);
+    const schemas = children(children(channels, 'properties'), 'metaDataColumns');
+    for (const name of children(children(schemas), 'name')) {
+        const problem = reservedColumnProblem(resolve(name).textContent);
+        if (problem) throw new Error(problem);
+    }
+}
 
 // InvalidChannel may be named for its concrete class when it appears in a list.
 export function channelXmlElements(root: Element): Element[] {
