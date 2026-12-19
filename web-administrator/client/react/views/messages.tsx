@@ -2014,6 +2014,11 @@ function openAdvancedSearch({ channelId, connectors, metaDataColumns, adv, onApp
 
 /* ---- reprocess dialog ------------------------------------------------------------- */
 
+function metadataScope(params: QueryParams) {
+    const names = params.textSearchMetaDataColumn;
+    return Array.isArray(names) && names.length ? ` Includes custom metadata (${names.join(', ')}).` : '';
+}
+
 type ReprocessTarget = { messageId: string | number; metaDataId: number } | { total: number; params: QueryParams };
 
 async function loadReprocessDestinations(channelId: string, assertCurrent: () => void) {
@@ -2077,7 +2082,7 @@ function reprocessDialog({ channelId, target, connectors, notice, originalOnly, 
         body: h('div',
             isResults ? h('div', {
                 class: 'text-err mb-2.5 text-[11px]'
-            }, h('b', 'Warning: '), `This will reprocess all ${fmtNumber(target.total)} result(s) for the current search criteria, including those not listed on the current page.`) : null,
+            }, h('b', 'Warning: '), `This will reprocess all ${fmtNumber(target.total)} result(s) for the current search criteria, including those not listed on the current page.${metadataScope(target.params)}`) : null,
             overwrite.el,
             notice ? h('div.mt-[13px]', notice) : null,
             destRows.length ? h('div.mt-[13px]', 'Reprocess through the following destinations:') : null,
@@ -2300,7 +2305,7 @@ function exportResultsDialog({ channelId, total, lastParams, assertCurrent = () 
             onDragstart: (e: any) => { e.dataTransfer.setData('text/plain', token); e.dataTransfer.effectAllowed = 'copy'; }
         }, label)));
 
-    const status = h('div.text-text-faint', `${fmtNumber(total)} message(s) match the current search.`);
+    const status = h('div.text-text-faint', `${fmtNumber(total)} message(s) match the current search.${metadataScope(lastParams)}`);
     const fill = h('div.progress-fill', { class: 'w-[0%]' });
     // A progressbar, not an anonymous div: an export of tens of thousands of
     // messages is the one long operation in the app, and its state was visual only.
@@ -2581,6 +2586,7 @@ export function MessagesView({ params, query }: any) {
     const selectedRef = useRef<any>(null);
     const reprocessGenRef = useRef(0);
     const [removingMessages, setRemovingMessages] = useState(0);
+    const textSearchColumnsRef = useRef<string[]>([]);
     const phiEnabledRef = useRef(false);
     const metaDataReadyRef = useRef(!channelId);
     const metaDataLoadGenRef = useRef(0);
@@ -2808,6 +2814,7 @@ export function MessagesView({ params, query }: any) {
                 const cols = (await api.channels.metaDataColumns(channelId)).filter(c => c && c.name);
                 if (gen !== metaDataLoadGenRef.current) return false;
                 setMetaDataColumns(cols);
+                textSearchColumnsRef.current = cols.filter(col => col.type === 'STRING').map(col => String(col.name));
                 phiEnabledRef.current = cols.some(col => String(col.name).toLowerCase() === 'patient_id');
                 metaDataReadyRef.current = true;
                 setMetaDataReady(true);
@@ -2877,6 +2884,11 @@ export function MessagesView({ params, query }: any) {
                 return;
             }
             if (gen !== searchGenRef.current) return;
+            // Discovery may have completed during this search, before React renders the columns.
+            if (resetOffset && params.textSearch && textSearchColumnsRef.current.length) {
+                params.textSearchMetaDataColumn = textSearchColumnsRef.current;
+                candidate.summary += metadataScope(params);
+            }
             // Swing suppresses only the search it runs automatically while opening the
             // channel browser. A user-submitted search is audited even when it first has
             // to recover from a failed metadata-column load.
@@ -3832,7 +3844,7 @@ export function MessagesView({ params, query }: any) {
                                     <input type="checkbox" checked={textRegex} onChange={(e: any) => setTextRegex(e.target.checked)} />
                                     Regex
                                 </label>
-                                <input type="text" placeholder="Search message content…" className="w-[198px]"
+                                <input type="text" placeholder="Search message content…" title="Search message content and custom STRING metadata" className="w-[198px]"
                                     value={textSearch} onChange={(e: any) => setTextSearch(e.target.value)}
                                     onKeyDown={(e: any) => { if (e.key === 'Enter') { e.preventDefault(); runSearch(true); } }} />
                             </div>
