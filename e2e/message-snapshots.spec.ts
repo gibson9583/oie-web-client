@@ -17,29 +17,42 @@ async function closeError(page: any) {
 test('F05: failed search retains the displayed filter and its original message boundary for removal', async ({ page }) => {
     let maximum = 12345, removed: URLSearchParams | undefined;
     await mockEngine(page, {
+        'GET /channels/c-started/metaDataColumns': { list: { metaDataColumn: [
+            { name: 'FACILITY', type: 'STRING' }, { name: 'VISITS', type: 'NUMBER' }, { name: 'ACCESSION', type: 'STRING' },
+        ] } },
         'GET /channels/c-started/messages/maxMessageId': () => ({ long: maximum }),
-        'GET /channels/c-started/messages': (req: any) => new URL(req.url()).searchParams.get('textSearch') === 'failed-filter'
-            ? { __status: 503, body: 'search failed' } : rows([12345]),
+        'GET /channels/c-started/messages': (req: any) => {
+            const params = new URL(req.url()).searchParams;
+            const columns = params.getAll('textSearchMetaDataColumn');
+            if (!params.has('textSearch')) return rows(columns.length ? [] : [12345]);
+            if (params.get('textSearch') === 'failed-filter') return { __status: 503, body: 'search failed' };
+            // Only ACCESSION contains the search term.
+            return rows(columns.includes('ACCESSION') ? [12344] : []);
+        },
         'DELETE /channels/c-started/messages': (req: any) => { removed = new URL(req.url()).searchParams; return ''; },
     });
     await page.goto('/messages/c-started');
     await expect(page.getByText('12345', { exact: true })).toBeVisible();
-    await search(page, 'displayed-filter');
+    const submitted = page.waitForRequest(req => new URL(req.url()).searchParams.get('textSearch') === 'displayed-filter');
+    await search(page, '  displayed-filter  ');
+    expect(new URL((await submitted).url()).searchParams.getAll('textSearchMetaDataColumn')).toEqual(['FACILITY', 'ACCESSION']);
     await expect(page.getByText(/Current Search:.*displayed-filter/)).toBeVisible();
     maximum = 99999; // New messages must not enter the older confirmed result set.
     await search(page, 'failed-filter');
     await closeError(page);
     await expect(page.getByText(/Current Search:.*displayed-filter/)).toBeVisible();
-    await expect(page.getByText('12345', { exact: true })).toBeVisible();
+    await expect(page.getByText('12344', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Remove Results', exact: true }).click();
     const confirm = page.getByRole('dialog', { name: 'Remove Results', exact: true });
     await expect(confirm).toContainText('displayed-filter');
+    await expect(confirm).toContainText('Includes custom metadata (FACILITY, ACCESSION)');
     await confirm.getByRole('button', { name: 'Remove', exact: true }).click();
     await expect(confirm.locator('input')).toBeVisible();
     expect(removed).toBeUndefined();
     await confirm.locator('input').fill('REMOVEALL');
     await confirm.getByRole('button', { name: 'OK', exact: true }).click();
     await expect.poll(() => removed?.get('textSearch')).toBe('displayed-filter');
+    expect(removed?.getAll('textSearchMetaDataColumn')).toEqual(['FACILITY', 'ACCESSION']);
     expect(removed?.get('maxMessageId')).toBe('12345');
 });
 
