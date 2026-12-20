@@ -95,6 +95,7 @@ export const DEFAULT_FIXTURES = {
 
     // Events view (ServerEvent is XStream-aliased to "event"; api unwraps it).
     'GET /events': { list: { serverEvent: SAMPLE_EVENTS } },
+    'GET /events/maxEventId': '102',
     'GET /events/count': '2',
 
     // Code Templates view (library with one FUNCTION template).

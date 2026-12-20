@@ -77,7 +77,7 @@ function eventChannelIdWithMessageId(event: any) {
     return id ? (msg ? `${id} - ${msg}` : id) : '';
 }
 
-function normalizeEvents(rows: any) {
+function normalizeEvents(rows: any): any[] {
     if (rows.length === 1 && rows[0] && typeof rows[0] === 'object'
             && rows[0].id === undefined && rows[0].event !== undefined) {
         return api.asList(rows[0].event);
@@ -111,9 +111,10 @@ function toCalendarParam(datetimeLocal: any) {
         `.${pad(d.getMilliseconds(), 3)}${sign}${pad(Math.floor(abs / 60))}${pad(abs % 60)}`;
 }
 
-function toCount(value: any) {
-    if (value && typeof value === 'object') value = value.long ?? value.int ?? value.integer ?? 0;
-    return Number(value) || 0;
+function eventNumber(value: any): number | null {
+    if (value && typeof value === 'object') value = value.long ?? value.int ?? value.integer;
+    if (typeof value === 'string' && /^\d+$/.test(value.trim())) value = Number(value);
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 function shortError(e: any) {
@@ -249,25 +250,30 @@ export function EventsView() {
     async function runSearch(params: any, offset: any, limit: any) {
         const gen = ++searchGenRef.current;
         setSearching(true);
-        let rows: any[] = [];
-        let total = 0;
         try {
-            const [raw, count] = await Promise.all([
+            // Like Swing, pin both requests to the same inclusive upper bound.
+            // Prev can return to offset zero without starting a new search.
+            if (params.maxEventId == null) {
+                const maxEventId = eventNumber(await api.events.maxEventId());
+                if (gen !== searchGenRef.current) return;
+                if (maxEventId === null) throw new Error('Invalid maximum event ID');
+                params = { ...params, maxEventId };
+            }
+            const [raw, total] = await Promise.all([
                 api.events.search({ ...params, offset, limit }),
-                api.events.count(countParams(params))
+                api.events.count(countParams(params)).then(eventNumber).catch(() => null)
             ]);
-            rows = normalizeEvents(raw);
-            total = toCount(count);
-        } catch (e: any) {
             if (gen !== searchGenRef.current) return;
-            toast(`Event search failed: ${shortError(e)}`, 'error');
+            const rows = normalizeEvents(raw);
+            setEvents(rows);
+            setPage({ offset, limit, total, params });
+            // Keep the selection when the same event is still in the new page.
+            setSelected((prev: any) => (prev ? rows.find(r => String(r.id) === String(prev.id)) ?? null : null));
+        } catch (e: any) {
+            if (gen === searchGenRef.current) toast(`Event search failed: ${shortError(e)}`, 'error');
+        } finally {
+            if (gen === searchGenRef.current) setSearching(false);
         }
-        if (gen !== searchGenRef.current) return;   // superseded by a newer search
-        setSearching(false);
-        setEvents(rows);
-        setPage({ offset, limit, total, params });
-        // Keep the selection when the same event is still in the new page.
-        setSelected((prev: any) => (prev ? rows.find(r => String(r.id) === String(prev.id)) ?? null : null));
     }
 
     // A NEW search snapshots the criteria at click time; Prev/Next re-run the
@@ -358,8 +364,9 @@ export function EventsView() {
     }, [detailOpen]);
 
     const enterSearch = (e: any) => { if (e.key === 'Enter') { e.preventDefault(); search(); } };
-    const from = page.total === 0 ? 0 : page.offset + 1;
-    const to = Math.min(page.offset + page.limit, page.total);
+    const from = events.length ? page.offset + 1 : 0;
+    const to = events.length ? page.offset + events.length : 0;
+    const hasNext = page.total === null ? events.length === page.limit : page.offset + page.limit < page.total;
 
     /* Defined once and mounted inline or in the popover — two homes, not two copies. */
     const criteria = (
@@ -444,11 +451,11 @@ export function EventsView() {
                     </div>
                 </div>
                 <div className="filterbar panel overflow-visible mx-[13px] mb-3">
-                    <button className="btn" disabled={page.offset <= 0}
+                    <button className="btn" disabled={searching || page.offset <= 0}
                         onClick={() => runSearch(page.params ?? {}, Math.max(0, page.offset - page.limit), page.limit)}>Prev</button>
-                    <button className="btn" disabled={page.offset + page.limit >= page.total}
+                    <button className="btn" disabled={searching || !hasNext}
                         onClick={() => runSearch(page.params ?? {}, page.offset + page.limit, page.limit)}>Next</button>
-                    <span className="counts">{`${fmtNumber(from)}–${fmtNumber(to)} of ${fmtNumber(page.total)}`}</span>
+                    <span className="counts">{`${fmtNumber(from)}–${fmtNumber(to)} of ${page.total === null ? 'unknown' : fmtNumber(page.total)}`}</span>
                 </div>
                 <div className="split-handle mx-[13px] my-1" data-orient="v" data-resize="next" />
                 <div ref={detailPaneRef} className="flex-none h-[36px] overflow-hidden flex flex-col panel mx-[13px] mb-3">
