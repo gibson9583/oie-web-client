@@ -301,6 +301,8 @@ export function EventsView() {
 
     // Re-point the mount-captured table callbacks at this render's search closure.
     searchRef.current = search;
+    const refreshRef = useRef<any>(null);
+    refreshRef.current = () => page.params ? runSearch(page.params, page.offset, page.limit) : search();
 
     const COLUMNS = useRef([
         { key: 'level', label: 'Level', width: '120px', render: (e: any) => levelTag(e.level) },
@@ -325,7 +327,7 @@ export function EventsView() {
         onContextMenu: (row: any, ev: any) => {
             setSelected(row);
             contextMenu(ev.clientX, ev.clientY, [
-                { label: 'Refresh', icon: 'refresh', task: 'doRefreshEvents', group: 'event', onClick: () => searchRef.current() },
+                { label: 'Refresh', icon: 'refresh', task: 'doRefreshEvents', group: 'event', onClick: () => refreshRef.current() },
                 { label: 'Export All Events', icon: 'export', task: 'doExportAllEvents', group: 'event', onClick: () => exportAllEvents() }
             ]);
         }
