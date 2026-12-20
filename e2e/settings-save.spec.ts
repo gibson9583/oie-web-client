@@ -53,9 +53,9 @@ test('Server validates the auto logout interval before saving', async ({ page })
     for (const value of ['', '0', '61', '1.5']) {
         await interval.fill(value);
         await save.click();
-        const error = page.getByRole('dialog', { name: 'Error', exact: true });
-        await expect(error).toContainText('whole number from 1 to 60');
-        await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+        const warning = page.getByRole('dialog', { name: 'Warning', exact: true });
+        await expect(warning).toContainText('whole number from 1 to 60');
+        await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
         expect(await dirty(page)).toBe(true);
         expect(writes).toHaveLength(0);
     }

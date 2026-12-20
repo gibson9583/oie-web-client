@@ -261,7 +261,7 @@ function ServerTab({ ctx }: any) {
         // Swing accepts up to two digits and checks the range only when enabled.
         const interval = /^\d{1,2}$/.test(f.autoLogoutInterval) ? Number(f.autoLogoutInterval) : null;
         if (f.autoLogout && (interval === null || interval < 1 || interval > 60)) {
-            toast('Auto Logout Interval must be a whole number from 1 to 60 minutes.', 'error');
+            toast('Auto Logout Interval must be a whole number from 1 to 60 minutes.', 'warn');
             return false;
         }
         try {
