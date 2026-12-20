@@ -2624,16 +2624,15 @@ export function MessagesView({ params, query }: any) {
     const metaDataLoadRef = useRef<Promise<boolean> | null>(null);
     const channelNameRef = useRef(channelId);
 
-    // Staged advanced criteria (the dialog stages; Search runs). Deep-link from
-    // the dashboard (double-click a connector row): pre-filter the search to
-    // that single connector by its metaDataId.
-    const advRef = useRef<any>(null);
-    if (!advRef.current) {
-        advRef.current = defaultAdvancedCriteria();
+    // The Dashboard, quick selector and Advanced dialog share one staged filter.
+    const [adv, setAdv] = useState<any>(() => {
+        const criteria = defaultAdvancedCriteria();
         if (!targetMessageId && query.metaDataId != null && query.metaDataId !== '') {
-            advRef.current.includedMetaDataIds = [Number(query.metaDataId)];
+            return { ...criteria, includedMetaDataIds: [Number(query.metaDataId)] };
         }
-    }
+        return criteria;
+    });
+    const advOn = advIsActive(adv);
 
     /* ---- criteria state ---- */
     const [startDate, setStartDate] = useState('');
@@ -2641,9 +2640,7 @@ export function MessagesView({ params, query }: any) {
     const [statusSel, setStatusSel] = useState(() => new Set());
     const [textSearch, setTextSearch] = useState('');
     const [textRegex, setTextRegex] = useState(false);
-    const [connectorVal, setConnectorVal] = useState('');
     const [pageSize, setPageSize] = useState(() => String(Number(getPref('messagePageSize')) || PREF_DEFAULTS.messagePageSize));
-    const [advOn, setAdvOn] = useState(() => advIsActive(advRef.current));
     const [searchSummary, setSearchSummary] = useState('Current Search: (none — press Search)');
     const [criteriaCollapsed, setCriteriaCollapsed] = useState(false);
     const [filtersOpen, setFiltersOpen] = useState(false);
@@ -2738,7 +2735,6 @@ export function MessagesView({ params, query }: any) {
     /* ---- params + summary (built from the live criteria at search time) ---- */
 
     function buildParams() {
-        const adv = advRef.current;
         const params: any = {};
         const start = toCalendarParam(startDate);
         const end = toCalendarParam(endDate);
@@ -2750,11 +2746,8 @@ export function MessagesView({ params, query }: any) {
             params.textSearch = text;
             if (textRegex) params.textSearchRegex = true;
         }
-        // Connector inclusion: the advanced filter's table wins; otherwise the
-        // quick Connector dropdown narrows to a single connector.
         if (adv.includedMetaDataIds) params.includedMetaDataId = adv.includedMetaDataIds;
         else if (adv.excludedMetaDataIds) params.excludedMetaDataId = adv.excludedMetaDataIds;
-        else if (connectorVal !== '') params.includedMetaDataId = connectorVal;
 
         /* ---- advanced criteria (same query params on GET /messages, GET
            /messages/count, DELETE /messages and POST /messages/_reprocess) ---- */
@@ -2779,17 +2772,30 @@ export function MessagesView({ params, query }: any) {
         return params;
     }
 
-    /* Connectors clause for the search summary: included names, "all except …"
-       for an excluded set, the quick dropdown's single connector, or "(any)". */
+    // Keep a Dashboard selection visible even if connector names couldn't load.
+    const included: number[] | null = adv.includedMetaDataIds;
+    const connectorOptions = [...connectors];
+    for (const id of included ?? []) {
+        if (!connectors.some(c => c.metaDataId === id)) connectorOptions.push({ metaDataId: id, name: 'Unknown connector' });
+    }
+    const connectorVal = included?.length === 1 ? String(included[0])
+        : included || adv.excludedMetaDataIds ? 'custom' : '';
+
+    function selectConnector(value: string) {
+        setAdv({
+            ...adv,
+            includedMetaDataIds: value === '' ? null : [Number(value)],
+            excludedMetaDataIds: null
+        });
+    }
+
     function describeConnectors() {
-        const adv = advRef.current;
         const nameOf = (id: any) => {
             const c = connectors.find(x => String(x.metaDataId) === String(id));
             return c ? c.name : `Id ${id}`;
         };
         if (adv.includedMetaDataIds) return adv.includedMetaDataIds.length ? adv.includedMetaDataIds.map(nameOf).join(', ') : '(none)';
         if (adv.excludedMetaDataIds) return `all except ${adv.excludedMetaDataIds.map(nameOf).join(', ')}`;
-        if (connectorVal !== '') return nameOf(connectorVal);
         return '(any)';
     }
 
@@ -2797,7 +2803,6 @@ export function MessagesView({ params, query }: any) {
        raw key=value dump. Statuses / Date Range / Connectors always show (with
        "(any)"); the rest appear only when set. */
     function describeSearch() {
-        const adv = advRef.current;
         const range = (lo: any, hi: any) => {
             lo = String(lo ?? '').trim(); hi = String(hi ?? '').trim();
             if (lo && hi) return `${lo}–${hi}`;
@@ -3687,10 +3692,8 @@ export function MessagesView({ params, query }: any) {
         closeStatusMenu();
         setTextSearch('');
         setTextRegex(false);
-        setConnectorVal('');
         setPageSize(String(Number(getPref('messagePageSize')) || PREF_DEFAULTS.messagePageSize));
-        advRef.current = defaultAdvancedCriteria();
-        setAdvOn(false);
+        setAdv(defaultAdvancedCriteria());
     }
 
     function openAdvanced() {
@@ -3700,8 +3703,7 @@ export function MessagesView({ params, query }: any) {
         // Close the narrow Filters popover first, so it doesn't float over the modal.
         setFiltersOpen(false);
         openAdvancedSearch({
-            channelId, connectors, metaDataColumns, adv: advRef.current,
-            onApply: (next: any) => { advRef.current = next; setAdvOn(advIsActive(next)); }
+            channelId, connectors: connectorOptions, metaDataColumns, adv, onApply: setAdv
         });
     }
 
@@ -3884,9 +3886,13 @@ export function MessagesView({ params, query }: any) {
                                     onKeyDown={(e: any) => { if (e.key === 'Enter') { e.preventDefault(); runSearch(true); } }} />
                             </div>
                             <Field label="Connector">
-                                <select value={connectorVal} onChange={(e: any) => setConnectorVal(e.target.value)}>
+                                <select aria-label="Connector" value={connectorVal} title={describeConnectors()}
+                                    onChange={e => selectConnector(e.target.value)}>
                                     <option value="">Any</option>
-                                    {connectors.map(c => (
+                                    {connectorVal === 'custom' && <option value="custom" disabled>
+                                        {adv.excludedMetaDataIds ? 'Advanced' : included?.length ? 'Multiple' : 'None'}
+                                    </option>}
+                                    {connectorOptions.map(c => (
                                         <option key={c.metaDataId} value={String(c.metaDataId)}>{`${c.name} (${c.metaDataId})`}</option>
                                     ))}
                                 </select>

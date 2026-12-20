@@ -198,6 +198,7 @@ test('an empty connector search commits zero, audits the filter and prevents bul
     const advanced = page.getByRole('dialog', { name: 'Advanced Search Filter' });
     await advanced.getByText('Deselect All', { exact: true }).click();
     await advanced.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(page.getByLabel('Connector', { exact: true }).locator('option:checked')).toHaveText('None');
     await expect(row).toBeVisible();
     await expect(button('Remove Results')).toBeEnabled();
 
@@ -225,6 +226,48 @@ test('an empty connector search commits zero, audits the filter and prevents bul
     expect(bulkRequests).toEqual([]);
 });
 
+test('the quick connector replaces the Dashboard filter and preserves other advanced criteria', async ({ page }) => {
+    const queries: URLSearchParams[] = [];
+    await mockEngine(page, {
+        'GET /channels/c-started/connectorNames': { map: { entry: [{ int: 0, string: 'Source' }, { int: 7, string: 'Archive' }] } },
+        'GET /channels/c-started/messages': (req: any) => {
+            queries.push(new URL(req.url()).searchParams);
+            return rows([120]);
+        },
+    });
+    await page.goto('/messages/c-started?metaDataId=7');
+    const quick = page.getByRole('combobox', { name: 'Connector', exact: true });
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const advanced = page.getByRole('dialog', { name: 'Advanced Search Filter' });
+    await expect(page.getByText(/Current Search:.*Connectors: Archive/)).toBeVisible();
+    await expect(quick).toHaveValue('7');
+    expect(queries[0].getAll('includedMetaDataId')).toEqual(['7']);
+    await button('Advanced…').click();
+    await advanced.getByRole('checkbox', { name: 'Has Error' }).check();
+    await advanced.getByRole('button', { name: 'OK' }).click();
+    await quick.selectOption('0');
+    await button('Search').click();
+    await expect.poll(() => queries.length).toBe(2);
+    expect(queries[1].getAll('includedMetaDataId')).toEqual(['0']);
+    expect(queries[1].get('error')).toBe('true');
+    await expect(page.getByText(/Current Search:.*Connectors: Source/)).toBeVisible();
+
+    await button('Advanced…').click();
+    const checked = (name: string) => advanced.getByRole('row').filter({ hasText: name }).getByRole('checkbox');
+    await expect(checked('Source')).toBeChecked();
+    await expect(checked('Archive')).not.toBeChecked();
+    await expect(checked('Deleted Connectors')).not.toBeChecked();
+    await checked('Archive').check();
+    await advanced.getByRole('button', { name: 'OK' }).click();
+    await expect(quick.locator('option:checked')).toHaveText('Multiple');
+    await quick.selectOption('');
+    await button('Search').click();
+    await expect.poll(() => queries.length).toBe(3);
+    expect(queries[2].has('includedMetaDataId')).toBe(false);
+    expect(queries[2].has('excludedMetaDataId')).toBe(false);
+    expect(queries[2].get('error')).toBe('true');
+});
+
 test('deleted-only and source-only connector filters retain their query scope and Reset clears it', async ({ page }) => {
     const queries: URLSearchParams[] = [];
     await mockEngine(page, {
@@ -239,11 +282,13 @@ test('deleted-only and source-only connector filters retain their query scope an
     const button = (name: string) => page.getByRole('button', { name, exact: true });
     const advanced = page.getByRole('dialog', { name: 'Advanced Search Filter' });
 
+    const quick = page.getByRole('combobox', { name: 'Connector', exact: true });
     for (const connector of ['Deleted Connectors', 'Source']) {
         await button('Advanced…').click();
         await advanced.getByText('Deselect All', { exact: true }).click();
         await advanced.getByRole('row').filter({ hasText: connector }).getByRole('checkbox').check();
         await advanced.getByRole('button', { name: 'OK', exact: true }).click();
+        await expect(quick.locator('option:checked')).toHaveText(connector === 'Source' ? 'Source (0)' : 'Advanced');
         await button('Search').click();
         await expect.poll(() => queries.length).toBe(connector === 'Deleted Connectors' ? 2 : 3);
         expect(queries.at(-1)?.getAll('includedMetaDataId')).toEqual(connector === 'Source' ? ['0'] : []);
@@ -252,6 +297,7 @@ test('deleted-only and source-only connector filters retain their query scope an
     }
 
     await button('Reset').click();
+    await expect(quick).toHaveValue('');
     await button('Search').click();
     await expect.poll(() => queries.length).toBe(4);
     expect(queries.at(-1)?.has('includedMetaDataId')).toBe(false);
