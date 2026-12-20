@@ -39,6 +39,41 @@ const dirty = (page: any) => page.evaluate(() => {
     return event.defaultPrevented;
 });
 
+test('Server validates the auto logout interval before saving', async ({ page }) => {
+    const writes: { administratorAutoLogoutIntervalField: number }[] = [];
+    await mockEngine(page, {
+        'GET /server/settings': { serverSettings: {
+            administratorAutoLogoutIntervalEnabled: true, administratorAutoLogoutIntervalField: 10,
+        } },
+        'PUT /server/settings': (req: any) => { writes.push(req.postDataJSON().serverSettings); return ''; },
+    });
+    await page.goto('/settings');
+    const interval = page.locator('.field', { hasText: 'Auto Logout Interval (minutes)' }).locator('input');
+    const save = page.getByRole('button', { name: 'Save', exact: true });
+    for (const value of ['', '0', '61', '1.5']) {
+        await interval.fill(value);
+        await save.click();
+        const warning = page.getByRole('dialog', { name: 'Warning', exact: true });
+        await expect(warning).toContainText('whole number from 1 to 60');
+        await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+        expect(await dirty(page)).toBe(true);
+        expect(writes).toHaveLength(0);
+    }
+    for (const value of [1, 60]) {
+        await interval.fill(String(value));
+        await save.click();
+        await expect.poll(() => dirty(page)).toBe(false);
+        expect(writes.at(-1)?.administratorAutoLogoutIntervalField).toBe(value);
+    }
+
+    await interval.fill('');
+    await page.locator('.field', { hasText: 'Enable Auto Logout' }).getByRole('radio', { name: 'No' }).check();
+    await save.click();
+    await expect.poll(() => dirty(page)).toBe(false);
+    expect(writes.at(-1)).toMatchObject({ administratorAutoLogoutIntervalEnabled: false });
+    expect(writes.at(-1)).not.toHaveProperty('administratorAutoLogoutIntervalField');
+});
+
 test('Administrator can save local preferences while the background color is loading', async ({ page }) => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });

@@ -207,7 +207,7 @@ function useSettingsSession() {
 
 function ServerTab({ ctx }: any) {
     const current = useSettingsSession();
-    // Round-trip object (mutated on save; unknown fields survive).
+    // Preserve unknown fields from the loaded settings on each save.
     const settingsRef = useRef<any>(null);        // ServerSettings
     const [form, setForm] = useState<any>(null);  // null = loading
     const [loadError, setLoadError] = useState<any>(null);
@@ -255,17 +255,23 @@ function ServerTab({ ctx }: any) {
 
     async function saveUnlocked() {
         if (!current()) return false;
-        const settings = settingsRef.current;
         const f = formRef.current;
-        if (!f || !settings) return;
+        if (!f || !settingsRef.current) return;
+        const settings = { ...settingsRef.current };
+        // Swing accepts up to two digits and checks the range only when enabled.
+        const interval = /^\d{1,2}$/.test(f.autoLogoutInterval) ? Number(f.autoLogoutInterval) : null;
+        if (f.autoLogout && (interval === null || interval < 1 || interval > 60)) {
+            toast('Auto Logout Interval must be a whole number from 1 to 60 minutes.', 'warn');
+            return false;
+        }
         try {
             settings.environmentName = f.envName;
             settings.serverName = f.srvName;
             const alpha = settings.defaultAdministratorBackgroundColor?.alpha ?? 255;
             settings.defaultAdministratorBackgroundColor = hexToColor(f.bgColor, alpha);
             settings.administratorAutoLogoutIntervalEnabled = f.autoLogout;
-            const interval = parseInt(f.autoLogoutInterval, 10);
-            settings.administratorAutoLogoutIntervalField = isNaN(interval) ? 5 : interval;
+            if (interval === null) delete settings.administratorAutoLogoutIntervalField;
+            else settings.administratorAutoLogoutIntervalField = interval;
 
             settings.clearGlobalMap = f.clearMap;
             if (String(f.queueBuffer) !== '') settings.queueBufferSize = parseInt(f.queueBuffer, 10);
@@ -554,7 +560,7 @@ function ServerTab({ ctx }: any) {
                         <YesNo value={form.autoLogout} onChange={(v: any) => patch({ autoLogout: v })} />
                     </Field>
                     <Field label="Auto Logout Interval (minutes)">
-                        <input type="number" min="1" disabled={!form.autoLogout} value={form.autoLogoutInterval}
+                        <input type="number" min="1" max="60" step="1" disabled={!form.autoLogout} value={form.autoLogoutInterval}
                             onChange={(e: any) => patch({ autoLogoutInterval: e.target.value })} />
                     </Field>
                 </div></div>
