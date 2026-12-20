@@ -2021,6 +2021,32 @@ function metadataScope(params: QueryParams) {
 
 type ReprocessTarget = { messageId: string | number; metaDataId: number } | { total: number; params: QueryParams };
 
+async function loadMessageDetail(channelId: string, messageId: string | number) {
+    const message = await api.messages.get(channelId, messageId);
+    if (!message || typeof message !== 'object') throw new Error('Engine returned an invalid message');
+    if (String(message.messageId) !== String(messageId)
+        || (message.channelId != null && String(message.channelId) !== channelId)) {
+        throw new Error('Engine returned a different message');
+    }
+    return message;
+}
+
+// Only full detail can establish absence. Search rows omit content, and a
+// destination's raw stage is never the input to the engine's replay task.
+async function requireReplaySource(channelId: string, messageId: string | number, detail?: unknown) {
+    let source = sourceOf(detail);
+    if (!source || (source.raw != null && typeof source.raw.content !== 'string')) {
+        try {
+            source = sourceOf(await loadMessageDetail(channelId, messageId));
+        } catch (e: any) {
+            throw new Error(`Could not verify source raw content for message ${messageId}. ${e.message}`);
+        }
+    }
+    if (!source) throw new Error(`Could not verify source raw content for message ${messageId}. The source connector was not returned.`);
+    if (source.raw == null) throw new Error(`Message ${messageId} cannot be reprocessed because no source raw content was found.`);
+    if (typeof source.raw.content !== 'string') throw new Error(`Could not verify source raw content for message ${messageId}. The raw content is incomplete.`);
+}
+
 async function loadReprocessDestinations(channelId: string, assertCurrent: () => void) {
     try {
         return await loadDeployedConnectors(channelId);
@@ -2114,6 +2140,11 @@ function reprocessDialog({ channelId, target, connectors, notice, originalOnly, 
                     try {
                         assertSession();
                         assertCurrent();
+                        if (!isResults) {
+                            // Content may have been pruned while the dialog was open.
+                            await requireReplaySource(channelId, target.messageId);
+                            assertCurrent();
+                        }
                         if (replace && metaDataIds.length) {
                             // The engine deletes history for every explicit ID, even if the destination has been undeployed.
                             const deployed = await loadReprocessDestinations(channelId, assertCurrent);
@@ -2134,7 +2165,7 @@ function reprocessDialog({ channelId, target, connectors, notice, originalOnly, 
                         } else {
                             await api.messages.reprocess(channelId, target.messageId, replace, filterDestinations, metaDataIds);
                             assertSession();
-                            toast('Reprocess task sent');
+                            toast('Reprocess task submitted. Completion has not been confirmed.');
                         }
                         onDone();
                     } catch (e: any) {
@@ -3081,12 +3112,7 @@ export function MessagesView({ params, query }: any) {
         };
         let message: any;
         try {
-            message = await api.messages.get(channelId, row.messageId);
-            if (!message || typeof message !== 'object') throw new Error('Engine returned an invalid message');
-            if (String(message.messageId) !== String(row.messageId)
-                || (message.channelId != null && String(message.channelId) !== String(channelId))) {
-                throw new Error('Engine returned a different message');
-            }
+            message = await loadMessageDetail(channelId, row.messageId);
         } catch (e: any) {
             if (!isCurrentSelection()) return;
             const error = `Failed to load message content: ${e.message || e}`;
@@ -3392,7 +3418,7 @@ export function MessagesView({ params, query }: any) {
         return openReprocessDialog(selection);
     }
 
-    async function openReprocessDialog(selection: { m: any; metaDataId: number } | null) {
+    async function openReprocessDialog(selection: { m: any; metaDataId: number; detail?: Promise<unknown> } | null) {
         const isResults = selection === null;
         const selectedMetaDataId = Number(selection?.metaDataId ?? 0);
         const generation = ++reprocessGenRef.current;
@@ -3417,9 +3443,18 @@ export function MessagesView({ params, query }: any) {
             }
             const assertCurrent = () => {
                 if (!current()) throw new Error('Message selection changed. Reopen Reprocessing Options.');
+                if (selection && !platform.checkTask('message', 'doReprocessMessage')) {
+                    throw new Error('Reprocess Message permission changed.');
+                }
                 assertResult?.();
             };
             assertCurrent();
+            if (selection) {
+                const detail = await selection.detail;
+                assertCurrent();
+                await requireReplaySource(channelId, selection.m.messageId, detail);
+                assertCurrent();
+            }
             let deployed = await loadReprocessDestinations(channelId, assertCurrent);
             assertCurrent();
             const originalOnly = !deployed && selectedMetaDataId > 0;
