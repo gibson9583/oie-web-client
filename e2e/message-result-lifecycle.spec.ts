@@ -12,7 +12,9 @@ for (const action of ['Remove Results', 'Reprocess Results']) {
                 let release!: () => void;
                 const gate = new Promise<void>(resolve => { release = resolve; });
                 const events: string[] = [];
-                const operation = async () => {
+                const scopes: string[][] = [];
+                const operation = async (req: any) => {
+                    scopes.push(new URL(req.url()).searchParams.getAll('includedMetaDataId'));
                     writes++; events.push('write-submitted');
                     if (boundary === 'operation') { held = true; await gate; events.push('write-released'); }
                     return '';
@@ -21,7 +23,8 @@ for (const action of ['Remove Results', 'Reprocess Results']) {
                     'GET /channels/c-started/messages': () => {
                         searches++; return { list: { message: Array.from({ length: 21 }, (_, i) => message(100 + i)) } };
                     },
-                    'GET /channels/c-started/messages/count': async () => {
+                    'GET /channels/c-started/messages/count': async (req: any) => {
+                        scopes.push(new URL(req.url()).searchParams.getAll('includedMetaDataId'));
                         events.push('count-submitted');
                         if (boundary === 'count') { held = true; await gate; events.push('count-released'); }
                         return { long: 21 };
@@ -44,8 +47,10 @@ for (const action of ['Remove Results', 'Reprocess Results']) {
                     }
                 };
                 try {
-                    await page.goto('/messages/c-started');
+                    await page.goto('/messages/c-started?metaDataId=0');
                     await expect(page.getByRole('cell', { name: '100', exact: true })).toBeVisible();
+                    // Staging Any must leave both count and write scoped to the displayed Source results.
+                    await page.getByRole('combobox', { name: 'Connector', exact: true }).selectOption('');
                     await page.getByRole('button', { name: action, exact: true }).click();
                     if (boundary === 'operation') await confirmAction();
                     await expect.poll(() => held).toBe(true);
@@ -71,6 +76,7 @@ for (const action of ['Remove Results', 'Reprocess Results']) {
                         await expect.poll(() => searches).toBe(2);
                         await expect(page.getByRole('dialog')).toHaveCount(0);
                     }
+                    expect(scopes).toEqual(writes ? [['0'], ['0']] : [['0']]);
                 } finally {
                     release();
                     await testInfo.attach('result-lifecycle-observations', {
