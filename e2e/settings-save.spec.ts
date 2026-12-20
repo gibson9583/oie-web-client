@@ -70,9 +70,8 @@ test('Server validates the auto logout interval before saving', async ({ page })
     await page.locator('.field', { hasText: 'Enable Auto Logout' }).getByRole('radio', { name: 'No' }).check();
     await save.click();
     await expect.poll(() => dirty(page)).toBe(false);
-    expect(writes.at(-1)).toMatchObject({
-        administratorAutoLogoutIntervalEnabled: false, administratorAutoLogoutIntervalField: 60,
-    });
+    expect(writes.at(-1)).toMatchObject({ administratorAutoLogoutIntervalEnabled: false });
+    expect(writes.at(-1)).not.toHaveProperty('administratorAutoLogoutIntervalField');
 });
 
 test('Administrator can save local preferences while the background color is loading', async ({ page }) => {

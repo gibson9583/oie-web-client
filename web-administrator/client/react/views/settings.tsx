@@ -207,7 +207,7 @@ function useSettingsSession() {
 
 function ServerTab({ ctx }: any) {
     const current = useSettingsSession();
-    // Round-trip object (mutated on save; unknown fields survive).
+    // Preserve unknown fields from the loaded settings on each save.
     const settingsRef = useRef<any>(null);        // ServerSettings
     const [form, setForm] = useState<any>(null);  // null = loading
     const [loadError, setLoadError] = useState<any>(null);
@@ -255,12 +255,12 @@ function ServerTab({ ctx }: any) {
 
     async function saveUnlocked() {
         if (!current()) return false;
-        const settings = settingsRef.current;
         const f = formRef.current;
-        if (!f || !settings) return;
-        const interval = Number(f.autoLogoutInterval);
-        const validInterval = Number.isInteger(interval) && interval >= 1 && interval <= 60;
-        if (f.autoLogout && !validInterval) {
+        if (!f || !settingsRef.current) return;
+        const settings = { ...settingsRef.current };
+        // Swing accepts up to two digits and checks the range only when enabled.
+        const interval = /^\d{1,2}$/.test(f.autoLogoutInterval) ? Number(f.autoLogoutInterval) : null;
+        if (f.autoLogout && (interval === null || interval < 1 || interval > 60)) {
             toast('Auto Logout Interval must be a whole number from 1 to 60 minutes.', 'error');
             return false;
         }
@@ -270,7 +270,8 @@ function ServerTab({ ctx }: any) {
             const alpha = settings.defaultAdministratorBackgroundColor?.alpha ?? 255;
             settings.defaultAdministratorBackgroundColor = hexToColor(f.bgColor, alpha);
             settings.administratorAutoLogoutIntervalEnabled = f.autoLogout;
-            if (validInterval) settings.administratorAutoLogoutIntervalField = interval;
+            if (interval === null) delete settings.administratorAutoLogoutIntervalField;
+            else settings.administratorAutoLogoutIntervalField = interval;
 
             settings.clearGlobalMap = f.clearMap;
             if (String(f.queueBuffer) !== '') settings.queueBufferSize = parseInt(f.queueBuffer, 10);
