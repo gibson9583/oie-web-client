@@ -20,7 +20,7 @@ async function openEvents(page: Page, overrides: Record<string, unknown> = {}, w
         if (url.pathname === '/api/events' || url.pathname === '/api/events/count') calls.push(url.pathname);
         if (url.pathname === '/api/events') searches.push({ offset: Number(url.searchParams.get('offset')), limit: Number(url.searchParams.get('limit')) });
     });
-    await mockEngine(page, { 'GET /events': eventResponse, 'GET /events/count': { long: 45 }, ...overrides });
+    await mockEngine(page, { 'GET /events/maxEventId': '1044', 'GET /events': eventResponse, 'GET /events/count': { long: 45 }, ...overrides });
     await page.goto('/events');
     await expect(page.getByRole('cell', { name: 'Event 1000', exact: true })).toBeVisible();
     return { searches, calls };
@@ -29,10 +29,7 @@ async function openEvents(page: Page, overrides: Record<string, unknown> = {}, w
 async function submit(page: Page, action: string) {
     if (action === 'size') await page.getByRole('spinbutton', { name: 'Page Size', exact: true }).press('Enter');
     else if (action === 'name') await page.getByPlaceholder('Event name contains…').press('Enter');
-    else if (action === 'refresh') {
-        await page.getByRole('cell', { name: 'Event 1000', exact: true }).click({ button: 'right' });
-        await page.getByRole('menuitem', { name: 'Refresh', exact: true }).click();
-    } else await page.locator(action === 'task' ? '.view-tasks' : '.filter-popover').getByRole('button', { name: 'Search', exact: true }).click();
+    else await page.locator(action === 'task' ? '.view-tasks' : '.filter-popover').getByRole('button', { name: 'Search', exact: true }).click();
 }
 
 async function closeError(page: Page, text = invalidSize) {
@@ -41,13 +38,13 @@ async function closeError(page: Page, text = invalidSize) {
     await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
 }
 
-test('custom event page sizes apply through both Search buttons, Enter and context Refresh', async ({ page }) => {
+test('custom event page sizes apply through both Search buttons and Enter', async ({ page }) => {
     const { searches, calls } = await openEvents(page);
     const size = page.getByRole('spinbutton', { name: 'Page Size', exact: true });
     await expect(size).toHaveValue('100');
     await expect(size).toHaveAttribute('min', '1');
     await expect(size).toHaveAttribute('max', '999');
-    for (const [value, action] of [['1', 'criteria'], ['37', 'size'], ['999', 'task'], ['001', 'refresh']]) {
+    for (const [value, action] of [['1', 'criteria'], ['37', 'size'], ['999', 'task'], ['001', 'name']]) {
         const before = searches.length;
         await size.fill(value);
         expect(searches).toHaveLength(before);
@@ -64,7 +61,7 @@ test('custom event page sizes apply through both Search buttons, Enter and conte
 test('invalid event sizes block all search entry points without search or count requests', async ({ page }) => {
     const { calls } = await openEvents(page);
     const size = page.getByRole('spinbutton', { name: 'Page Size', exact: true });
-    for (const [value, action] of [['', 'size'], ['0', 'criteria'], ['-1', 'task'], ['1.5', 'name'], ['1000', 'refresh'], ['1e2', 'size']]) {
+    for (const [value, action] of [['', 'size'], ['0', 'criteria'], ['-1', 'task'], ['1.5', 'name'], ['1000', 'criteria'], ['1e2', 'size']]) {
         await size.fill(value);
         const before = [...calls];
         await submit(page, action);
@@ -111,18 +108,76 @@ test('event browser edits do not persist over the configured default', async ({ 
     await expect(page.locator('.counts')).toHaveText('1–37 of 45');
 });
 
-for (const failure of ['search', 'count']) {
+test('new events enter only on Search, including after Prev returns to page one', async ({ page }) => {
+    let newest = 1009, lookups = 0;
+    const bounds: string[] = [];
+    const matching = (request: Request) => {
+        const max = new URL(request.url()).searchParams.get('maxEventId');
+        bounds.push(String(max));
+        return events.filter(row => row.id <= newest && row.id <= Number(max)).reverse();
+    };
+    await page.addInitScript(key => localStorage.setItem(key, JSON.stringify({ eventPageSize: 5 })), preferenceKey);
+    await mockEngine(page, {
+        'GET /events/maxEventId': () => { lookups++; return { int: newest }; },
+        'GET /events': (request: Request) => {
+            const offset = Number(new URL(request.url()).searchParams.get('offset'));
+            return { list: { serverEvent: matching(request).slice(offset, offset + 5) } };
+        },
+        'GET /events/count': (request: Request) => String(matching(request).length),
+    });
+    await page.goto('/events');
+    const names = page.getByRole('cell', { name: /^Event / });
+    const firstPage = ['Event 1009', 'Event 1008', 'Event 1007', 'Event 1006', 'Event 1005'];
+    await expect(names).toHaveText(firstPage);
+    newest += 2;
+    await page.getByRole('button', { name: 'Next', exact: true }).click();
+    await expect(names).toHaveText(['Event 1004', 'Event 1003', 'Event 1002', 'Event 1001', 'Event 1000']);
+    await expect(page.locator('.counts')).toHaveText('6–10 of 10');
+    await page.getByRole('button', { name: 'Prev', exact: true }).click();
+    await expect(names).toHaveText(firstPage);
+    expect(lookups).toBe(1);
+    expect(bounds).toEqual(Array(6).fill('1009'));
+    await names.first().click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Refresh', exact: true }).click();
+    await expect.poll(() => bounds.length).toBe(8);
+    await expect(names).toHaveText(firstPage);
+    newest++;
+    await submit(page, 'task');
+    await expect(names.first()).toHaveText('Event 1012');
+    expect(bounds.slice(6)).toEqual(['1009', '1009', '1012', '1012']);
+});
+
+test('failed counts keep full and partial pages usable and retry on Prev', async ({ page }) => {
+    let fail = false;
+    await openEvents(page, { 'GET /events/count': () => fail ? { __status: 500 } : '45' });
+    fail = true;
+    await page.getByRole('spinbutton', { name: 'Page Size', exact: true }).fill('37');
+    await submit(page, 'size');
+    await expect(page.locator('.counts')).toHaveText('1–37 of unknown');
+    const next = page.getByRole('button', { name: 'Next', exact: true });
+    await next.click();
+    await expect(page.locator('.counts')).toHaveText('38–45 of unknown');
+    await expect(page.getByRole('cell', { name: 'Event 1044' })).toBeVisible();
+    await expect(next).toBeDisabled();
+    fail = false;
+    await page.getByRole('button', { name: 'Prev', exact: true }).click();
+    await expect(page.locator('.counts')).toHaveText('1–37 of 45');
+});
+
+for (const failure of ['search', 'maxEventId']) {
     test(`custom event page sizes can be retried after ${failure} failure`, async ({ page }) => {
         let fail = false;
         const { searches } = await openEvents(page, {
-            [`GET /events${failure === 'count' ? '/count' : ''}`]: (request: Request) => fail
+            [failure === 'search' ? 'GET /events' : 'GET /events/maxEventId']: (request: Request) => fail
                 ? { __status: 500, body: { error: `${failure} unavailable` } }
-                : failure === 'count' ? { long: 45 } : eventResponse(request),
+                : failure === 'search' ? eventResponse(request) : '1044',
         });
         fail = true;
         await page.getByRole('spinbutton', { name: 'Page Size', exact: true }).fill('1');
         await submit(page, 'size');
         await closeError(page, `${failure} unavailable`);
+        await expect(page.locator('.counts')).toHaveText('1–45 of 45');
+        if (failure === 'maxEventId') expect(searches).toHaveLength(1);
         fail = false;
         await submit(page, 'size');
         await expect(page.locator('.counts')).toHaveText('1–1 of 45');
@@ -184,4 +239,37 @@ test('narrow event filters retain an invalid draft after the error is acknowledg
     await size.fill('1');
     await submit(page, 'size');
     await expect(page.locator('.counts')).toHaveText('1–1 of 45');
+});
+
+test('zero is a valid boundary and a superseded maximum ID cannot launch a stale query', async ({ page }) => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let lookups = 0;
+    const bounds: (string | null)[] = [];
+    await mockEngine(page, {
+        'GET /events/maxEventId': async () => {
+            if (++lookups === 1) return '0';
+            if (lookups === 2) { await gate; return '1000'; }
+            return '1044';
+        },
+        'GET /events': (request: Request) => {
+            const bound = new URL(request.url()).searchParams.get('maxEventId');
+            bounds.push(bound);
+            return bound === '0' ? { list: { serverEvent: [] } } : eventResponse(request);
+        },
+        'GET /events/count': (request: Request) => new URL(request.url()).searchParams.get('maxEventId') === '0' ? '0' : '45',
+    });
+    await page.goto('/events');
+    await expect(page.getByText('No events found', { exact: true })).toBeVisible();
+    try {
+        await submit(page, 'task');
+        await expect.poll(() => lookups).toBe(2);
+        await submit(page, 'task');
+        await expect(page.locator('.counts')).toHaveText('1–45 of 45');
+        const stale = page.waitForResponse('**/api/events/maxEventId');
+        release();
+        await (await stale).finished();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        expect(bounds).toEqual(['0', '1044']);
+    } finally { release(); }
 });
