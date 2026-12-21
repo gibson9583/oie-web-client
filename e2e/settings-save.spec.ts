@@ -544,3 +544,31 @@ test('Reload Resource asks before refreshing over edits made while the POST was 
     await expect(warning).toContainText('You must save before reloading any resources.');
     expect(reads).toBe(1);
 });
+
+for (const [index, column] of ['Global Scripts', 'Load Parent-First'].entries()) {
+    test(`Resources keeps the reload target after discarding a ${column} edit`, async ({ page }) => {
+        await mockEngine(page, {
+            'GET /server/resources': { list: { 'com.mirth.connect.plugins.directoryresource.DirectoryResourceProperties': [
+                { id: 'Default Resource', name: 'Default Resource', type: 'Directory', directory: 'custom-lib' },
+                { id: 'extra', name: 'Extra', type: 'Directory', directory: 'extra' },
+            ] } },
+            'POST /server/resources/Default%20Resource/_reload': () => '',
+        });
+        await page.goto('/settings?tab=Resources');
+        await page.getByRole('columnheader', { name: column }).click();
+        const row = page.getByRole('row', { name: /Default Resource/ });
+        await row.getByRole('cell', { name: 'Default Resource' }).click();
+        const checkbox = row.getByRole('checkbox').nth(index);
+        await checkbox.check();
+        await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+        await page.getByRole('dialog', { name: 'Warning' }).getByRole('button', { name: 'Yes' }).click();
+        await expect(checkbox).not.toBeChecked();
+        await expect(row).toHaveClass(/selected/);
+        await expect(page.locator('th[aria-sort]')).toHaveCount(0);
+
+        await page.getByRole('button', { name: 'Reload Resource', exact: true }).click();
+        const sent = page.waitForRequest('**/api/server/resources/*/_reload');
+        await page.getByRole('dialog', { name: 'Select an Option' }).getByRole('button', { name: 'Yes' }).click();
+        expect(new URL((await sent).url()).pathname).toBe('/api/server/resources/Default%20Resource/_reload');
+    });
+}

@@ -2126,12 +2126,13 @@ function ResourcesTab({ ctx }: any) {
     reloadRef.current = reloadResource;
 
     // Table config is mount-captured by DataTableHost — callbacks route through refs.
+    // Match Swing's fixed row order so discarded edits cannot move the refresh selection.
     const columns = useRef([
-        { key: 'name', label: 'Name', sortValue: (e: any) => e.obj.name, render: (e: any) => e.obj.name || '' },
-        { key: 'type', label: 'Type', width: '120px', sortValue: (e: any) => e.obj.type, render: (e: any) => e.obj.type || '' },
+        { key: 'name', label: 'Name', sortable: false, render: (e: any) => e.obj.name || '' },
+        { key: 'type', label: 'Type', width: '120px', sortable: false, render: (e: any) => e.obj.type || '' },
         {
             key: 'globalScripts', label: 'Global Scripts', width: '110px',
-            sortValue: (e: any) => e.obj.includeWithGlobalScripts === true ? 1 : 0,
+            sortable: false,
             render: (e: any) => h('input', {
                 type: 'checkbox', checked: e.obj.includeWithGlobalScripts === true,
                 onClick: (ev: any) => ev.stopPropagation(),
@@ -2140,7 +2141,7 @@ function ResourcesTab({ ctx }: any) {
         },
         {
             key: 'loadParentFirst', label: 'Load Parent-First', width: '130px',
-            sortValue: (e: any) => e.obj.loadParentFirst === true ? 1 : 0,
+            sortable: false,
             render: (e: any) => h('input', {
                 type: 'checkbox', checked: e.obj.loadParentFirst === true,
                 onClick: (ev: any) => ev.stopPropagation(),
