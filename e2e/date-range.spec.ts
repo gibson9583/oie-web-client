@@ -6,6 +6,19 @@ test.use({ timezoneId: 'America/New_York', viewport: { width: 1600, height: 900 
 for (const view of ['messages', 'events']) {
     const messages = view === 'messages';
     const path = messages ? '/api/channels/c-started/messages' : '/api/events';
+    test(`${view} aligns search labels and controls on a wide screen`, async ({ page }) => {
+        await mockEngine(page);
+        await page.goto(messages ? '/messages/c-started' : '/events');
+        const row = page.locator('.filter-popover .form-row').first();
+        await expect(row.getByRole('checkbox', { name: 'All Day' })).toBeVisible();
+        await page.evaluate(() => document.fonts.ready);
+        for (const selector of ['.field > label', '.field > :not(label), :scope > .btn']) {
+            const tops = await row.locator(selector).evaluateAll(elements =>
+                elements.map(element => element.getBoundingClientRect().top));
+            expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(1);
+        }
+    });
+
     for (const [date, from, to] of [
         ['2026-03-08', '-0500', '-0400'],
         ['2026-11-01', '-0400', '-0500'],

@@ -3005,6 +3005,11 @@ input.grid-name::placeholder { color: var(--text-faint); }
    no longer needs a container query to hide itself when it isn't. */
 .filter-toggle { display: inline-flex; align-items: center; gap: 5px; }
 
+/* Messages and Events bottom-align each wrapped row. Match the text
+   inputs so date pickers, dropdowns, level checks and actions line up. */
+.filter-popover .field > :not(label),
+.filter-popover .form-row > .btn { min-height: 30px; }
+
 /* The criteria on the popover surface. Placement is Radix's; everything here is
    the surface and the vertical stacking the narrow layout wants. */
 .filter-popover-pop {
@@ -3026,7 +3031,8 @@ input.grid-name::placeholder { color: var(--text-faint); }
 .filter-popover-pop .form-row { flex-direction: column; align-items: stretch; gap: 9px; }
 .filter-popover-pop .form-row + .form-row { margin-top: 9px; }
 .filter-popover-pop .field { margin-bottom: 0; }
-.filter-popover-pop .field input, .filter-popover-pop .field select { width: 100%; }
+/* Override inline field widths without stretching nested checkboxes. */
+.filter-popover-pop .field > input, .filter-popover-pop .field > select { width: 100% !important; }
 .filterbar .check, .filterbar .radio-group label { font-size: 11px; color: var(--text-dim); display: inline-flex; align-items: center; gap: 4px; }
 
 .split-handle {
