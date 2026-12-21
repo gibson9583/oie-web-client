@@ -1980,6 +1980,7 @@ function ResourcesTab({ ctx }: any) {
     }
 
     const [detailVersion, setDetailVersion] = useState(0);
+    const pendingRemoval = useRef<Promise<void> | null>(null);
 
     function askYesNo(title: string, message: string) {
         return new Promise<boolean>(resolve => {
@@ -1995,24 +1996,27 @@ function ResourcesTab({ ctx }: any) {
     }
 
     async function refresh() {
-        if (!current()) return;
+        // A reload can finish while Remove Resource is still open. Let the
+        // decision update the editor before testing whether a refresh is safe.
+        if (pendingRemoval.current) await pendingRemoval.current;
+        if (!current()) return false;
         if (ctx.isDirty()) {
             const discard = await askYesNo('Warning', 'Any unsaved changes will be lost. Would you like to continue?');
-            if (!discard || !current()) return;
+            if (!discard || !current()) return false;
         }
-        await withEditorSave(async () => {
+        return withEditorSave(async () => {
             // Swing's alertRefresh clears Save when the user accepts the discard.
             ctx.markClean();
-            await load(true);
+            return load(true);
         }, 'Loading resources…');
     }
 
     async function load(refreshTable = false) {
-        if (!current()) return;
+        if (!current()) return false;
         setLoadError(null);
         try {
             const resources = await api.server.resources();
-            if (!current()) return;
+            if (!current()) return false;
             const next = normalize(resources);
             const table = tableRef.current;
             setEntries(next);
@@ -2031,10 +2035,12 @@ function ResourcesTab({ ctx }: any) {
                 setSelectedId(null);
                 table?.clearSelection();
             }
+            return true;
         } catch (e: any) {
-            if (!current()) return;
+            if (!current()) return false;
             toast(`Error loading resources: ${e.message}`, 'error');
             if (!entriesNowRef.current) setLoadError(String(e.message || e));
+            return false;
         }
     }
 
@@ -2056,17 +2062,21 @@ function ResourcesTab({ ctx }: any) {
         ctx.markDirty();
     }
 
-    async function removeResource(entryArg: any) {
-        if (!current()) return;
-        const entry = entryArg || (entriesNowRef.current || []).find((e: any) => e.obj.id === selectedId) || null;
+    function removeResource(entryArg: any) {
+        if (!current() || pendingRemoval.current || getState('editorSave')) return;
+        // A context menu can outlive the table rows it was opened on.
+        const id = entryArg?.obj.id ?? selectedId;
+        const entry = entriesNowRef.current?.find((e: any) => e.obj.id === id);
         if (!entry) { toast('Select a resource first', 'warn'); return; }
         if (isDefault(entry)) { toast('The Default Resource cannot be removed', 'warn'); return; }
-        if (await confirmDialog('Remove Resource', `Remove resource "${entry.obj.name}"? Save to apply.`, { danger: true, okLabel: 'Remove' })) {
-            if (!current()) return;
+        const decision = confirmDialog('Remove Resource', `Remove resource "${entry.obj.name}"? Save to apply.`, { danger: true, okLabel: 'Remove' });
+        pendingRemoval.current = decision.then(confirmed => {
+            if (!confirmed || !current()) return;
             setEntries((prev: any) => prev.filter((e: any) => e !== entry));
-            setSelectedId((prev: any) => (prev === entry.obj.id ? null : prev));
+            setSelectedId((prev: any) => (prev === id ? null : prev));
             ctx.markDirty();
-        }
+        }).finally(() => { pendingRemoval.current = null; });
+        return pendingRemoval.current;
     }
 
     async function reloadResource(entryArg: any) {
@@ -2089,7 +2099,12 @@ function ResourcesTab({ ctx }: any) {
         try {
             await api.server.reloadResource(entry.obj.id);
             if (!current()) return;
-            await refresh();
+            const refreshed = await refresh();
+            // A declined or failed refresh leaves the old editor mounted. Re-read
+            // its loaded libraries from the engine, keeping edits in entry.obj.
+            if (!refreshed && current() && tableRef.current?.selected.has(entry.obj.id)) {
+                setDetailVersion(version => version + 1);
+            }
         } catch (e: any) {
             if (!current()) return;
             toast(`Error reloading resource: ${e.message}`, 'error');
