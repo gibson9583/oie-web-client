@@ -58,7 +58,7 @@ for (const view of ['messages', 'events']) {
             await submit();
             await expect.poll(() => searches.at(-1)?.get('startDate')).toBe(date + 'T00:00:00.000' + from);
             expect(searches.at(-1)?.get('endDate')).toBe(date + 'T23:59:59.999' + to);
-            if (messages) await expect(page.getByText(/Current Search:.*All Day/)).toBeVisible();
+            if (messages) await expect(page.getByText(`Date Range: ${date} 00:00 to ${date} 23:59`)).toBeVisible();
 
             async function expectRejected() {
                 const count = searches.length;

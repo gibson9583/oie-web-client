@@ -2783,7 +2783,7 @@ export function MessagesView({ params, query }: any) {
     /* Human-readable "Current Search" summary (Swing's labeled box) rather than a
        raw key=value dump. Statuses / Date Range / Connectors always show (with
        "(any)"); the rest appear only when set. */
-    function describeSearch() {
+    function describeSearch(dateParams: Record<string, string>) {
         const range = (lo: any, hi: any) => {
             lo = String(lo ?? '').trim(); hi = String(hi ?? '').trim();
             if (lo && hi) return `${lo}–${hi}`;
@@ -2791,10 +2791,10 @@ export function MessagesView({ params, query }: any) {
             if (hi) return `≤ ${hi}`;
             return null;
         };
-        const dt = (v: string) => !v ? '(any)' : dates.allDay ? v.slice(0, 10) : v.replace('T', ' ');
+        const dt = (v?: string) => v ? v.slice(0, 16).replace('T', ' ') : '(any)';
         const parts: any[] = [];
         parts.push(`Statuses: ${statusSel.size ? [...statusSel].join(', ') : '(any)'}`);
-        parts.push(`Date Range: ${dt(dates.start)} to ${dt(dates.end)}${dates.allDay ? ' (All Day)' : ''}`);
+        parts.push(`Date Range: ${dt(dateParams.startDate)} to ${dt(dateParams.endDate)}`);
         const text = textSearch.trim();
         if (text) parts.push(`Text Search: "${text}"${textRegex ? ' (regex)' : ''}`);
         parts.push(`Connectors: ${describeConnectors()}`);
@@ -2857,12 +2857,13 @@ export function MessagesView({ params, query }: any) {
     // fast page-2); only the newest issued search may write results.
     const searchGenRef = useRef(0);
 
-    async function runSearch(resetOffset: any, { automatic = false, offset = offsetRef.current }: any = {}) {
+    async function runSearch(resetOffset: any, { automatic = false, offset = offsetRef.current, afterWrite = false }: any = {}) {
         // Swing accepts a three-digit page size, applied only on a new search.
         // Validate before invalidating the active search or requesting metadata.
         const dateParams = resetOffset ? calendarRange(dates) : {};
         const invalidSize = resetOffset && (!/^\d{1,3}$/.test(pageSize) || Number(pageSize) < 1);
         if (invalidSize || !dateParams) {
+            if (afterWrite && resultRef.current) return runSearch(false, { offset: 0, afterWrite });
             const error = invalidSize ? 'Page size must be a whole number from 1 to 999.'
                 : 'Start date cannot be after the end date.';
             // Bootstrap is finished even when validation prevents its first search.
@@ -2896,8 +2897,8 @@ export function MessagesView({ params, query }: any) {
             offset: resetOffset ? 0 : offset,
             limit: resetOffset ? Number(pageSize) : limitRef.current,
             summary: openingTarget ? 'Current Search: All messages'
-                : resetOffset ? `Current Search: ${describeSearch()}` : resultRef.current?.summary,
-            total: resetOffset ? null : totalRef.current
+                : resetOffset ? `Current Search: ${describeSearch(dateParams)}` : resultRef.current?.summary,
+            total: resetOffset || afterWrite ? null : totalRef.current
         };
         try {
             if (!metaDataReadyRef.current && !await loadMetaDataColumns()) {
@@ -3523,7 +3524,7 @@ export function MessagesView({ params, query }: any) {
         }
         openRemoveAllMessagesDialog({
             channels: [{ channelId, name: channelName, state }],
-            onDone: () => searchRef.current(true)
+            onDone: () => searchRef.current(true, { afterWrite: true })
         });
     }
 
@@ -3569,7 +3570,7 @@ export function MessagesView({ params, query }: any) {
             await api.del(`/channels/${channelId}/messages`, snapshot.result.params, { timeoutMs: null });
             assertSession();
             toast('Messages removed');
-            searchRef.current(true);
+            searchRef.current(true, { afterWrite: true });
         } catch (e: any) {
             try { assertSession(); } catch { return; }
             toast(`Remove results failed: ${e.message}`, 'error');
@@ -3639,7 +3640,7 @@ export function MessagesView({ params, query }: any) {
         } finally {
             try {
                 assertSession();
-                if (writeAttempted) searchRef.current(true);
+                if (writeAttempted) searchRef.current(true, { afterWrite: true });
             } catch { /* an expired session must not trigger another request */ }
         }
     }
