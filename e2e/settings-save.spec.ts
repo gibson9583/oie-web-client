@@ -344,7 +344,7 @@ const actions = [
     { tab: 'Server', button: 'Restore Config', confirm: 'Restore Server Configuration', accept: 'Restore', path: '/server/configuration', method: 'PUT' },
     { tab: 'Server', button: 'Send Test Email', confirm: 'Send Test Email', accept: 'Send', path: '/server/_testEmail', method: 'POST' },
     { tab: 'Server', button: 'Clear All Statistics', confirm: 'Clear All Statistics', accept: 'Clear', path: '/channels/_clearAllStatistics', method: 'POST' },
-    { tab: 'Resources', button: 'Reload Resource', confirm: 'Reload Resource', accept: 'Reload', select: 'Default Resource', path: '/server/resources/Default%20Resource/_reload', method: 'POST' },
+    { tab: 'Resources', button: 'Reload Resource', confirm: 'Select an Option', accept: 'Yes', select: 'Default Resource', path: '/server/resources/Default%20Resource/_reload', method: 'POST' },
     { tab: 'Database Tasks', button: 'Run Task', select: 'Compact tables', confirm: 'Run Database Task', accept: 'Run', path: '/databaseTasks/task-1/_run', method: 'POST' },
     { tab: 'Database Tasks', button: 'Cancel Task', select: 'Compact tables', path: '/databaseTasks/task-1/_cancel', method: 'POST' },
 ];
@@ -416,6 +416,7 @@ test('Reload Resource requires saved changes and confirmation from both menus', 
             id: 'libs', name: 'Shared libraries', type: 'Directory', pluginPointName: 'Directory Resource',
             directory: saves === 2 ? '/opt/libs/v2' : '/opt/libs/v1',
         }] } }),
+        'GET /extensions/directoryresource/resources/libs/libraries': () => ({ list: { string: [reloads.length ? 'new.jar' : 'old.jar'] } }),
         'PUT /server/resources': () => ++saves === 1 ? { __status: 503 } : '',
     });
     await page.route('**/api/server/resources/*/_reload', route => {
@@ -452,14 +453,94 @@ test('Reload Resource requires saved changes and confirmation from both menus', 
     await expect(task).toHaveCount(0);
     await row.click();
     await task.click();
-    const confirm = page.getByRole('dialog', { name: 'Reload Resource' });
-    await expect(confirm).toContainText('Shared libraries');
-    await expect(confirm).toContainText('channels and connectors');
-    await confirm.getByRole('button', { name: 'Cancel' }).click();
+    const confirm = page.getByRole('dialog', { name: 'Select an Option' });
+    await expect(confirm).toContainText('1000 files');
+    await expect(confirm).toContainText('channels / connectors');
+    await confirm.getByRole('button', { name: 'No' }).click();
     await contextReload();
     await expect(confirm).toBeVisible();
     expect(reloads).toEqual([]);
-    await confirm.getByRole('button', { name: 'Reload', exact: true }).click();
-    await expect(page.locator('.toast-msg', { hasText: 'Resource "Shared libraries" reloaded' })).toBeVisible();
+    await confirm.getByRole('button', { name: 'Yes', exact: true }).click();
+    await expect(page.getByText('new.jar', { exact: true })).toBeVisible();
     expect(reloads).toEqual(['/api/server/resources/libs/_reload']);
+});
+
+test('Resources Refresh preserves edits on No or close and restores the saved row on Yes', async ({ page }) => {
+    let reads = 0;
+    await mockEngine(page, {
+        'GET /server/resources': () => { reads++; return fixtures['GET /server/resources']; },
+    });
+    await page.goto('/settings?tab=Resources');
+    await page.getByRole('cell', { name: 'Default Resource' }).click();
+    const recursion = page.getByRole('checkbox', { name: 'Include All Subdirectories' });
+    const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
+    const reload = page.getByRole('button', { name: 'Reload Resource', exact: true });
+    const warning = page.getByRole('dialog', { name: 'Warning' });
+    await recursion.uncheck();
+    await refresh.click();
+    await expect(warning).toContainText('Any unsaved changes will be lost. Would you like to continue?');
+    await warning.getByRole('button', { name: 'No', exact: true }).click();
+    await refresh.click();
+    await expect(warning).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(recursion).not.toBeChecked();
+    await reload.click();
+    await expect(warning).toContainText('You must save before reloading any resources.');
+    await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+    expect(reads).toBe(1);
+    await refresh.click();
+    await warning.getByRole('button', { name: 'Yes' }).click();
+    await expect(recursion).toBeChecked();
+    expect(reads).toBe(2);
+    await reload.click();
+    await page.getByRole('dialog', { name: 'Select an Option' }).getByRole('button', { name: 'No' }).click();
+});
+
+test('Resources Refresh clears Save on confirmed discard even if the read fails, then allows retry', async ({ page }) => {
+    let reads = 0;
+    await mockEngine(page, {
+        'GET /server/resources': () => ++reads === 2 ? { __status: 503 } : fixtures['GET /server/resources'],
+    });
+    await page.goto('/settings?tab=Resources');
+    await page.getByRole('cell', { name: 'Default Resource' }).click();
+    const recursion = page.getByRole('checkbox', { name: 'Include All Subdirectories' });
+    const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
+    await recursion.uncheck();
+    await refresh.click();
+    await page.getByRole('dialog', { name: 'Warning' }).getByRole('button', { name: 'Yes' }).click();
+    const error = page.getByRole('dialog', { name: 'Error' });
+    await expect(error).toContainText('Error loading resources:');
+    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(recursion).not.toBeChecked();
+    await refresh.click();
+    await expect(recursion).toBeChecked();
+    expect(reads).toBe(3);
+});
+
+test('Reload Resource asks before refreshing over edits made while the POST was pending', async ({ page }) => {
+    let reads = 0;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await mockEngine(page, {
+        'GET /server/resources': () => { reads++; return fixtures['GET /server/resources']; },
+        'POST /server/resources/Default%20Resource/_reload': async () => { await gate; return ''; },
+    });
+    await page.goto('/settings?tab=Resources');
+    await page.getByRole('cell', { name: 'Default Resource' }).click();
+    const reload = page.getByRole('button', { name: 'Reload Resource', exact: true });
+    const recursion = page.getByRole('checkbox', { name: 'Include All Subdirectories' });
+    try {
+        await reload.click();
+        const sent = page.waitForRequest('**/api/server/resources/*/_reload');
+        await page.getByRole('dialog', { name: 'Select an Option' }).getByRole('button', { name: 'Yes' }).click();
+        await sent;
+        await recursion.uncheck();
+    } finally { release(); }
+    const warning = page.getByRole('dialog', { name: 'Warning' });
+    await expect(warning).toContainText('Any unsaved changes will be lost');
+    await warning.getByRole('button', { name: 'No', exact: true }).click();
+    await expect(recursion).not.toBeChecked();
+    await reload.click();
+    await expect(warning).toContainText('You must save before reloading any resources.');
+    expect(reads).toBe(1);
 });

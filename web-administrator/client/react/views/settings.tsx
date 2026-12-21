@@ -1979,19 +1979,62 @@ function ResourcesTab({ ctx }: any) {
         return out;
     }
 
-    async function load() {
+    const [detailVersion, setDetailVersion] = useState(0);
+
+    function askYesNo(title: string, message: string) {
+        return new Promise<boolean>(resolve => {
+            modal({
+                title, body: h('div', message),
+                onClose: () => resolve(false),
+                buttons: [
+                    { label: 'Yes', primary: true, onClick: () => resolve(true) },
+                    { label: 'No', onClick: () => resolve(false) }
+                ]
+            });
+        });
+    }
+
+    async function refresh() {
+        if (!current()) return;
+        if (ctx.isDirty()) {
+            const discard = await askYesNo('Warning', 'Any unsaved changes will be lost. Would you like to continue?');
+            if (!discard || !current()) return;
+        }
+        await withEditorSave(async () => {
+            // Swing's alertRefresh clears Save when the user accepts the discard.
+            ctx.markClean();
+            await load(true);
+        }, 'Loading resources…');
+    }
+
+    async function load(refreshTable = false) {
         if (!current()) return;
         setLoadError(null);
         try {
             const resources = await api.server.resources();
             if (!current()) return;
-            setEntries(normalize(resources));
-            setSelectedId(null);
-            tableRef.current?.clearSelection();
+            const next = normalize(resources);
+            const table = tableRef.current;
+            setEntries(next);
+            if (refreshTable && table) {
+                // Swing restores the visible row position, falling back to the first row.
+                const index = table.sortedRows().findIndex((row: any) => table.selected.has(row.obj.id));
+                table.setRows(next);
+                const rows = table.sortedRows();
+                const id = (rows[index] || rows[0])?.obj.id;
+                table.selected = new Set(id == null ? [] : [id]);
+                table.render();
+                setSelectedId(id ?? null);
+                // Recreate the editor and loaded-library list even for the same ID.
+                setDetailVersion(version => version + 1);
+            } else {
+                setSelectedId(null);
+                table?.clearSelection();
+            }
         } catch (e: any) {
             if (!current()) return;
-            toast(`Failed to load resources: ${e.message}`, 'error');
-            setLoadError(String(e.message || e));
+            toast(`Error loading resources: ${e.message}`, 'error');
+            if (!entriesNowRef.current) setLoadError(String(e.message || e));
         }
     }
 
@@ -2038,20 +2081,18 @@ function ResourcesTab({ ctx }: any) {
         }
 
         if (!canReload()) return;
-        const limit = entry.obj.type === 'Directory'
-            ? ' Directory resources load up to 1,000 files. Additional files are skipped.'
-            : '';
-        const confirmed = await confirmDialog('Reload Resource',
-            `Reload libraries for "${entry.obj.name}"? This may affect channels and connectors using these libraries.${limit}`,
-            { okLabel: 'Reload' });
+        const confirmed = await askYesNo('Select an Option',
+            'Libraries associated with this resource will be reloaded. Any channels / connectors using those libraries will be affected. ' +
+            'Also, a maximum of 1000 files may be loaded into a directory resource, with additional files being skipped. ' +
+            'Are you sure you wish to continue?');
         if (!confirmed || !canReload()) return;
         try {
             await api.server.reloadResource(entry.obj.id);
             if (!current()) return;
-            toast(`Resource "${entry.obj.name}" reloaded`);
+            await refresh();
         } catch (e: any) {
             if (!current()) return;
-            toast(`Reload failed: ${e.message}`, 'error');
+            toast(`Error reloading resource: ${e.message}`, 'error');
         }
     }
 
@@ -2135,7 +2176,7 @@ function ResourcesTab({ ctx }: any) {
     const selected = (entries || []).find((e: any) => e.obj.id === selectedId) || null;
     useEffect(() => {
         ctx.setTasks('Resource Tasks', [
-            taskButton('Refresh', 'refresh', () => loadRef.current(), { task: 'doRefresh', group: 'settings_Resources' }),
+            taskButton('Refresh', 'refresh', () => refresh(), { task: 'doRefresh', group: 'settings_Resources' }),
             taskButton('Save', 'save', () => saveRef.current(), { primary: true, task: 'doSave', group: 'settings_Resources' }),
             taskButton('Add Resource', 'plus', () => addRef.current(), { task: 'doAddResource', group: 'settings_Resources' }),
             selected && !isDefault(selected) ? taskButton('Remove Resource', 'trash', () => removeRef.current(selected), { danger: true, task: 'doRemoveResource', group: 'settings_Resources' }) : null,
@@ -2162,7 +2203,7 @@ function ResourcesTab({ ctx }: any) {
                     {!selected ? (
                         <div className="text-text-faint">Select a resource above to edit its settings</div>
                     ) : detailDef && (detailDef as any).component ? (
-                        <PluginSlot key={selected.obj.id} def={detailDef} ctx={{
+                        <PluginSlot key={`${detailVersion}:${selected.obj.id}`} def={detailDef} ctx={{
                             entry: selected, locked: isDefault(selected), platform,
                             refreshTable: () => touch()
                         }} />
