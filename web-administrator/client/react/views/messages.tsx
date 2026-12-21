@@ -1801,6 +1801,35 @@ function DetailBody({ detail, channelId, channelName, channelNames, platform, an
     );
 }
 
+function confirmTextSearch(regex: boolean, signal: AbortSignal): Promise<boolean> {
+    const optOut = checkbox("Don't show this message again in the future");
+    const warning = regex
+        ? 'Regular expression pattern matching may take a long time and be a costly operation, depending on the amount of messages being searched.'
+        : 'Text searching may take a long time, depending on the amount of messages being searched.';
+    let assertSession: () => void;
+    try { assertSession = captureEngineSession(); } catch { return Promise.resolve(false); }
+    return new Promise(resolve => {
+        let approved = false;
+        modal({
+            title: 'Select an Option',
+            signal,
+            body: h('div', h('div', { style: { marginBottom: '14px' } },
+                warning, h('br'), 'Are you sure you want to proceed?'), optOut.el),
+            buttons: [
+                { label: 'No' },
+                { label: 'Yes', primary: true, onClick: () => { approved = true; } }
+            ],
+            onClose: () => {
+                // Swing remembers the checkbox even on No or dismissal.
+                if (signal.aborted) return resolve(false);
+                try { assertSession(); } catch { return resolve(false); }
+                if (optOut.input.checked) setPrefs({ textSearchWarning: false });
+                resolve(approved);
+            }
+        });
+    });
+}
+
 /* ---- advanced search dialog ------------------------------------------------------- */
 
 /* Imperative modal (like the other dialogs): self-contained, reads the staged
@@ -2624,6 +2653,7 @@ export function MessagesView({ params, query }: any) {
     const [dates, setDates] = useState(emptyDateRange);
     const [statusSel, setStatusSel] = useState(() => new Set());
     const [textSearch, setTextSearch] = useState('');
+    const [regexSupported, setRegexSupported] = useState(false);
     const [textRegex, setTextRegex] = useState(false);
     const [pageSize, setPageSize] = useState(() => String(Number(getPref('messagePageSize')) || PREF_DEFAULTS.messagePageSize));
     const [searchSummary, setSearchSummary] = useState('Current Search: (none — press Search)');
@@ -2719,10 +2749,9 @@ export function MessagesView({ params, query }: any) {
 
     /* ---- params + summary (built from the live criteria at search time) ---- */
 
-    function buildParams(dateParams: Record<string, string>) {
+    function buildParams(dateParams: Record<string, string>, text: string) {
         const params: any = { ...dateParams };
         if (statusSel.size) params.status = [...statusSel];
-        const text = textSearch.trim();
         if (text) {
             params.textSearch = text;
             if (textRegex) params.textSearchRegex = true;
@@ -2783,7 +2812,7 @@ export function MessagesView({ params, query }: any) {
     /* Human-readable "Current Search" summary (Swing's labeled box) rather than a
        raw key=value dump. Statuses / Date Range / Connectors always show (with
        "(any)"); the rest appear only when set. */
-    function describeSearch(dateParams: Record<string, string>) {
+    function describeSearch(dateParams: Record<string, string>, text: string) {
         const range = (lo: any, hi: any) => {
             lo = String(lo ?? '').trim(); hi = String(hi ?? '').trim();
             if (lo && hi) return `${lo}–${hi}`;
@@ -2795,7 +2824,6 @@ export function MessagesView({ params, query }: any) {
         const parts: any[] = [];
         parts.push(`Statuses: ${statusSel.size ? [...statusSel].join(', ') : '(any)'}`);
         parts.push(`Date Range: ${dt(dateParams.startDate)} to ${dt(dateParams.endDate)}`);
-        const text = textSearch.trim();
         if (text) parts.push(`Text Search: "${text}"${textRegex ? ' (regex)' : ''}`);
         parts.push(`Connectors: ${describeConnectors()}`);
         let r: any;
@@ -2856,6 +2884,7 @@ export function MessagesView({ params, query }: any) {
     // Search responses can resolve out of order (a slow page-1 landing after a
     // fast page-2); only the newest issued search may write results.
     const searchGenRef = useRef(0);
+    const searchWarningRef = useRef<AbortController | null>(null);
 
     async function runSearch(resetOffset: any, { automatic = false, offset = offsetRef.current, afterWrite = false }: any = {}) {
         // Swing accepts a three-digit page size, applied only on a new search.
@@ -2874,6 +2903,20 @@ export function MessagesView({ params, query }: any) {
             toast(error, 'error');
             return;
         }
+        // Text typed during discovery belongs to the next explicit search.
+        const text = automatic ? '' : textSearch.trim();
+        const repeatAfterWrite = afterWrite && text === lastParamsRef.current.textSearch
+            && textRegex === !!lastParamsRef.current.textSearchRegex;
+        if (resetOffset && text && !repeatAfterWrite && getPref('textSearchWarning') !== false) {
+            // A write must refresh the displayed result even when another search is staged.
+            if (afterWrite && resultRef.current) return runSearch(false, { offset: 0, afterWrite });
+            if (searchWarningRef.current) return;
+            const controller = new AbortController();
+            searchWarningRef.current = controller;
+            const approved = await confirmTextSearch(textRegex, controller.signal);
+            searchWarningRef.current = null;
+            if (!approved || controller.signal.aborted) return;
+        }
         const gen = ++searchGenRef.current;
         searchPendingRef.current = true;
         setSearching(true);
@@ -2887,7 +2930,7 @@ export function MessagesView({ params, query }: any) {
                 history.replaceState(history.state, '', routeUrl(`/messages/${encodeURIComponent(channelId)}`));
             }
         }
-        const params = openingTarget ? {} : structuredClone(resetOffset ? buildParams(dateParams) : lastParamsRef.current);
+        const params = openingTarget ? {} : structuredClone(resetOffset ? buildParams(dateParams, text) : lastParamsRef.current);
         // An empty inclusion list has no query-parameter representation. The
         // engine treats its omission as unrestricted, so resolve it locally.
         const emptyConnectorSelection = Array.isArray(params.includedMetaDataId) && !params.includedMetaDataId.length;
@@ -2897,7 +2940,7 @@ export function MessagesView({ params, query }: any) {
             offset: resetOffset ? 0 : offset,
             limit: resetOffset ? Number(pageSize) : limitRef.current,
             summary: openingTarget ? 'Current Search: All messages'
-                : resetOffset ? `Current Search: ${describeSearch(dateParams)}` : resultRef.current?.summary,
+                : resetOffset ? `Current Search: ${describeSearch(dateParams, text)}` : resultRef.current?.summary,
             total: resetOffset || afterWrite ? null : totalRef.current
         };
         try {
@@ -3713,6 +3756,11 @@ export function MessagesView({ params, query }: any) {
     useEffect(() => {
         let cancelled = false;
         viewMounted.current = true;
+        // Swing enables regex only for these databases. Discovery must not block ordinary searches.
+        if (channelId) api.server.about().then(about => {
+            const database = mapEntries(about.map ?? about).find(([key]) => key === 'database')?.[1];
+            if (!cancelled) setRegexSupported(['postgres', 'oracle', 'mysql'].includes(database));
+        }).catch(() => { /* Unknown database: leave regex disabled. */ });
         (async () => {
             if (channelId) {
                 try {
@@ -3754,6 +3802,7 @@ export function MessagesView({ params, query }: any) {
         return () => {
             cancelled = true;
             viewMounted.current = false;
+            searchWarningRef.current?.abort();
             // eslint-disable-next-line react-hooks/exhaustive-deps -- invalidate the latest generation, not the mount-time value
             ++searchGenRef.current;
             // eslint-disable-next-line react-hooks/exhaustive-deps -- invalidate the latest generation, not the mount-time value
@@ -3857,8 +3906,8 @@ export function MessagesView({ params, query }: any) {
                             <div className="field relative">
                                 <label>Text Search</label>
                                 <label className="check field-toggle"
-                                    title="Treat the text search as a regular expression">
-                                    <input type="checkbox" checked={textRegex} onChange={(e: any) => setTextRegex(e.target.checked)} />
+                                    title="Search all message content for a match to the regular expression pattern. Regex matching could be a very costly operation and should be used with caution, specially with large amount of messages. Any message content that was encrypted by this channel will not be searchable. Only supported on PostgreSQL, Oracle and MySQL databases.">
+                                    <input type="checkbox" disabled={!regexSupported} checked={textRegex} onChange={(e: any) => setTextRegex(e.target.checked)} />
                                     Regex
                                 </label>
                                 <input type="text" placeholder="Search message content…" title="Search message content and custom STRING metadata" className="w-[198px]"

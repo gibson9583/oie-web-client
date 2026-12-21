@@ -680,8 +680,9 @@ function channelIdNamePairs(raw: any) {
 
 function AdministratorTab({ ctx }: any) {
     const current = useSettingsSession();
-    // The attachment chooser can change this in another tab. Keep only an
+    // Message dialogs can change these preferences in another tab. Keep only an
     // explicit edit in the form so unrelated saves never replay an old value.
+    const warnOnSearch = useSyncExternalStore(onPrefsChange, () => getPref('textSearchWarning') !== false);
     const showChooser = useSyncExternalStore(onPrefsChange, () => getPref('messageBrowserShowAttachmentTypeDialog') !== false);
     const [form, setForm] = useState<any>(null);
     // An explicit edit still counts when the user returns to the initial
@@ -707,6 +708,7 @@ function AdministratorTab({ ctx }: any) {
             eventPageSize: f.evtPageSize === undefined ? undefined : Number(f.evtPageSize),
             formatMessages: f.formatMsgs,
             messageBrowserShowAttachmentTypeDialog: f.showAttachmentTypeDialog,
+            textSearchWarning: f.textSearchWarning,
             confirmReprocessRemove: f.confirmReprocess,
             filterTransformerShowIteratorDialog: f.showIteratorDialog,
             importLibrariesWithChannels: f.importLibs,
@@ -776,8 +778,8 @@ function AdministratorTab({ ctx }: any) {
         // may have changed untouched fields while this form was open.
         setPrefs(localPreferences(edits.current));
         edits.current = {};
-        if (f.showAttachmentTypeDialog !== undefined) {
-            setForm((latest: any) => ({ ...latest, showAttachmentTypeDialog: undefined }));
+        if (f.showAttachmentTypeDialog !== undefined || f.textSearchWarning !== undefined) {
+            setForm((latest: any) => ({ ...latest, showAttachmentTypeDialog: undefined, textSearchWarning: undefined }));
         }
         setTheme(f.theme);
         setTableDensity(f.tableDensity);   // takes effect now, like the theme
@@ -886,6 +888,12 @@ function AdministratorTab({ ctx }: any) {
                         <div title="Show the viewer chooser for every attachment. Choose No to hide it when the MIME type matches a viewer.">
                             <YesNo value={form.showAttachmentTypeDialog ?? showChooser}
                                 onChange={(v: boolean) => patch({ showAttachmentTypeDialog: v })} />
+                        </div>
+                    </PrefRow>
+                    <PrefRow label="Message browser text search confirmation:">
+                        <div title="Show a confirmation dialog in the message browser when attempting a text search, warning users that the query may take a long time depending on the amount of messages being searched.">
+                            <YesNo value={form.textSearchWarning ?? warnOnSearch}
+                                onChange={(v: boolean) => patch({ textSearchWarning: v })} />
                         </div>
                     </PrefRow>
                     <PrefRow label="Reprocess/remove messages confirmation">
