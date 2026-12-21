@@ -39,6 +39,7 @@ export function createDiffEditor(opts = {}) {
     const renderSideBySide = opts.renderSideBySide !== false;
     function disposeModels() {
         if (models) {
+            editor?.setModel(null);
             try {
                 models.original.dispose();
             }
