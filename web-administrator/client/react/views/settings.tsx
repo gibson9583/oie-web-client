@@ -1979,19 +1979,68 @@ function ResourcesTab({ ctx }: any) {
         return out;
     }
 
-    async function load() {
-        if (!current()) return;
+    const [detailVersion, setDetailVersion] = useState(0);
+    const pendingRemoval = useRef<Promise<void> | null>(null);
+
+    function askYesNo(title: string, message: string) {
+        return new Promise<boolean>(resolve => {
+            modal({
+                title, body: h('div', message),
+                onClose: () => resolve(false),
+                buttons: [
+                    { label: 'Yes', primary: true, onClick: () => resolve(true) },
+                    { label: 'No', onClick: () => resolve(false) }
+                ]
+            });
+        });
+    }
+
+    async function refresh() {
+        // A reload can finish while Remove Resource is still open. Let the
+        // decision update the editor before testing whether a refresh is safe.
+        if (pendingRemoval.current) await pendingRemoval.current;
+        if (!current()) return false;
+        if (ctx.isDirty()) {
+            const discard = await askYesNo('Warning', 'Any unsaved changes will be lost. Would you like to continue?');
+            if (!discard || !current()) return false;
+        }
+        return withEditorSave(async () => {
+            // Swing's alertRefresh clears Save when the user accepts the discard.
+            ctx.markClean();
+            return load(true);
+        }, 'Loading resources…');
+    }
+
+    async function load(refreshTable = false) {
+        if (!current()) return false;
         setLoadError(null);
         try {
             const resources = await api.server.resources();
-            if (!current()) return;
-            setEntries(normalize(resources));
-            setSelectedId(null);
-            tableRef.current?.clearSelection();
+            if (!current()) return false;
+            const next = normalize(resources);
+            const table = tableRef.current;
+            setEntries(next);
+            if (refreshTable && table) {
+                // Swing restores the visible row position, falling back to the first row.
+                const index = table.sortedRows().findIndex((row: any) => table.selected.has(row.obj.id));
+                table.setRows(next);
+                const rows = table.sortedRows();
+                const id = (rows[index] || rows[0])?.obj.id;
+                table.selected = new Set(id == null ? [] : [id]);
+                table.render();
+                setSelectedId(id ?? null);
+                // Recreate the editor and loaded-library list even for the same ID.
+                setDetailVersion(version => version + 1);
+            } else {
+                setSelectedId(null);
+                table?.clearSelection();
+            }
+            return true;
         } catch (e: any) {
-            if (!current()) return;
-            toast(`Failed to load resources: ${e.message}`, 'error');
-            setLoadError(String(e.message || e));
+            if (!current()) return false;
+            toast(`Error loading resources: ${e.message}`, 'error');
+            if (!entriesNowRef.current) setLoadError(String(e.message || e));
+            return false;
         }
     }
 
@@ -2013,30 +2062,52 @@ function ResourcesTab({ ctx }: any) {
         ctx.markDirty();
     }
 
-    async function removeResource(entryArg: any) {
-        if (!current()) return;
-        const entry = entryArg || (entriesNowRef.current || []).find((e: any) => e.obj.id === selectedId) || null;
+    function removeResource(entryArg: any) {
+        if (!current() || pendingRemoval.current || getState('editorSave')) return;
+        // A context menu can outlive the table rows it was opened on.
+        const id = entryArg?.obj.id ?? selectedId;
+        const entry = entriesNowRef.current?.find((e: any) => e.obj.id === id);
         if (!entry) { toast('Select a resource first', 'warn'); return; }
         if (isDefault(entry)) { toast('The Default Resource cannot be removed', 'warn'); return; }
-        if (await confirmDialog('Remove Resource', `Remove resource "${entry.obj.name}"? Save to apply.`, { danger: true, okLabel: 'Remove' })) {
-            if (!current()) return;
+        const decision = confirmDialog('Remove Resource', `Remove resource "${entry.obj.name}"? Save to apply.`, { danger: true, okLabel: 'Remove' });
+        pendingRemoval.current = decision.then(confirmed => {
+            if (!confirmed || !current()) return;
             setEntries((prev: any) => prev.filter((e: any) => e !== entry));
-            setSelectedId((prev: any) => (prev === entry.obj.id ? null : prev));
+            setSelectedId((prev: any) => (prev === id ? null : prev));
             ctx.markDirty();
-        }
+        }).finally(() => { pendingRemoval.current = null; });
+        return pendingRemoval.current;
     }
 
     async function reloadResource(entryArg: any) {
         if (!current()) return;
         const entry = entryArg || (entriesNowRef.current || []).find((e: any) => e.obj.id === selectedId) || null;
         if (!entry) { toast('Select a resource first', 'warn'); return; }
+        function canReload() {
+            if (!current() || !entriesNowRef.current?.includes(entry)) return false;
+            if (!ctx.isDirty()) return true;
+            toast('You must save before reloading any resources.', 'warn');
+            return false;
+        }
+
+        if (!canReload()) return;
+        const confirmed = await askYesNo('Select an Option',
+            'Libraries associated with this resource will be reloaded. Any channels / connectors using those libraries will be affected. ' +
+            'Also, a maximum of 1000 files may be loaded into a directory resource, with additional files being skipped. ' +
+            'Are you sure you wish to continue?');
+        if (!confirmed || !canReload()) return;
         try {
             await api.server.reloadResource(entry.obj.id);
             if (!current()) return;
-            toast(`Resource "${entry.obj.name}" reloaded`);
+            const refreshed = await refresh();
+            // A declined or failed refresh leaves the old editor mounted. Re-read
+            // its loaded libraries from the engine, keeping edits in entry.obj.
+            if (!refreshed && current() && tableRef.current?.selected.has(entry.obj.id)) {
+                setDetailVersion(version => version + 1);
+            }
         } catch (e: any) {
             if (!current()) return;
-            toast(`Reload failed: ${e.message}`, 'error');
+            toast(`Error reloading resource: ${e.message}`, 'error');
         }
     }
 
@@ -2070,12 +2141,13 @@ function ResourcesTab({ ctx }: any) {
     reloadRef.current = reloadResource;
 
     // Table config is mount-captured by DataTableHost — callbacks route through refs.
+    // Match Swing's fixed row order so discarded edits cannot move the refresh selection.
     const columns = useRef([
-        { key: 'name', label: 'Name', sortValue: (e: any) => e.obj.name, render: (e: any) => e.obj.name || '' },
-        { key: 'type', label: 'Type', width: '120px', sortValue: (e: any) => e.obj.type, render: (e: any) => e.obj.type || '' },
+        { key: 'name', label: 'Name', sortable: false, render: (e: any) => e.obj.name || '' },
+        { key: 'type', label: 'Type', width: '120px', sortable: false, render: (e: any) => e.obj.type || '' },
         {
             key: 'globalScripts', label: 'Global Scripts', width: '110px',
-            sortValue: (e: any) => e.obj.includeWithGlobalScripts === true ? 1 : 0,
+            sortable: false,
             render: (e: any) => h('input', {
                 type: 'checkbox', checked: e.obj.includeWithGlobalScripts === true,
                 onClick: (ev: any) => ev.stopPropagation(),
@@ -2084,7 +2156,7 @@ function ResourcesTab({ ctx }: any) {
         },
         {
             key: 'loadParentFirst', label: 'Load Parent-First', width: '130px',
-            sortValue: (e: any) => e.obj.loadParentFirst === true ? 1 : 0,
+            sortable: false,
             render: (e: any) => h('input', {
                 type: 'checkbox', checked: e.obj.loadParentFirst === true,
                 onClick: (ev: any) => ev.stopPropagation(),
@@ -2120,7 +2192,7 @@ function ResourcesTab({ ctx }: any) {
     const selected = (entries || []).find((e: any) => e.obj.id === selectedId) || null;
     useEffect(() => {
         ctx.setTasks('Resource Tasks', [
-            taskButton('Refresh', 'refresh', () => loadRef.current(), { task: 'doRefresh', group: 'settings_Resources' }),
+            taskButton('Refresh', 'refresh', () => refresh(), { task: 'doRefresh', group: 'settings_Resources' }),
             taskButton('Save', 'save', () => saveRef.current(), { primary: true, task: 'doSave', group: 'settings_Resources' }),
             taskButton('Add Resource', 'plus', () => addRef.current(), { task: 'doAddResource', group: 'settings_Resources' }),
             selected && !isDefault(selected) ? taskButton('Remove Resource', 'trash', () => removeRef.current(selected), { danger: true, task: 'doRemoveResource', group: 'settings_Resources' }) : null,
@@ -2147,7 +2219,7 @@ function ResourcesTab({ ctx }: any) {
                     {!selected ? (
                         <div className="text-text-faint">Select a resource above to edit its settings</div>
                     ) : detailDef && (detailDef as any).component ? (
-                        <PluginSlot key={selected.obj.id} def={detailDef} ctx={{
+                        <PluginSlot key={`${detailVersion}:${selected.obj.id}`} def={detailDef} ctx={{
                             entry: selected, locked: isDefault(selected), platform,
                             refreshTable: () => touch()
                         }} />

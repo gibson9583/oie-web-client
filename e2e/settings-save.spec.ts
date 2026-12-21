@@ -344,7 +344,7 @@ const actions = [
     { tab: 'Server', button: 'Restore Config', confirm: 'Restore Server Configuration', accept: 'Restore', path: '/server/configuration', method: 'PUT' },
     { tab: 'Server', button: 'Send Test Email', confirm: 'Send Test Email', accept: 'Send', path: '/server/_testEmail', method: 'POST' },
     { tab: 'Server', button: 'Clear All Statistics', confirm: 'Clear All Statistics', accept: 'Clear', path: '/channels/_clearAllStatistics', method: 'POST' },
-    { tab: 'Resources', button: 'Reload Resource', select: 'Default Resource', path: '/server/resources/Default%20Resource/_reload', method: 'POST' },
+    { tab: 'Resources', button: 'Reload Resource', confirm: 'Select an Option', accept: 'Yes', select: 'Default Resource', path: '/server/resources/Default%20Resource/_reload', method: 'POST' },
     { tab: 'Database Tasks', button: 'Run Task', select: 'Compact tables', confirm: 'Run Database Task', accept: 'Run', path: '/databaseTasks/task-1/_run', method: 'POST' },
     { tab: 'Database Tasks', button: 'Cancel Task', select: 'Compact tables', path: '/databaseTasks/task-1/_cancel', method: 'POST' },
 ];
@@ -407,3 +407,254 @@ test('Run Task shows the engine confirmation as plain text and names the task', 
     await expect(dialog.locator('.modal-body')).toHaveText('Database task "Add Metadata Index": This index will only be created on channels that are stopped. Make sure there is enough disk space on the server running the database. Are you sure you wish to continue?');
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
 });
+
+test('Reload Resource requires saved changes and confirmation from both menus', async ({ page }) => {
+    let saves = 0;
+    const reloads: string[] = [];
+    await mockEngine(page, {
+        'GET /server/resources': () => ({ list: { 'com.mirth.connect.plugins.directoryresource.DirectoryResourceProperties': [{
+            id: 'libs', name: 'Shared libraries', type: 'Directory', pluginPointName: 'Directory Resource',
+            directory: saves === 2 ? '/opt/libs/v2' : '/opt/libs/v1',
+        }] } }),
+        'GET /extensions/directoryresource/resources/libs/libraries': () => ({ list: { string: [reloads.length ? 'new.jar' : 'old.jar'] } }),
+        'PUT /server/resources': () => ++saves === 1 ? { __status: 503 } : '',
+    });
+    await page.route('**/api/server/resources/*/_reload', route => {
+        reloads.push(new URL(route.request().url()).pathname);
+        return route.fulfill({ status: 200, body: '' });
+    });
+    await page.goto('/settings?tab=Resources');
+    const row = page.getByRole('cell', { name: 'Shared libraries' });
+    const task = page.getByRole('button', { name: 'Reload Resource', exact: true });
+    const contextReload = async () => {
+        await row.click({ button: 'right' });
+        await page.getByRole('menuitem', { name: 'Reload Resource' }).click();
+    };
+    const expectBlocked = async () => {
+        const warning = page.getByRole('dialog', { name: 'Warning' });
+        await expect(warning).toContainText('You must save before reloading any resources.');
+        await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+        expect(reloads).toEqual([]);
+    };
+    await row.click();
+    await page.locator('input[value="/opt/libs/v1"]').fill('/opt/libs/v2');
+    await page.getByRole('tab', { name: 'Server', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Unsaved Changes' }).getByRole('button', { name: 'Cancel' }).click();
+    await task.click();
+    await expectBlocked();
+    const save = page.getByRole('button', { name: 'Save', exact: true });
+    await save.click();
+    const error = page.getByRole('dialog', { name: 'Error' });
+    await expect(error).toContainText('Save failed:');
+    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await contextReload();
+    await expectBlocked();
+    await save.click();
+    await expect(task).toHaveCount(0);
+    await row.click();
+    await task.click();
+    const confirm = page.getByRole('dialog', { name: 'Select an Option' });
+    await expect(confirm).toContainText('1000 files');
+    await expect(confirm).toContainText('channels / connectors');
+    await confirm.getByRole('button', { name: 'No' }).click();
+    await contextReload();
+    await expect(confirm).toBeVisible();
+    expect(reloads).toEqual([]);
+    await confirm.getByRole('button', { name: 'Yes', exact: true }).click();
+    await expect(page.getByText('new.jar', { exact: true })).toBeVisible();
+    expect(reloads).toEqual(['/api/server/resources/libs/_reload']);
+});
+
+test('Resources Refresh preserves edits on No or close and restores the saved row on Yes', async ({ page }) => {
+    let reads = 0;
+    await mockEngine(page, {
+        'GET /server/resources': () => { reads++; return fixtures['GET /server/resources']; },
+    });
+    await page.goto('/settings?tab=Resources');
+    await page.getByRole('cell', { name: 'Default Resource' }).click();
+    const recursion = page.getByRole('checkbox', { name: 'Include All Subdirectories' });
+    const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
+    const reload = page.getByRole('button', { name: 'Reload Resource', exact: true });
+    const warning = page.getByRole('dialog', { name: 'Warning' });
+    await recursion.uncheck();
+    await refresh.click();
+    await expect(warning).toContainText('Any unsaved changes will be lost. Would you like to continue?');
+    await warning.getByRole('button', { name: 'No', exact: true }).click();
+    await refresh.click();
+    await expect(warning).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(recursion).not.toBeChecked();
+    await reload.click();
+    await expect(warning).toContainText('You must save before reloading any resources.');
+    await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+    expect(reads).toBe(1);
+    await refresh.click();
+    await warning.getByRole('button', { name: 'Yes' }).click();
+    await expect(recursion).toBeChecked();
+    expect(reads).toBe(2);
+    await reload.click();
+    await page.getByRole('dialog', { name: 'Select an Option' }).getByRole('button', { name: 'No' }).click();
+});
+
+test('Resources Refresh clears Save on confirmed discard even if the read fails, then allows retry', async ({ page }) => {
+    let reads = 0;
+    await mockEngine(page, {
+        'GET /server/resources': () => ++reads === 2 ? { __status: 503 } : fixtures['GET /server/resources'],
+    });
+    await page.goto('/settings?tab=Resources');
+    await page.getByRole('cell', { name: 'Default Resource' }).click();
+    const recursion = page.getByRole('checkbox', { name: 'Include All Subdirectories' });
+    const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
+    await recursion.uncheck();
+    await refresh.click();
+    await page.getByRole('dialog', { name: 'Warning' }).getByRole('button', { name: 'Yes' }).click();
+    const error = page.getByRole('dialog', { name: 'Error' });
+    await expect(error).toContainText('Error loading resources:');
+    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(recursion).not.toBeChecked();
+    await refresh.click();
+    await expect(recursion).toBeChecked();
+    expect(reads).toBe(3);
+});
+
+test('Reload Resource updates loaded libraries even when the resource list read fails', async ({ page }) => {
+    let reads = 0;
+    let reloaded = false;
+    await mockEngine(page, {
+        'GET /server/resources': () => ++reads === 2 ? { __status: 503 } : fixtures['GET /server/resources'],
+        'GET /extensions/directoryresource/resources/Default%20Resource/libraries': () => ({ list: { string: [reloaded ? 'new.jar' : 'old.jar'] } }),
+        'POST /server/resources/Default%20Resource/_reload': () => { reloaded = true; return ''; },
+    });
+    await page.goto('/settings?tab=Resources');
+    const row = page.getByRole('row', { name: /Default Resource/ });
+    await row.getByRole('cell', { name: 'Default Resource' }).click();
+    await expect(page.getByText('old.jar', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Reload Resource', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Select an Option' }).getByRole('button', { name: 'Yes' }).click();
+    const error = page.getByRole('dialog', { name: 'Error' });
+    await expect(error).toContainText('Error loading resources:');
+    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(page.getByText('new.jar', { exact: true })).toBeVisible();
+    await expect(row).toHaveClass(/selected/);
+    expect(await dirty(page)).toBe(false);
+    expect(reads).toBe(2);
+});
+
+test('Reload Resource asks before refreshing over edits made while the POST was pending', async ({ page }) => {
+    let reads = 0;
+    let reloaded = false;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await mockEngine(page, {
+        'GET /server/resources': () => { reads++; return fixtures['GET /server/resources']; },
+        'GET /extensions/directoryresource/resources/Default%20Resource/libraries': () => ({ list: { string: [reloaded ? 'new.jar' : 'old.jar'] } }),
+        'POST /server/resources/Default%20Resource/_reload': async () => { await gate; reloaded = true; return ''; },
+    });
+    await page.goto('/settings?tab=Resources');
+    await page.getByRole('cell', { name: 'Default Resource' }).click();
+    await expect(page.getByText('old.jar', { exact: true })).toBeVisible();
+    const reload = page.getByRole('button', { name: 'Reload Resource', exact: true });
+    const recursion = page.getByRole('checkbox', { name: 'Include All Subdirectories' });
+    try {
+        await reload.click();
+        const sent = page.waitForRequest('**/api/server/resources/*/_reload');
+        await page.getByRole('dialog', { name: 'Select an Option' }).getByRole('button', { name: 'Yes' }).click();
+        await sent;
+        await recursion.uncheck();
+        await page.locator('textarea').fill('Unsaved description');
+    } finally { release(); }
+    const warning = page.getByRole('dialog', { name: 'Warning' });
+    await expect(warning).toContainText('Any unsaved changes will be lost');
+    await warning.getByRole('button', { name: 'No', exact: true }).click();
+    await expect(page.getByText('new.jar', { exact: true })).toBeVisible();
+    await expect(recursion).not.toBeChecked();
+    await expect(page.locator('textarea')).toHaveValue('Unsaved description');
+    await reload.click();
+    await expect(warning).toContainText('You must save before reloading any resources.');
+    expect(reads).toBe(1);
+});
+
+for (const choice of ['Remove', 'Cancel']) {
+    test(`Reload Resource waits for a pending removal decision: ${choice}`, async ({ page }) => {
+        const resourceClass = 'com.mirth.connect.plugins.directoryresource.DirectoryResourceProperties';
+        let resources = [
+            ...fixtures['GET /server/resources'].list[resourceClass],
+            { id: 'extra', name: 'Extra', type: 'Directory', pluginPointName: 'Directory Resource', directory: 'extra' },
+        ];
+        const writes: string[][] = [];
+        let reads = 0;
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        await mockEngine(page, {
+            'GET /server/resources': () => { reads++; return { list: { [resourceClass]: resources } }; },
+            'POST /server/resources/Default%20Resource/_reload': async () => { await gate; return ''; },
+            'PUT /server/resources': (req: any) => {
+                resources = req.postDataJSON().list[resourceClass];
+                writes.push(resources.map(resource => resource.id));
+                return '';
+            },
+        });
+        await page.goto('/settings?tab=Resources');
+        const extra = page.getByRole('cell', { name: 'Extra', exact: true });
+        const dialog = page.getByRole('dialog', { name: 'Remove Resource' });
+        try {
+            await page.getByRole('cell', { name: 'Default Resource' }).click();
+            await page.getByRole('button', { name: 'Reload Resource', exact: true }).click();
+            const sent = page.waitForRequest('**/api/server/resources/*/_reload');
+            await page.getByRole('dialog', { name: 'Select an Option' }).getByRole('button', { name: 'Yes' }).click();
+            await sent;
+            await extra.click();
+            await page.getByRole('button', { name: 'Remove Resource', exact: true }).click();
+            await expect(dialog).toContainText('Remove resource "Extra"?');
+            const completed = page.waitForResponse('**/api/server/resources/*/_reload');
+            release();
+            await (await completed).finished();
+            await settle(page);
+            expect(reads).toBe(1);
+        } finally { release(); }
+
+        await dialog.getByRole('button', { name: choice, exact: true }).click();
+        if (choice === 'Remove') {
+            const warning = page.getByRole('dialog', { name: 'Warning' });
+            await expect(warning).toContainText('Any unsaved changes will be lost');
+            await warning.getByRole('button', { name: 'No', exact: true }).click();
+            await expect(extra).toHaveCount(0);
+            expect(await dirty(page)).toBe(true);
+            expect(reads).toBe(1);
+            await page.getByRole('button', { name: 'Save', exact: true }).click();
+            await expect.poll(() => writes).toEqual([['Default Resource']]);
+        }
+        await expect.poll(() => reads).toBe(2);
+        await expect(page.locator('.content-row')).not.toHaveAttribute('inert');
+        await expect(extra).toHaveCount(choice === 'Remove' ? 0 : 1);
+        expect(await dirty(page)).toBe(false);
+    });
+}
+
+for (const [index, column] of ['Global Scripts', 'Load Parent-First'].entries()) {
+    test(`Resources keeps the reload target after discarding a ${column} edit`, async ({ page }) => {
+        await mockEngine(page, {
+            'GET /server/resources': { list: { 'com.mirth.connect.plugins.directoryresource.DirectoryResourceProperties': [
+                { id: 'Default Resource', name: 'Default Resource', type: 'Directory', directory: 'custom-lib' },
+                { id: 'extra', name: 'Extra', type: 'Directory', directory: 'extra' },
+            ] } },
+            'POST /server/resources/Default%20Resource/_reload': () => '',
+        });
+        await page.goto('/settings?tab=Resources');
+        await page.getByRole('columnheader', { name: column }).click();
+        const row = page.getByRole('row', { name: /Default Resource/ });
+        await row.getByRole('cell', { name: 'Default Resource' }).click();
+        const checkbox = row.getByRole('checkbox').nth(index);
+        await checkbox.check();
+        await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+        await page.getByRole('dialog', { name: 'Warning' }).getByRole('button', { name: 'Yes' }).click();
+        await expect(checkbox).not.toBeChecked();
+        await expect(row).toHaveClass(/selected/);
+        await expect(page.locator('th[aria-sort]')).toHaveCount(0);
+
+        await page.getByRole('button', { name: 'Reload Resource', exact: true }).click();
+        const sent = page.waitForRequest('**/api/server/resources/*/_reload');
+        await page.getByRole('dialog', { name: 'Select an Option' }).getByRole('button', { name: 'Yes' }).click();
+        expect(new URL((await sent).url()).pathname).toBe('/api/server/resources/Default%20Resource/_reload');
+    });
+}
