@@ -68,6 +68,7 @@ export function createDiffEditor(opts: DiffEditorOptions = {}): DiffEditorHandle
 
     function disposeModels(): void {
         if (models) {
+            editor?.setModel(null);
             try { models.original.dispose(); } catch { /* already gone */ }
             try { models.modified.dispose(); } catch { /* already gone */ }
             models = null;
