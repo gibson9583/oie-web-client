@@ -344,7 +344,7 @@ const actions = [
     { tab: 'Server', button: 'Restore Config', confirm: 'Restore Server Configuration', accept: 'Restore', path: '/server/configuration', method: 'PUT' },
     { tab: 'Server', button: 'Send Test Email', confirm: 'Send Test Email', accept: 'Send', path: '/server/_testEmail', method: 'POST' },
     { tab: 'Server', button: 'Clear All Statistics', confirm: 'Clear All Statistics', accept: 'Clear', path: '/channels/_clearAllStatistics', method: 'POST' },
-    { tab: 'Resources', button: 'Reload Resource', select: 'Default Resource', path: '/server/resources/Default%20Resource/_reload', method: 'POST' },
+    { tab: 'Resources', button: 'Reload Resource', confirm: 'Reload Resource', accept: 'Reload', select: 'Default Resource', path: '/server/resources/Default%20Resource/_reload', method: 'POST' },
     { tab: 'Database Tasks', button: 'Run Task', select: 'Compact tables', confirm: 'Run Database Task', accept: 'Run', path: '/databaseTasks/task-1/_run', method: 'POST' },
     { tab: 'Database Tasks', button: 'Cancel Task', select: 'Compact tables', path: '/databaseTasks/task-1/_cancel', method: 'POST' },
 ];
@@ -406,4 +406,60 @@ test('Run Task shows the engine confirmation as plain text and names the task', 
     const dialog = page.getByRole('dialog', { name: 'Run Database Task', exact: true });
     await expect(dialog.locator('.modal-body')).toHaveText('Database task "Add Metadata Index": This index will only be created on channels that are stopped. Make sure there is enough disk space on the server running the database. Are you sure you wish to continue?');
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+});
+
+test('Reload Resource requires saved changes and confirmation from both menus', async ({ page }) => {
+    let saves = 0;
+    const reloads: string[] = [];
+    await mockEngine(page, {
+        'GET /server/resources': () => ({ list: { 'com.mirth.connect.plugins.directoryresource.DirectoryResourceProperties': [{
+            id: 'libs', name: 'Shared libraries', type: 'Directory', pluginPointName: 'Directory Resource',
+            directory: saves === 2 ? '/opt/libs/v2' : '/opt/libs/v1',
+        }] } }),
+        'PUT /server/resources': () => ++saves === 1 ? { __status: 503 } : '',
+    });
+    await page.route('**/api/server/resources/*/_reload', route => {
+        reloads.push(new URL(route.request().url()).pathname);
+        return route.fulfill({ status: 200, body: '' });
+    });
+    await page.goto('/settings?tab=Resources');
+    const row = page.getByRole('cell', { name: 'Shared libraries' });
+    const task = page.getByRole('button', { name: 'Reload Resource', exact: true });
+    const contextReload = async () => {
+        await row.click({ button: 'right' });
+        await page.getByRole('menuitem', { name: 'Reload Resource' }).click();
+    };
+    const expectBlocked = async () => {
+        const warning = page.getByRole('dialog', { name: 'Warning' });
+        await expect(warning).toContainText('You must save before reloading any resources.');
+        await warning.getByRole('button', { name: 'Close', exact: true }).last().click();
+        expect(reloads).toEqual([]);
+    };
+    await row.click();
+    await page.locator('input[value="/opt/libs/v1"]').fill('/opt/libs/v2');
+    await page.getByRole('tab', { name: 'Server', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Unsaved Changes' }).getByRole('button', { name: 'Cancel' }).click();
+    await task.click();
+    await expectBlocked();
+    const save = page.getByRole('button', { name: 'Save', exact: true });
+    await save.click();
+    const error = page.getByRole('dialog', { name: 'Error' });
+    await expect(error).toContainText('Save failed:');
+    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await contextReload();
+    await expectBlocked();
+    await save.click();
+    await expect(task).toHaveCount(0);
+    await row.click();
+    await task.click();
+    const confirm = page.getByRole('dialog', { name: 'Reload Resource' });
+    await expect(confirm).toContainText('Shared libraries');
+    await expect(confirm).toContainText('channels and connectors');
+    await confirm.getByRole('button', { name: 'Cancel' }).click();
+    await contextReload();
+    await expect(confirm).toBeVisible();
+    expect(reloads).toEqual([]);
+    await confirm.getByRole('button', { name: 'Reload', exact: true }).click();
+    await expect(page.locator('.toast-msg', { hasText: 'Resource "Shared libraries" reloaded' })).toBeVisible();
+    expect(reloads).toEqual(['/api/server/resources/libs/_reload']);
 });

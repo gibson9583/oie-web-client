@@ -2030,6 +2030,21 @@ function ResourcesTab({ ctx }: any) {
         if (!current()) return;
         const entry = entryArg || (entriesNowRef.current || []).find((e: any) => e.obj.id === selectedId) || null;
         if (!entry) { toast('Select a resource first', 'warn'); return; }
+        function canReload() {
+            if (!current() || !entriesNowRef.current?.includes(entry)) return false;
+            if (!ctx.isDirty()) return true;
+            toast('You must save before reloading any resources.', 'warn');
+            return false;
+        }
+
+        if (!canReload()) return;
+        const limit = entry.obj.type === 'Directory'
+            ? ' Directory resources load up to 1,000 files. Additional files are skipped.'
+            : '';
+        const confirmed = await confirmDialog('Reload Resource',
+            `Reload libraries for "${entry.obj.name}"? This may affect channels and connectors using these libraries.${limit}`,
+            { okLabel: 'Reload' });
+        if (!confirmed || !canReload()) return;
         try {
             await api.server.reloadResource(entry.obj.id);
             if (!current()) return;
