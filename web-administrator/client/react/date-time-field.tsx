@@ -22,7 +22,7 @@ import * as Popover from '@radix-ui/react-popover';
 import { DayPicker } from 'react-day-picker';
 import { Icon } from './bridges.jsx';
 
-const pad = (n: any) => String(n).padStart(2, '0');
+const pad = (n: number, width = 2) => String(n).padStart(width, '0');
 
 /** `YYYY-MM-DDTHH:mm` → parts. Anything unparseable reads as empty. */
 function parseValue(value: any) {
@@ -87,10 +87,11 @@ function TimePart({ label, value, max, onChange }: any) {
     );
 }
 
-export function DateTimeField({ value, onChange, label, placeholder = 'yyyy-mm-dd hh:mm' }: any) {
+function DateTimeField({ value, onChange, label, allDay }: { value: string; onChange: (value: string) => void; label: string; allDay: boolean }) {
     const [open, setOpen] = useState(false);
     const { date, hour, minute } = parseValue(value);
-    const shown = displayValue(value);
+    const shown = allDay ? value.slice(0, 10) : displayValue(value);
+    const placeholder = allDay ? 'yyyy-mm-dd' : 'yyyy-mm-dd hh:mm';
 
     // Editing the time before a day is picked implies today, so the field can't
     // hold a time that belongs to no date.
@@ -114,7 +115,7 @@ export function DateTimeField({ value, onChange, label, placeholder = 'yyyy-mm-d
                             defaultMonth={date || undefined}
                             onSelect={(picked: any) => { if (picked) commit(picked, hour, minute); }}
                             showOutsideDays />
-                        <div className="dtf-time">
+                        {!allDay && <div className="dtf-time">
                             <div className="dtf-time-head">Time</div>
                             <div className="dtf-clock">
                                 <TimePart label="Hour" value={hour} max={23}
@@ -123,7 +124,7 @@ export function DateTimeField({ value, onChange, label, placeholder = 'yyyy-mm-d
                                 <TimePart label="Minute" value={minute} max={59}
                                     onChange={(m: any) => commit(date, hour, m)} />
                             </div>
-                        </div>
+                        </div>}
                     </div>
                     <div className="dtf-foot">
                         <span className="dtf-zone">Entered in {localZoneAbbr()}</span>
@@ -132,13 +133,70 @@ export function DateTimeField({ value, onChange, label, placeholder = 'yyyy-mm-d
                                 onClick={() => { onChange(''); setOpen(false); }}>Clear</button>
                             <button type="button" className="dtf-link" onClick={() => {
                                 const now = new Date();
-                                onChange(formatValue(now, now.getHours(), now.getMinutes()));
+                                onChange(formatValue(now, allDay ? hour : now.getHours(), allDay ? minute : now.getMinutes()));
                                 setOpen(false);
-                            }}>Now</button>
+                            }}>{allDay ? 'Today' : 'Now'}</button>
                         </span>
                     </div>
                 </Popover.Content>
             </Popover.Portal>
         </Popover.Root>
+    );
+}
+
+/* Calendar query params: yyyy-MM-dd'T'HH:mm:ss.SSSZ (RFC 822 zone, no colon). */
+function toCalendarParam(d: Date) {
+    const offsetMinutes = -d.getTimezoneOffset();
+    const sign = offsetMinutes >= 0 ? '+' : '-';
+    const abs = Math.abs(offsetMinutes);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
+        `T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` +
+        `.${pad(d.getMilliseconds(), 3)}${sign}${pad(Math.floor(abs / 60))}${pad(abs % 60)}`;
+}
+
+export const emptyDateRange = { start: '', end: '', allDay: false };
+type DateRange = typeof emptyDateRange;
+
+export function calendarRange({ start, end, allDay }: DateRange) {
+    const local = (value: string) => new Date(allDay ? value.slice(0, 10) + 'T00:00' : value);
+    const from = start ? local(start) : null;
+    const to = end ? local(end) : null;
+    if (to && allDay) {
+        // Both engine queries use <=. The next local midnight can be 23 or
+        // 25 hours away, and its UTC offset can differ from the start's.
+        to.setHours(24, 0, 0, 0);
+        to.setTime(to.getTime() - 1);
+    }
+    if (from && to && from > to) return null;
+    return {
+        ...(from && { startDate: toCalendarParam(from) }),
+        ...(to && { endDate: toCalendarParam(to) }),
+    };
+}
+
+export function DateRangeFields({ value, onChange, unit }: {
+    value: DateRange;
+    onChange: (range: DateRange) => void;
+    unit: 'Date' | 'Time';
+}) {
+    const { start, end, allDay } = value;
+    return (
+        <>
+            <div className="field">
+                <label>Start {unit}</label>
+                <DateTimeField value={start} allDay={allDay} label={`Start ${unit.toLowerCase()}`}
+                    onChange={start => onChange(start || end ? { ...value, start } : emptyDateRange)} />
+            </div>
+            <div className="field relative">
+                <label>End {unit}</label>
+                <label className="check field-toggle">
+                    <input type="checkbox" disabled={!start && !end} checked={allDay}
+                        onChange={e => onChange({ ...value, allDay: e.target.checked })} />
+                    All Day
+                </label>
+                <DateTimeField value={end} allDay={allDay} label={`End ${unit.toLowerCase()}`}
+                    onChange={end => onChange(start || end ? { ...value, end } : emptyDateRange)} />
+            </div>
+        </>
     );
 }

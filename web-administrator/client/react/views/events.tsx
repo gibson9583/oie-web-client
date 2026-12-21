@@ -20,7 +20,7 @@ import { getPref, PREF_DEFAULTS } from '../../core/prefs.js';
 import { ViewTasks } from '../mount.jsx';
 import { RailPane, TaskButton, DataTableHost } from '../ui.jsx';
 import { Icon } from '../bridges.jsx';
-import { DateTimeField } from '../date-time-field.jsx';
+import { calendarRange, DateRangeFields, emptyDateRange } from '../date-time-field.jsx';
 
 /* Panel width below which the criteria fold into the Filters popover. */
 const CRITERIA_INLINE_MIN = 760;
@@ -98,19 +98,6 @@ function outcomeTag(outcome: any) {
     return h('span.tag', outcome || '');
 }
 
-function toCalendarParam(datetimeLocal: any) {
-    if (!datetimeLocal) return null;
-    const d = new Date(datetimeLocal);
-    if (isNaN(d.getTime())) return null;
-    const pad = (n: any, w = 2) => String(n).padStart(w, '0');
-    const offsetMinutes = -d.getTimezoneOffset();
-    const sign = offsetMinutes >= 0 ? '+' : '-';
-    const abs = Math.abs(offsetMinutes);
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
-        `T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` +
-        `.${pad(d.getMilliseconds(), 3)}${sign}${pad(Math.floor(abs / 60))}${pad(abs % 60)}`;
-}
-
 function eventNumber(value: any): number | null {
     if (value && typeof value === 'object') value = value.long ?? value.int ?? value.integer;
     if (typeof value === 'string' && /^\d+$/.test(value.trim())) value = Number(value);
@@ -175,8 +162,7 @@ function EventDetail({ event, username }: any) {
 /* ---- view ---- */
 
 export function EventsView() {
-    const [start, setStart] = useState('');
-    const [end, setEnd] = useState('');
+    const [dates, setDates] = useState(emptyDateRange);
     const [name, setName] = useState('');
     const [levels, setLevels] = useState<any>({ INFORMATION: true, WARNING: true, ERROR: true });
     const [outcome, setOutcome] = useState('');
@@ -224,16 +210,12 @@ export function EventsView() {
 
     /* Optional criteria are OMITTED when unset (qs() drops ''/null/undefined).
        Level: a strict subset is sent as repeated params; none/all = no filter. */
-    function buildParams() {
-        const params: any = {};
+    function buildParams(dateParams: Record<string, string>) {
+        const params: any = { ...dateParams };
         if (name.trim()) params.name = name.trim();
         const ls = LEVELS.filter((l: any) => (levels as any)[l]);
         if (ls.length > 0 && ls.length < LEVELS.length) params.level = ls;
         if (outcome) params.outcome = outcome;
-        const s = toCalendarParam(start);
-        const e = toCalendarParam(end);
-        if (s) params.startDate = s;
-        if (e) params.endDate = e;
         if (userId.trim() !== '') params.userId = userId.trim();
         if (ip.trim()) params.ipAddress = ip.trim();
         if (serverId.trim()) params.serverId = serverId.trim();
@@ -285,7 +267,13 @@ export function EventsView() {
             toast('Page size must be a whole number from 1 to 999.', 'error');
             return;
         }
-        return runSearch(buildParams(), 0, Number(pageSize));
+        const dateParams = calendarRange(dates);
+        if (!dateParams) {
+            toast('Start date cannot be after the end date.', 'error');
+            return;
+        }
+        setFiltersOpen(false);
+        return runSearch(buildParams(dateParams), 0, Number(pageSize));
     };
 
     async function exportAllEvents() {
@@ -374,8 +362,7 @@ export function EventsView() {
     const criteria = (
         <>
                     <div className="form-row">
-                        <Field label="Start Time"><DateTimeField value={start} onChange={setStart} label="Start time" /></Field>
-                        <Field label="End Time"><DateTimeField value={end} onChange={setEnd} label="End time" /></Field>
+                        <DateRangeFields value={dates} onChange={setDates} unit="Time" />
                         <Field label="Name"><input type="text" placeholder="Event name contains…" className="w-[171px]" value={name} onChange={(e: any) => setName(e.target.value)} onKeyDown={enterSearch} /></Field>
                         <Field label="Level">
                             <div className="flex items-center gap-2">
@@ -401,7 +388,7 @@ export function EventsView() {
                         </Field>
                         <button className={'btn filter-adv-toggle' + (advancedOpen ? ' btn-primary' : '')} title="Show advanced search criteria"
                             onClick={() => setAdvancedOpen((o: any) => !o)}><Icon name="filter" />Advanced</button>
-                        <TaskButton label="Search" icon="search" primary onClick={() => { search(); setFiltersOpen(false); }} />
+                        <TaskButton label="Search" icon="search" primary onClick={() => search()} />
                     </div>
                     {/* Always rendered; hidden inline behind the Advanced toggle when wide,
                         but always shown inside the Filters popover (no menu-in-a-menu). */}

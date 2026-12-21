@@ -63,7 +63,7 @@ import * as TabsPrimitive from '@radix-ui/react-tabs';
 import { RailPane, TaskButton, SegPill } from '../ui.jsx';
 import { Icon } from '../bridges.jsx';
 import * as router from '../../core/router.js';
-import { DateTimeField } from '../date-time-field.jsx';
+import { calendarRange, DateRangeFields, emptyDateRange } from '../date-time-field.jsx';
 import { on, scopedKey } from '../../core/store.js';
 import { captureEngineSession } from '../../core/engine-fetch.js';
 import {
@@ -192,20 +192,6 @@ function messageHasError(message: any) {
 function StatusTag({ status }: any) {
     const color = messageStatusTag(status);
     return <span className={'tag' + (color ? ' ' + color : '')}>{status || ''}</span>;
-}
-
-/* Calendar query params: yyyy-MM-dd'T'HH:mm:ss.SSSZ (RFC 822 zone, no colon). */
-function toCalendarParam(datetimeLocal: any) {
-    if (!datetimeLocal) return null;
-    const d = new Date(datetimeLocal);
-    if (isNaN(d.getTime())) return null;
-    const pad = (n: any, w = 2) => String(n).padStart(w, '0');
-    const offsetMinutes = -d.getTimezoneOffset();
-    const sign = offsetMinutes >= 0 ? '+' : '-';
-    const abs = Math.abs(offsetMinutes);
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
-        `T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` +
-        `.${pad(d.getMilliseconds(), 3)}${sign}${pad(Math.floor(abs / 60))}${pad(abs % 60)}`;
 }
 
 function toCount(value: any) {
@@ -2635,8 +2621,7 @@ export function MessagesView({ params, query }: any) {
     const advOn = advIsActive(adv);
 
     /* ---- criteria state ---- */
-    const [startDate, setStartDate] = useState('');
-    const [endDate, setEndDate] = useState('');
+    const [dates, setDates] = useState(emptyDateRange);
     const [statusSel, setStatusSel] = useState(() => new Set());
     const [textSearch, setTextSearch] = useState('');
     const [textRegex, setTextRegex] = useState(false);
@@ -2734,12 +2719,8 @@ export function MessagesView({ params, query }: any) {
 
     /* ---- params + summary (built from the live criteria at search time) ---- */
 
-    function buildParams() {
-        const params: any = {};
-        const start = toCalendarParam(startDate);
-        const end = toCalendarParam(endDate);
-        if (start) params.startDate = start;
-        if (end) params.endDate = end;
+    function buildParams(dateParams: Record<string, string>) {
+        const params: any = { ...dateParams };
         if (statusSel.size) params.status = [...statusSel];
         const text = textSearch.trim();
         if (text) {
@@ -2802,7 +2783,7 @@ export function MessagesView({ params, query }: any) {
     /* Human-readable "Current Search" summary (Swing's labeled box) rather than a
        raw key=value dump. Statuses / Date Range / Connectors always show (with
        "(any)"); the rest appear only when set. */
-    function describeSearch() {
+    function describeSearch(dateParams: Record<string, string>) {
         const range = (lo: any, hi: any) => {
             lo = String(lo ?? '').trim(); hi = String(hi ?? '').trim();
             if (lo && hi) return `${lo}–${hi}`;
@@ -2810,10 +2791,10 @@ export function MessagesView({ params, query }: any) {
             if (hi) return `≤ ${hi}`;
             return null;
         };
-        const dt = (v: any) => v ? v.replace('T', ' ') : '(any)';
+        const dt = (v?: string) => v ? v.slice(0, 16).replace('T', ' ') : '(any)';
         const parts: any[] = [];
         parts.push(`Statuses: ${statusSel.size ? [...statusSel].join(', ') : '(any)'}`);
-        parts.push(`Date Range: ${dt(startDate)} to ${dt(endDate)}`);
+        parts.push(`Date Range: ${dt(dateParams.startDate)} to ${dt(dateParams.endDate)}`);
         const text = textSearch.trim();
         if (text) parts.push(`Text Search: "${text}"${textRegex ? ' (regex)' : ''}`);
         parts.push(`Connectors: ${describeConnectors()}`);
@@ -2876,16 +2857,21 @@ export function MessagesView({ params, query }: any) {
     // fast page-2); only the newest issued search may write results.
     const searchGenRef = useRef(0);
 
-    async function runSearch(resetOffset: any, { automatic = false, offset = offsetRef.current }: any = {}) {
+    async function runSearch(resetOffset: any, { automatic = false, offset = offsetRef.current, afterWrite = false }: any = {}) {
         // Swing accepts a three-digit page size, applied only on a new search.
         // Validate before invalidating the active search or requesting metadata.
-        if (resetOffset && (!/^\d{1,3}$/.test(pageSize) || Number(pageSize) < 1)) {
+        const dateParams = resetOffset ? calendarRange(dates) : {};
+        const invalidSize = resetOffset && (!/^\d{1,3}$/.test(pageSize) || Number(pageSize) < 1);
+        if (invalidSize || !dateParams) {
+            if (afterWrite && resultRef.current) return runSearch(false, { offset: 0, afterWrite });
+            const error = invalidSize ? 'Page size must be a whole number from 1 to 999.'
+                : 'Start date cannot be after the end date.';
             // Bootstrap is finished even when validation prevents its first search.
             if (automatic && searchGenRef.current === 0) {
                 setSearching(false);
-                setSearchError('Search not run. Enter a page size from 1 to 999.');
+                setSearchError(invalidSize ? 'Search not run. Enter a page size from 1 to 999.' : `Search not run. ${error}`);
             }
-            toast('Page size must be a whole number from 1 to 999.', 'error');
+            toast(error, 'error');
             return;
         }
         const gen = ++searchGenRef.current;
@@ -2901,7 +2887,7 @@ export function MessagesView({ params, query }: any) {
                 history.replaceState(history.state, '', routeUrl(`/messages/${encodeURIComponent(channelId)}`));
             }
         }
-        const params = openingTarget ? {} : structuredClone(resetOffset ? buildParams() : lastParamsRef.current);
+        const params = openingTarget ? {} : structuredClone(resetOffset ? buildParams(dateParams) : lastParamsRef.current);
         // An empty inclusion list has no query-parameter representation. The
         // engine treats its omission as unrestricted, so resolve it locally.
         const emptyConnectorSelection = Array.isArray(params.includedMetaDataId) && !params.includedMetaDataId.length;
@@ -2911,8 +2897,8 @@ export function MessagesView({ params, query }: any) {
             offset: resetOffset ? 0 : offset,
             limit: resetOffset ? Number(pageSize) : limitRef.current,
             summary: openingTarget ? 'Current Search: All messages'
-                : resetOffset ? `Current Search: ${describeSearch()}` : resultRef.current?.summary,
-            total: resetOffset ? null : totalRef.current
+                : resetOffset ? `Current Search: ${describeSearch(dateParams)}` : resultRef.current?.summary,
+            total: resetOffset || afterWrite ? null : totalRef.current
         };
         try {
             if (!metaDataReadyRef.current && !await loadMetaDataColumns()) {
@@ -3538,7 +3524,7 @@ export function MessagesView({ params, query }: any) {
         }
         openRemoveAllMessagesDialog({
             channels: [{ channelId, name: channelName, state }],
-            onDone: () => searchRef.current(true)
+            onDone: () => searchRef.current(true, { afterWrite: true })
         });
     }
 
@@ -3584,7 +3570,7 @@ export function MessagesView({ params, query }: any) {
             await api.del(`/channels/${channelId}/messages`, snapshot.result.params, { timeoutMs: null });
             assertSession();
             toast('Messages removed');
-            searchRef.current(true);
+            searchRef.current(true, { afterWrite: true });
         } catch (e: any) {
             try { assertSession(); } catch { return; }
             toast(`Remove results failed: ${e.message}`, 'error');
@@ -3654,7 +3640,7 @@ export function MessagesView({ params, query }: any) {
         } finally {
             try {
                 assertSession();
-                if (writeAttempted) searchRef.current(true);
+                if (writeAttempted) searchRef.current(true, { afterWrite: true });
             } catch { /* an expired session must not trigger another request */ }
         }
     }
@@ -3686,8 +3672,7 @@ export function MessagesView({ params, query }: any) {
        — matching Swing's resetSearchCriteria. The Current Search box keeps showing
        the last executed search until the next Search. */
     function resetSearch() {
-        setStartDate('');
-        setEndDate('');
+        setDates(emptyDateRange);
         setStatusSel(new Set());
         closeStatusMenu();
         setTextSearch('');
@@ -3829,12 +3814,7 @@ export function MessagesView({ params, query }: any) {
     const criteria = (
         <>
                         <div className="form-row">
-                            <Field label="Start Date">
-                                <DateTimeField value={startDate} onChange={setStartDate} label="Start date" />
-                            </Field>
-                            <Field label="End Date">
-                                <DateTimeField value={endDate} onChange={setEndDate} label="End date" />
-                            </Field>
+                            <DateRangeFields value={dates} onChange={setDates} unit="Date" />
                             <Field label="Status">
                                 <DropdownMenu.Root open={statusMenuOpen} onOpenChange={setStatusMenuOpen}>
                                     <DropdownMenu.Trigger asChild>
@@ -3876,7 +3856,7 @@ export function MessagesView({ params, query }: any) {
                                 field) so it costs no slot in the criteria row. */}
                             <div className="field relative">
                                 <label>Text Search</label>
-                                <label className="check msg-regex"
+                                <label className="check field-toggle"
                                     title="Treat the text search as a regular expression">
                                     <input type="checkbox" checked={textRegex} onChange={(e: any) => setTextRegex(e.target.checked)} />
                                     Regex
