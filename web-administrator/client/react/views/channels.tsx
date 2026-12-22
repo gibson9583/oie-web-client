@@ -679,7 +679,7 @@ function storageCells(channel: any) {
     const mode = isInvalid(channel) ? undefined : channelMessageStorageMode(channel);
     const known = mode && ['DEVELOPMENT', 'PRODUCTION', 'RAW', 'METADATA', 'DISABLED'].includes(mode);
     const label = known ? mode[0] + mode.slice(1).toLowerCase() : '--';
-    const settings = channel.exportData?.metadata?.pruningSettings;
+    const settings = channel.exportData?.metadata?.pruningSettings ?? { archiveEnabled: true };
     const unknown = { label: '--', sort: null };
     const na = { label: 'N/A', sort: null };
     const readable = known && settings && typeof settings === 'object' && !Array.isArray(settings);

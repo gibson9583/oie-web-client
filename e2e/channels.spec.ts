@@ -111,22 +111,22 @@ test('storage columns respect legacy layouts, visibility, sorting and filtering'
         ['Zulu', 'Raw', '7 days', '7 days', 'No', 'No', 'Filtered only', 'No'],
         ['Delta', 'Metadata', 'N/A', '0 days', 'No', 'No', 'N/A', 'N/A'],
         ['Echo', 'Disabled', 'N/A', 'N/A', 'N/A', 'N/A', 'N/A', 'N/A'],
-        ['Missing', 'Development', '--', '--', '--', '--', 'No', 'No']
+        ['Missing', 'Development', 'Never', 'Never', 'Yes', 'No', 'No', 'No']
     ]) {
         expect((await row(name).locator('td').allTextContents()).slice(-7)).toEqual(values);
     }
     await header('Metadata Pruning').click();
-    await expect(rows.locator('td:nth-child(3)')).toHaveText(['Delta', 'Zulu', 'Bravo', 'Alpha', 'Echo', 'Missing']);
+    await expect(rows.locator('td:nth-child(3)')).toHaveText(['Delta', 'Zulu', 'Bravo', 'Alpha', 'Missing', 'Echo']);
     await row('Delta').click();
     await row('Alpha').click({ modifiers: ['Shift'] });
     await expect(page.locator('tbody tr[aria-selected="true"]')).toHaveCount(4);
     await header('Metadata Pruning').click();
     await expect(rows.first()).toContainText('Alpha');
     const filter = page.getByPlaceholder('Filter by tag, name or visible settings');
-    for (const [term, name] of [['never', 'Alpha'], ['PRODUCTION', 'Bravo'], ['7 days', 'Zulu'], ['filtered only', 'Zulu']]) {
+    for (const [term, ...names] of [['never', 'Alpha', 'Missing'], ['PRODUCTION', 'Bravo'], ['7 days', 'Zulu'], ['filtered only', 'Zulu']]) {
         await filter.fill(term);
-        await expect(rows).toHaveCount(1);
-        await expect(rows.first()).toContainText(name);
+        await expect(rows).toHaveCount(names.length);
+        for (const name of names) await expect(row(name)).toHaveCount(1);
     }
     await filter.fill('N/A');
     await expect(rows).toHaveCount(2);
