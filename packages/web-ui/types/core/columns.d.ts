@@ -32,7 +32,7 @@ export interface DecorateColumnsOptions {
 /** Per-view persistent column order + widths + hidden set. `defaults` maps key ->
     width px; `defaultHidden` lists keys hidden by default (Swing parity) until the
     user changes them. */
-export declare function createColumnManager(storageKey: string, defaults: Record<string, number>, defaultHidden?: string[]): ColumnManager;
+export declare function createColumnManager(storageKey: string, defaults: Record<string, number>, defaultHidden?: string[], legacyDefaultHidden?: string[]): ColumnManager;
 /**
  * Wire a Swing MirthTable-style "show/hide columns + Restore Default" menu onto a
  * header element's right-click. `columns` is the full canonical [{key,label}] set;

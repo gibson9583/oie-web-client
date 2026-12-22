@@ -52,7 +52,7 @@ export interface DecorateColumnsOptions {
 /** Per-view persistent column order + widths + hidden set. `defaults` maps key ->
     width px; `defaultHidden` lists keys hidden by default (Swing parity) until the
     user changes them. */
-export function createColumnManager(storageKey: string, defaults: Record<string, number>, defaultHidden: string[] = []): ColumnManager {
+export function createColumnManager(storageKey: string, defaults: Record<string, number>, defaultHidden: string[] = [], legacyDefaultHidden = defaultHidden): ColumnManager {
     let order: string[] | null = null;        // saved data-column key order, or null = canonical
     let widths: Record<string, number> = {};
     let hidden = new Set<string>(defaultHidden);  // column keys hidden (seeded from defaults)
@@ -63,11 +63,17 @@ export function createColumnManager(storageKey: string, defaults: Record<string,
         const raw = JSON.parse(localStorage.getItem(scopedKey(PREFIX + storageKey)) || '{}');
         if (Array.isArray(raw.order)) order = raw.order;
         if (raw.widths && typeof raw.widths === 'object') widths = raw.widths;
-        if (Array.isArray(raw.hidden)) hidden = new Set(raw.hidden);
+        if (Array.isArray(raw.hidden)) {
+            hidden = new Set(raw.hidden);
+            // A saved hidden list predating a new opt-in column cannot express
+            // whether the user chose to show it. Preserve all existing choices.
+            const previous = Array.isArray(raw.defaultHidden) ? raw.defaultHidden : legacyDefaultHidden;
+            for (const key of defaultHidden) if (!previous.includes(key)) hidden.add(key);
+        }
     } catch { /* defaults */ }
 
     function save(): void {
-        try { localStorage.setItem(scopedKey(PREFIX + storageKey), JSON.stringify({ order, widths, hidden: [...hidden] })); }
+        try { localStorage.setItem(scopedKey(PREFIX + storageKey), JSON.stringify({ order, widths, hidden: [...hidden], defaultHidden })); }
         catch { /* private mode */ }
     }
 
