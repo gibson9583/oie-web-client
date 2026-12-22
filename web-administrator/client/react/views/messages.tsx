@@ -1812,6 +1812,7 @@ function confirmTextSearch(regex: boolean, signal: AbortSignal): Promise<boolean
         let approved = false;
         modal({
             title: 'Select an Option',
+            focusPrimary: true,
             signal,
             body: h('div', h('div', { style: { marginBottom: '14px' } },
                 warning, h('br'), 'Are you sure you want to proceed?'), optOut.el),
@@ -2886,7 +2887,7 @@ export function MessagesView({ params, query }: any) {
     const searchGenRef = useRef(0);
     const searchWarningRef = useRef<AbortController | null>(null);
 
-    async function runSearch(resetOffset: any, { automatic = false, offset = offsetRef.current, afterWrite = false }: any = {}) {
+    async function runSearch(resetOffset: any, { automatic = false, refresh = false, offset = offsetRef.current, afterWrite = false }: any = {}) {
         // Swing accepts a three-digit page size, applied only on a new search.
         // Validate before invalidating the active search or requesting metadata.
         const dateParams = resetOffset ? calendarRange(dates) : {};
@@ -2905,9 +2906,14 @@ export function MessagesView({ params, query }: any) {
         }
         // Text typed during discovery belongs to the next explicit search.
         const text = automatic ? '' : textSearch.trim();
+        // Compare the submitted fields before discovery adds metadata and a message ID boundary.
+        // Paging keeps the criteria of the last successful search.
+        const criteria = resetOffset ? buildParams(dateParams, text) : null;
+        const criteriaKey = resetOffset ? JSON.stringify([criteria, Number(pageSize)]) : resultRef.current?.criteriaKey;
+        const repeatRefresh = refresh && criteriaKey === resultRef.current?.criteriaKey;
         const repeatAfterWrite = afterWrite && text === lastParamsRef.current.textSearch
             && textRegex === !!lastParamsRef.current.textSearchRegex;
-        if (resetOffset && text && !repeatAfterWrite && getPref('textSearchWarning') !== false) {
+        if (resetOffset && text && !repeatRefresh && !repeatAfterWrite && getPref('textSearchWarning') !== false) {
             // A write must refresh the displayed result even when another search is staged.
             if (afterWrite && resultRef.current) return runSearch(false, { offset: 0, afterWrite });
             if (searchWarningRef.current) return;
@@ -2930,12 +2936,13 @@ export function MessagesView({ params, query }: any) {
                 history.replaceState(history.state, '', routeUrl(`/messages/${encodeURIComponent(channelId)}`));
             }
         }
-        const params = openingTarget ? {} : structuredClone(resetOffset ? buildParams(dateParams, text) : lastParamsRef.current);
+        const params = openingTarget ? {} : structuredClone(criteria ?? lastParamsRef.current);
         // An empty inclusion list has no query-parameter representation. The
         // engine treats its omission as unrestricted, so resolve it locally.
         const emptyConnectorSelection = Array.isArray(params.includedMetaDataId) && !params.includedMetaDataId.length;
         const candidate = {
             params,
+            criteriaKey,
             emptyConnectorSelection,
             offset: resetOffset ? 0 : offset,
             limit: resetOffset ? Number(pageSize) : limitRef.current,
@@ -3386,7 +3393,7 @@ export function MessagesView({ params, query }: any) {
         const selection = selectedRef.current;
         const pluginItems = messageActionItems(m, metaDataId);
         contextMenu(e.clientX, e.clientY, [
-            { label: 'Refresh', icon: 'refresh', task: 'doRefreshMessages', group: 'message', onClick: () => searchRef.current(true) },
+            { label: 'Refresh', icon: 'refresh', task: 'doRefreshMessages', group: 'message', onClick: () => searchRef.current(true, { refresh: true }) },
             { label: 'Send Message', icon: 'send', task: 'doSendMessage', group: 'message', onClick: () => sendMessageTask() },
             '-',
             { label: 'Import Messages', icon: 'import', task: 'doImportMessages', group: 'message', onClick: () => importMessagesTask() },
@@ -3959,7 +3966,7 @@ export function MessagesView({ params, query }: any) {
             {channelId && <ViewTasks>
                 <RailPane title="Message Tasks" paneKey="tasks:Message Tasks" group="message">
                     <div className="taskbar" data-pane-title="Message Tasks">
-                        <TaskButton label="Refresh" icon="refresh" task="doRefreshMessages" onClick={() => runSearch(true)} />
+                        <TaskButton label="Refresh" icon="refresh" task="doRefreshMessages" onClick={() => runSearch(true, { refresh: true })} />
                         <TaskButton label="Send Message" icon="send" primary task="doSendMessage" onClick={sendMessageTask} />
                         <TaskButton label="Import Messages" icon="import" task="doImportMessages" onClick={importMessagesTask} />
                         <TaskButton label="Export Results" icon="export" task="doExportMessages" disabled={emptyConnectorSelection} onClick={exportResultsTask} />

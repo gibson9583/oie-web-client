@@ -24,6 +24,8 @@ export interface ModalOptions {
     title?: string | Node;
     body: Node | string;
     buttons?: ModalButton[];
+    /** Focus the primary action on open, even when the body contains a field. */
+    focusPrimary?: boolean;
     /** Extra size class, e.g. `'wide'`. */
     size?: string;
     onClose?: () => void;
