@@ -39,6 +39,8 @@ export interface PrefValues {
     formatMessages: boolean;
     /** show the viewer chooser even when an attachment's MIME type matches */
     messageBrowserShowAttachmentTypeDialog: boolean;
+    /** confirm new text and regex searches in the message browser */
+    textSearchWarning: boolean;
     /** require the REPROCESSALL / remove confirmations */
     confirmReprocessRemove: boolean;
     /** ask whether message-tree additions should use an iterator */
@@ -78,6 +80,7 @@ export const PREF_DEFAULTS: PrefValues = {
     eventPageSize: 100,
     formatMessages: true,
     messageBrowserShowAttachmentTypeDialog: true,
+    textSearchWarning: true,
     confirmReprocessRemove: true,
     filterTransformerShowIteratorDialog: true,
     importLibrariesWithChannels: 'ask',

@@ -31,6 +31,7 @@ export const PREF_DEFAULTS = {
     eventPageSize: 100,
     formatMessages: true,
     messageBrowserShowAttachmentTypeDialog: true,
+    textSearchWarning: true,
     confirmReprocessRemove: true,
     filterTransformerShowIteratorDialog: true,
     importLibrariesWithChannels: 'ask',

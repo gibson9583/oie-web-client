@@ -42,6 +42,8 @@ export interface ModalOptions {
     title?: string | Node;
     body: Node | string;
     buttons?: ModalButton[];
+    /** Focus the primary action on open, even when the body contains a field. */
+    focusPrimary?: boolean;
     /** Extra size class, e.g. `'wide'`. */
     size?: string;
     onClose?: () => void;
@@ -302,7 +304,7 @@ export function modal({ signal, ...opts }: ModalOptions): ModalHandle {
     return handle;
 }
 
-function domModal({ title, body, buttons = [], size = '', onClose, label }: ModalOptions): ModalHandle {
+function domModal({ title, body, buttons = [], focusPrimary, size = '', onClose, label }: ModalOptions): ModalHandle {
     const overlay = h('div.modal-overlay');
     // The element to hand focus back to. Captured before the dialog mounts, so
     // dismissing returns the caret to whatever opened it (Swing does the same).
@@ -397,7 +399,8 @@ function domModal({ title, body, buttons = [], size = '', onClose, label }: Moda
        in a prompt, and it saves callers a deferred focus() of their own. */
     const ring = focusable(dialog);
     const field = ring.find((el) => /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
-    (field || ring[0] || dialog).focus();
+    const primary = focusPrimary && dialog.querySelector<HTMLButtonElement>(':scope > .modal-foot > .btn-primary');
+    (primary || field || ring[0] || dialog).focus();
 
     return { close, el: dialog };
 }

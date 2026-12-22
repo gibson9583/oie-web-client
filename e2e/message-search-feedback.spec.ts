@@ -2,6 +2,11 @@ import type { Page, Request } from '@playwright/test';
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
 
+// Exercise overlapping submissions without stopping for confirmation.
+test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('webadmin-prefs:e2e-server-1:1', JSON.stringify({ textSearchWarning: false })));
+});
+
 const CID = 'c-started';
 const PATH = `/channels/${CID}/messages`;
 const message = (id: number, channelId = CID) => ({ messageId: String(id), channelId,

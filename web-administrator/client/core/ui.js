@@ -202,7 +202,7 @@ export function modal({ signal, ...opts }) {
         signal.addEventListener('abort', onAbort, { once: true });
     return handle;
 }
-function domModal({ title, body, buttons = [], size = '', onClose, label }) {
+function domModal({ title, body, buttons = [], focusPrimary, size = '', onClose, label }) {
     const overlay = h('div.modal-overlay');
     // The element to hand focus back to. Captured before the dialog mounts, so
     // dismissing returns the caret to whatever opened it (Swing does the same).
@@ -311,7 +311,8 @@ function domModal({ title, body, buttons = [], size = '', onClose, label }) {
        in a prompt, and it saves callers a deferred focus() of their own. */
     const ring = focusable(dialog);
     const field = ring.find((el) => /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
-    (field || ring[0] || dialog).focus();
+    const primary = focusPrimary && dialog.querySelector(':scope > .modal-foot > .btn-primary');
+    (primary || field || ring[0] || dialog).focus();
     return { close, el: dialog };
 }
 /* Hide the app from assistive tech while a dialog owns the screen — otherwise a

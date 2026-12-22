@@ -1,6 +1,11 @@
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
 
+// Exercise overlapping submissions without stopping for confirmation.
+test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('webadmin-prefs:e2e-server-1:1', JSON.stringify({ textSearchWarning: false })));
+});
+
 const message = (id: number) => ({ messageId: String(id), channelId: 'c-started',
     connectorMessages: { entry: { int: 0, connectorMessage: { metaDataId: 0, connectorName: 'Source', status: 'RECEIVED' } } } });
 const rows = (ids: number[]) => ({ list: { message: ids.map(message) } });

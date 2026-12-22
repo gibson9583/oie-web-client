@@ -235,6 +235,7 @@ for (const action of ['Enter', 'Refresh']) {
         await text.fill('43');
         if (action === 'Enter') await text.press('Enter');
         else await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+        await page.getByRole('dialog', { name: 'Select an Option' }).getByRole('button', { name: 'Yes' }).click();
         await expect(page.getByRole('cell', { name: '42', exact: true })).toHaveCount(0);
         await expect(page.getByRole('cell', { name: '43', exact: true })).toBeVisible();
         await expect(page).toHaveURL(new RegExp(`/messages/${UPSTREAM}$`));
@@ -280,6 +281,7 @@ test('a delayed navigation count cannot replace a newer ordinary search', async 
         expect(searches).toHaveLength(0);
         await page.getByPlaceholder('Search message content…').fill('43');
         await page.getByRole('button', { name: 'Search', exact: true }).click();
+        await page.getByRole('dialog', { name: 'Select an Option' }).getByRole('button', { name: 'Yes' }).click();
         await page.getByRole('cell', { name: '43', exact: true }).click();
         await expectSourceContent(page, UPSTREAM, '43');
         const finished = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/messages/count'));

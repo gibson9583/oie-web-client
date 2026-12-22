@@ -374,6 +374,7 @@ test('audits the first explicit PHI search after metadata loading recovers', asy
     const queriedRequest = page.waitForRequest(request =>
         request.method() === 'POST' && new URL(request.url()).pathname === '/api/channels/_auditQueriedPHIMessage');
     await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Select an Option' }).getByRole('button', { name: 'Yes' }).click();
     expect((await queriedRequest).postData()).toContain('PATIENT_ID');
 
     await expect(page.getByText('12345', { exact: true })).toBeVisible();

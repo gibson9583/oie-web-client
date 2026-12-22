@@ -128,11 +128,12 @@ function OneDialog({ entry }: any) {
                                header's Close button. Prefer a form field — that is
                                where the caret belongs in a prompt. */
                             const root = contentRef.current;
-                            const field = root && root.querySelector(
+                            const primary = opts.focusPrimary && root?.querySelector(':scope > .modal-foot > .btn-primary');
+                            const target = primary || root?.querySelector(
                                 'input:not([disabled]), textarea:not([disabled]), select:not([disabled])');
-                            if (!field) return;
+                            if (!target) return;
                             e.preventDefault();
-                            field.focus();
+                            target.focus();
                         }}>
                         <div className="modal-header">
                             <Dialog.Title asChild>
