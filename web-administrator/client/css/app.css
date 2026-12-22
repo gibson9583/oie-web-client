@@ -1704,6 +1704,9 @@ input[type=checkbox]:focus-visible, input[type=radio]:focus-visible {
     position: relative;
     z-index: 150;
     min-width: 171px;
+    /* Radix measures space on the chosen side. DOM menus use 8px viewport margins. */
+    max-height: var(--radix-dropdown-menu-content-available-height, calc(100vh - 16px));
+    overflow-y: auto;
     background: var(--bg2);
     border: 1px solid var(--line-strong);
     border-radius: 4px;
