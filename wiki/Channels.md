@@ -10,6 +10,20 @@ The Channels screen is the design inventory for channels and channel groups.
 - Channel and group selection with a task pane and matching context menus.
 - A bottom filter for quickly narrowing large inventories.
 
+## Audit storage and pruning
+
+Right-click a column header to show **Message Storage**, **Content Pruning**,
+**Metadata Pruning**, **Archive**, **Prune Errored**, **Remove Content on
+Completion** or **Encrypt Content**. The browser remembers these choices per
+server and user. Switch to Channel view and sort **Metadata Pruning** descending
+to see channels set to **Never** first. The filter searches names, tags and
+visible settings.
+
+An unset content age follows the metadata age. **N/A** means the storage mode
+doesn't store that data. **--** means the setting is unavailable. These columns
+show saved settings. Actual removal and archiving also depend on the data pruner
+schedule and its settings. Change settings in the channel editor.
+
 ## Create a channel
 
 Choose **New Channel**, then select:

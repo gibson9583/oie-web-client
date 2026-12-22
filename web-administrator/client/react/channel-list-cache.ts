@@ -39,10 +39,17 @@ export function cacheChannelListDisplay(data: ChannelListData): void {
         channels: data.channels.map(channel => ({
             id: channel.id, name: channel.name, description: channel.description,
             '@class': channel['@class'],
+            properties: {
+                messageStorageMode: channel.properties?.messageStorageMode,
+                encryptData: channel.properties?.encryptData,
+                removeContentOnCompletion: channel.properties?.removeContentOnCompletion,
+                removeOnlyFilteredOnCompletion: channel.properties?.removeOnlyFilteredOnCompletion
+            },
             sourceConnector: { transformer: { inboundDataType: channel.sourceConnector?.transformer?.inboundDataType } },
             exportData: { metadata: {
                 enabled: channel.exportData?.metadata?.enabled,
-                lastModified: channel.exportData?.metadata?.lastModified
+                lastModified: channel.exportData?.metadata?.lastModified,
+                pruningSettings: channel.exportData?.metadata?.pruningSettings
             } }
         })),
         groups: data.groups.map(group => ({

@@ -125,9 +125,9 @@ export function TreeTable({
     // Floor the table to the sum of its column widths so a narrow viewport scrolls
     // the .dt-wrap horizontally instead of crushing every column to unreadable
     // truncation (mirrors core/columns.js syncMinWidth for the imperative tables).
-    // The last column is auto-width, so give it an 80px floor.
+    // The auto-width last column defaults to an 80px floor.
     const minTableWidth = visibleCols.reduce(
-        (sum: any, c: any) => sum + (c.key === lastKey ? 80 : mgr.width(c.key)), 0);
+        (sum: any, c: any) => sum + (c.key === lastKey ? (c.lastColumnMinWidth ?? 80) : mgr.width(c.key)), 0);
 
     const toggle = (key: any) => {
         if (onToggleCollapse) { onToggleCollapse(key); return; }
@@ -160,6 +160,9 @@ export function TreeTable({
         if (tr && tr.focus) tr.focus();
     };
 
+    // Range selection must follow the rendered order, including sibling sorts.
+    const visibleNodes = () => rows.map(row => row.node);
+
     const onBodyKeyDown = (e: any) => {
         const idx = rows.findIndex((r: any) => r.key === (focusedRow ?? tabKey));
         if (idx < 0) return;
@@ -187,11 +190,11 @@ export function TreeTable({
                 break;
             case ' ':
                 if (!selectable) return;
-                onSelect && onSelect(row.node, e);
+                onSelect && onSelect(row.node, e, visibleNodes);
                 break;
             case 'Enter':
                 if (onActivate) onActivate(row.node);
-                else if (selectable) onSelect && onSelect(row.node, e);
+                else if (selectable) onSelect && onSelect(row.node, e, visibleNodes);
                 else return;
                 break;
             default: return;
@@ -360,7 +363,7 @@ export function TreeTable({
                                 onDragOver={onRowDrop ? (e: any) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; } : undefined}
                                 onDrop={onRowDrop ? (e: any) => { e.preventDefault(); onRowDrop(e.dataTransfer.getData('text/plain'), node); } : undefined}
                                 onClick={(e: any) => {
-                                    onSelect && onSelect(node, e);
+                                    onSelect && onSelect(node, e, visibleNodes);
                                     if (!onActivate) return;
                                     const now = Date.now();
                                     const last = lastActivateRef.current;

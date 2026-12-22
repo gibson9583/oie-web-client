@@ -26,7 +26,11 @@ test('navigation snapshot preserves display fields without retaining channel pay
         channels: [{ id: 'c', name: 'Display name', description: 'Description', '@class': 'InvalidChannel',
             preprocessingScript: 'PRIVATE-SCRIPT', sourceConnector: { properties: { password: 'PRIVATE-PASSWORD' },
                 transformer: { inboundDataType: 'HL7V2', inboundTemplate: 'PRIVATE-MESSAGE' } },
-            exportData: { metadata: { enabled: false, lastModified: { time: 123 } } } }],
+            exportData: { metadata: { enabled: false, lastModified: { time: 123 } } } },
+        { id: 'stored', name: 'Stored channel',
+            properties: { messageStorageMode: 'PRODUCTION', encryptData: true, removeContentOnCompletion: true,
+                removeOnlyFilteredOnCompletion: false, attachmentProperties: { type: 'PRIVATE-ATTACHMENT' } },
+            exportData: { metadata: { pruningSettings: { pruneContentDays: 7, pruneMetaDataDays: 30, archiveEnabled: true, pruneErroredMessages: false } } } }],
         groups: [{ id: 'g', name: 'Group', description: 'Group description', channels: { channel: { id: 'c', script: 'PRIVATE-GROUP-PAYLOAD' } } }],
         tags: [{ name: 'Tag', backgroundColor: { red: 1, green: 2, blue: 3 }, channelIds: { string: 'c' } }],
         statusById: { c: { deployedRevisionDelta: 2, codeTemplatesChanged: true, deployedDate: { time: 456 }, childStatuses: [{ password: 'PRIVATE-STATUS' }] } }
@@ -37,8 +41,14 @@ test('navigation snapshot preserves display fields without retaining channel pay
         const snapshot = cache.readChannelListDisplay();
         assert.doesNotMatch(JSON.stringify(snapshot), /PRIVATE-/);
         assert.deepEqual(snapshot.channels[0], { id: 'c', name: 'Display name', description: 'Description', '@class': 'InvalidChannel',
+            properties: { messageStorageMode: undefined, encryptData: undefined, removeContentOnCompletion: undefined,
+                removeOnlyFilteredOnCompletion: undefined },
             sourceConnector: { transformer: { inboundDataType: 'HL7V2' } },
-            exportData: { metadata: { enabled: false, lastModified: { time: 123 } } } });
+            exportData: { metadata: { enabled: false, lastModified: { time: 123 }, pruningSettings: undefined } } });
+        assert.deepEqual(snapshot.channels[1].properties, { messageStorageMode: 'PRODUCTION', encryptData: true,
+            removeContentOnCompletion: true, removeOnlyFilteredOnCompletion: false });
+        assert.deepEqual(snapshot.channels[1].exportData.metadata.pruningSettings,
+            { pruneContentDays: 7, pruneMetaDataDays: 30, archiveEnabled: true, pruneErroredMessages: false });
         assert.deepEqual(snapshot.groups[0], { id: 'g', name: 'Group', description: 'Group description', channels: { channel: [{ id: 'c' }] } });
         assert.deepEqual(snapshot.tags, data.tags);
         assert.deepEqual(snapshot.statusById.c, { deployedRevisionDelta: 2, codeTemplatesChanged: true, deployedDate: { time: 456 } });

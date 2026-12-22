@@ -25,13 +25,13 @@ import { explainLoad, loadErrorMessage } from '../load-error.js';
  */
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { h, icon, toast, confirmDialog, promptDialog, contextMenu, modal, errorModal, select, field, textInput, saveFile, pickFile, fmtDate } from '@oie/web-ui';
+import { createColumnManager, h, icon, toast, confirmDialog, promptDialog, contextMenu, modal, errorModal, select, field, textInput, saveFile, pickFile, fmtDate } from '@oie/web-ui';
 import api, { ApiError, newChannel, uuid } from '@oie/web-api';
 import * as store from '../../core/store.js';
 import { captureEngineSession } from '../../core/engine-fetch.js';
 import { channelDraftFromXml } from '../../core/channel-draft-xml.js';
 import { isInvalidChannelPlaceholder } from '../../core/channel-xml.js';
-import { decodeChannelTemplates, validateMetaDataNames } from '../../core/oie.js';
+import { channelMessageStorageMode, isXStreamBooleanTrue, xStreamText, decodeChannelTemplates, validateMetaDataNames } from '../../core/oie.js';
 import { channelScripts, channelScriptsMatch, normalizeImportedChannelRecords, normalizeImportedChannelScripts } from '../channel-settings.js';
 import { beginImportedChannelEdit, channelEditState, loadChannelForClone, readOriginalInvalidChannels, updateChannelWithConflict } from '../../core/channel-save.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
@@ -67,6 +67,16 @@ import type { ViewMode, TagMode } from './channel-display.jsx';
 // Canonical data columns (the Name column carries the tree twisty/indent), with
 // default widths. Order/visibility/widths are persisted by TreeTable's column
 // manager under the same 'channels' key the legacy grid used.
+const STORAGE_COLUMNS = [
+    { key: 'messageStorage', label: 'Message Storage', width: 155 },
+    { key: 'contentPruning', label: 'Content Pruning', width: 155 },
+    { key: 'metadataPruning', label: 'Metadata Pruning', width: 165 },
+    { key: 'archive', label: 'Archive', width: 100 },
+    { key: 'pruneErrored', label: 'Prune Errored', width: 135 },
+    { key: 'removeOnCompletion', label: 'Remove Content on Completion', width: 235 },
+    { key: 'encryptContent', label: 'Encrypt Content', width: 145 }
+] as const;
+
 const CHANNEL_COLUMNS = [
     { key: 'status', label: 'Status', width: 140 },   // tree column: carries the depth indent + twisty spacer + pip, so needs room for "Disabled"/"Invalid"
     { key: 'dataType', label: 'Data Type', width: 95 },
@@ -75,8 +85,9 @@ const CHANNEL_COLUMNS = [
     { key: 'description', label: 'Description', width: 240 },
     { key: 'revDelta', label: 'Rev Δ', width: 60 },
     { key: 'lastDeployed', label: 'Last Deployed', width: 150 },
-    { key: 'lastModified', label: 'Last Modified', width: 150 }
-];
+    { key: 'lastModified', label: 'Last Modified', width: 150 },
+    ...STORAGE_COLUMNS
+] as const;
 const CHANNEL_COL_WIDTHS = Object.fromEntries(CHANNEL_COLUMNS.map(c => [c.key, c.width]));
 
 const DEFAULT_GROUP_ID = '__default__';
@@ -655,6 +666,46 @@ function isInvalid(channel: any) {
     return String(channel?.['@class'] || '').includes('InvalidChannel');
 }
 
+function pruningAge(value: unknown) {
+    if (value == null) return { label: 'Never', sort: Infinity };
+    const text = xStreamText(value);
+    const days = typeof text === 'string' && /^\d+$/.test(text) ? Number(text) : text;
+    return typeof days === 'number' && Number.isSafeInteger(days) && days >= 0
+        ? { label: days + (days === 1 ? ' day' : ' days'), sort: days }
+        : { label: '--', sort: null };
+}
+
+function storageCells(channel: any) {
+    const mode = isInvalid(channel) ? undefined : channelMessageStorageMode(channel);
+    const known = mode && ['DEVELOPMENT', 'PRODUCTION', 'RAW', 'METADATA', 'DISABLED'].includes(mode);
+    const label = known ? mode[0] + mode.slice(1).toLowerCase() : '--';
+    const settings = channel.exportData?.metadata?.pruningSettings ?? { archiveEnabled: true };
+    const unknown = { label: '--', sort: null };
+    const na = { label: 'N/A', sort: null };
+    const readable = known && settings && typeof settings === 'object' && !Array.isArray(settings);
+    // An omitted content age means "prune when metadata is removed".
+    const metadataPruning = mode === 'DISABLED' ? na : readable ? pruningAge(settings.pruneMetaDataDays) : unknown;
+    const contentPruning = mode === 'DISABLED' || mode === 'METADATA' ? na
+        : readable ? pruningAge(settings.pruneContentDays ?? settings.pruneMetaDataDays) : unknown;
+    // Omitted primitive booleans are false.
+    const flag = (value: unknown, text = 'Yes') => {
+        const label = isXStreamBooleanTrue(value) ? text : 'No';
+        return { label, sort: label };
+    };
+    const archive = mode === 'DISABLED' ? na : readable ? flag(settings.archiveEnabled) : unknown;
+    const pruneErrored = mode === 'DISABLED' ? na : readable ? flag(settings.pruneErroredMessages) : unknown;
+    const noContent = mode === 'DISABLED' || mode === 'METADATA';
+    const properties = channel.properties;
+    const removeOnCompletion = noContent ? na : !known ? unknown
+        : !isXStreamBooleanTrue(properties.removeContentOnCompletion) ? flag(false)
+        : flag(true, isXStreamBooleanTrue(properties.removeOnlyFilteredOnCompletion) ? 'Filtered only' : 'Yes');
+    const encryptContent = noContent ? na : known ? flag(properties.encryptData) : unknown;
+    return {
+        messageStorage: { label, sort: known ? label : null },
+        contentPruning, metadataPruning, archive, pruneErrored, removeOnCompletion, encryptContent
+    };
+}
+
 function firstLine(text: any) {
     return String(text || '').split('\n')[0].trim();
 }
@@ -775,6 +826,9 @@ export function ChannelsView() {
     const [lastGroupId, setLastGroupId] = useListState<any>('channels:group', () => null);    // last-clicked group row (for Delete Group)
     const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());   // group ids (default expanded)
     const [filterText, setFilterText] = useListState('channels:filter', () => '');
+    const [columns] = useState(() => createColumnManager('channels', CHANNEL_COL_WIDTHS, STORAGE_COLUMNS.map(c => c.key), []));
+    const shownSettings = () => STORAGE_COLUMNS.filter(c => !columns.isHidden(c.key));
+    const [visibleStorage, setVisibleStorage] = useState(shownSettings);
     const [filterEdited, setFilterEdited] = useState(false);
     // Groups/Channels arrangement + tag display: Swing's filter-bar toggles,
     // one preference shared with the Dashboard.
@@ -829,11 +883,25 @@ export function ChannelsView() {
         return tags.filter(t => api.asList(t.channelIds, 'string').includes(channel.id));
     }
 
+    // Share the same values across filtering, sort comparisons and cells for this render.
+    const settingsByChannel = new Map<string, ReturnType<typeof storageCells>>();
+    function settingsFor(channel: any) {
+        let cells = settingsByChannel.get(channel.id);
+        if (!cells) {
+            cells = storageCells(channel);
+            settingsByChannel.set(channel.id, cells);
+        }
+        return cells;
+    }
+
     function matchesFilter(channel: any) {
         const needle = filterText.trim().toLowerCase();
         if (!needle) return true;
         if (String(channel.name || '').toLowerCase().includes(needle)) return true;
-        return channelTags(channel).some(t => String(t.name || '').toLowerCase().includes(needle));
+        if (channelTags(channel).some(t => String(t.name || '').toLowerCase().includes(needle))) return true;
+        if (!visibleStorage.length) return false;
+        const cells = settingsFor(channel);
+        return visibleStorage.some(c => cells[c.key].label.toLowerCase().includes(needle));
     }
 
     const shownChannels = channels.filter(matchesFilter);
@@ -941,9 +1009,10 @@ export function ChannelsView() {
        indent (mirroring the legacy's dedicated leftmost twisty column), which
        keeps the Name cell text clean ('[Default Group]' / the channel name). */
     function treeColumns() {
-        return CHANNEL_COLUMNS.map((c: any) => ({
+        return CHANNEL_COLUMNS.map(c => ({
             key: c.key, label: c.label, align: c.key === 'revDelta' ? 'right' : undefined,
             mono: c.key === 'id', tree: c.key === 'status',
+            lastColumnMinWidth: STORAGE_COLUMNS.some(column => column.key === c.key) ? c.width : undefined,
             // Raw comparable per column (mirrors render's displayed value). Group rows
             // return null for columns they leave blank/'--' so those sort last.
             sortValue: (n: any) => {
@@ -977,6 +1046,14 @@ export function ChannelsView() {
                     }
                     case 'lastModified': return isGroup ? null
                         : (n.channel.exportData?.metadata?.lastModified?.time ?? 0);
+                    case 'messageStorage':
+                    case 'contentPruning':
+                    case 'metadataPruning':
+                    case 'archive':
+                    case 'pruneErrored':
+                    case 'removeOnCompletion':
+                    case 'encryptContent':
+                        return isGroup ? null : settingsFor(n.channel)[c.key].sort;
                     default: return null;
                 }
             },
@@ -998,6 +1075,14 @@ export function ChannelsView() {
                     case 'lastDeployed': return isGroup ? '--'
                         : (statusById[n.channel.id] ? fmtDate(statusById[n.channel.id].deployedDate) : '--');
                     case 'lastModified': return isGroup ? '--' : fmtDate(n.channel.exportData?.metadata?.lastModified);
+                    case 'messageStorage':
+                    case 'contentPruning':
+                    case 'metadataPruning':
+                    case 'archive':
+                    case 'pruneErrored':
+                    case 'removeOnCompletion':
+                    case 'encryptContent':
+                        return isGroup ? '' : settingsFor(n.channel)[c.key].label;
                     default: return '';
                 }
             }
@@ -1015,13 +1100,13 @@ export function ChannelsView() {
     // A click on a channel row: ctrl/meta toggles, shift extends the range over
     // the visible (expanded, filtered, sorted) channels, plain selects one — and
     // clears any group selection (mutually exclusive). Mirrors the legacy click.
-    function selectChannel(channel: any, e: any) {
+    function selectChannel(channel: any, e: any, visibleNodes: () => any[]) {
         let next: any;
         if (e.metaKey || e.ctrlKey) {
             next = new Set(selected);
             next.has(channel.id) ? next.delete(channel.id) : next.add(channel.id);
         } else if (e.shiftKey && lastClickedRef.current) {
-            const visible = visibleChannelIds();
+            const visible = visibleNodes().filter(n => n.kind === 'channel').map(n => n.channel.id);
             const a = visible.indexOf(lastClickedRef.current), b = visible.indexOf(channel.id);
             next = (a !== -1 && b !== -1)
                 ? new Set(visible.slice(Math.min(a, b), Math.max(a, b) + 1))
@@ -1034,11 +1119,11 @@ export function ChannelsView() {
         setLastGroupId(null);
     }
 
-    function onRowSelect(node: any, e: any) {
+    function onRowSelect(node: any, e: any, visibleNodes: () => any[]) {
         if (!actionsReadyRef.current) return;
         if (node.kind === 'group' && !groupsReadyRef.current) return;
         if (node.kind === 'group') selectGroup(node.group);
-        else selectChannel(node.channel, e);
+        else selectChannel(node.channel, e, visibleNodes);
     }
 
     function toggleGroupCollapse(groupId: any) {
@@ -1191,13 +1276,6 @@ export function ChannelsView() {
     }
 
     const byName = (a: any, b: any) => String(a.name || '').localeCompare(String(b.name || ''));
-
-    function visibleChannelIds() {
-        if (!groupView) return [...channels].filter(matchesFilter).sort(byName).map(c => c.id);
-        return groupedChannels()
-            .filter(g => !collapsedGroups.has(g.id))
-            .flatMap(g => [...g.channels].filter(matchesFilter).sort(byName).map(c => c.id));
-    }
 
     /* ---- data --------------------------------------------------------------- */
 
@@ -2405,7 +2483,8 @@ export function ChannelsView() {
                         onToggleCollapse={(key: any) => toggleGroupCollapse(key.replace(/^grp:/, ''))}
                         rowDraggable={(n: any) => groupsReady && groupView && n.kind === 'channel'}
                         onRowDrop={onRowDrop}
-                        columnsKey="channels"
+                        columnManager={columns}
+                        onColumnVisibilityChange={() => { setVisibleStorage(shownSettings()); if (filterText.trim()) setFilterEdited(true); }}
                         scrollKey="channels"
                         scrollReady={hasChannels}
                         columnWidths={CHANNEL_COL_WIDTHS}
@@ -2427,7 +2506,7 @@ export function ChannelsView() {
                 </div>
                 <div className="filterbar panel overflow-visible mx-[13px] mb-3">
                     <label>Filter:</label>
-                    <input type="text" placeholder="Enter channel tag or name" value={filterText}
+                    <input type="text" placeholder={visibleStorage.length ? 'Filter by tag, name or visible settings' : 'Enter channel tag or name'} value={filterText}
                         onChange={(e: any) => { setFilterEdited(true); setFilterText(e.target.value); }} />
                     <span className="counts">{hasChannels ? countsText : ''}</span>
                     {/* The same View / Tags toggles as the Dashboard filter bar. */}

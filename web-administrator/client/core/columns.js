@@ -18,7 +18,7 @@ const PREFIX = 'webadmin-cols-';
 /** Per-view persistent column order + widths + hidden set. `defaults` maps key ->
     width px; `defaultHidden` lists keys hidden by default (Swing parity) until the
     user changes them. */
-export function createColumnManager(storageKey, defaults, defaultHidden = []) {
+export function createColumnManager(storageKey, defaults, defaultHidden = [], legacyDefaultHidden = defaultHidden) {
     let order = null; // saved data-column key order, or null = canonical
     let widths = {};
     let hidden = new Set(defaultHidden); // column keys hidden (seeded from defaults)
@@ -31,13 +31,20 @@ export function createColumnManager(storageKey, defaults, defaultHidden = []) {
             order = raw.order;
         if (raw.widths && typeof raw.widths === 'object')
             widths = raw.widths;
-        if (Array.isArray(raw.hidden))
+        if (Array.isArray(raw.hidden)) {
             hidden = new Set(raw.hidden);
+            // A saved hidden list predating a new opt-in column cannot express
+            // whether the user chose to show it. Preserve all existing choices.
+            const previous = Array.isArray(raw.defaultHidden) ? raw.defaultHidden : legacyDefaultHidden;
+            for (const key of defaultHidden)
+                if (!previous.includes(key))
+                    hidden.add(key);
+        }
     }
     catch { /* defaults */ }
     function save() {
         try {
-            localStorage.setItem(scopedKey(PREFIX + storageKey), JSON.stringify({ order, widths, hidden: [...hidden] }));
+            localStorage.setItem(scopedKey(PREFIX + storageKey), JSON.stringify({ order, widths, hidden: [...hidden], defaultHidden }));
         }
         catch { /* private mode */ }
     }
