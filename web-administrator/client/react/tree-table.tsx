@@ -125,9 +125,9 @@ export function TreeTable({
     // Floor the table to the sum of its column widths so a narrow viewport scrolls
     // the .dt-wrap horizontally instead of crushing every column to unreadable
     // truncation (mirrors core/columns.js syncMinWidth for the imperative tables).
-    // The last column is auto-width, so give it an 80px floor.
+    // The auto-width last column defaults to an 80px floor.
     const minTableWidth = visibleCols.reduce(
-        (sum: any, c: any) => sum + (c.key === lastKey ? 80 : mgr.width(c.key)), 0);
+        (sum: any, c: any) => sum + (c.key === lastKey ? (c.lastColumnMinWidth ?? 80) : mgr.width(c.key)), 0);
 
     const toggle = (key: any) => {
         if (onToggleCollapse) { onToggleCollapse(key); return; }

@@ -1012,6 +1012,7 @@ export function ChannelsView() {
         return CHANNEL_COLUMNS.map(c => ({
             key: c.key, label: c.label, align: c.key === 'revDelta' ? 'right' : undefined,
             mono: c.key === 'id', tree: c.key === 'status',
+            lastColumnMinWidth: STORAGE_COLUMNS.some(column => column.key === c.key) ? c.width : undefined,
             // Raw comparable per column (mirrors render's displayed value). Group rows
             // return null for columns they leave blank/'--' so those sort last.
             sortValue: (n: any) => {
