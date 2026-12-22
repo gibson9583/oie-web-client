@@ -31,7 +31,7 @@ import * as store from '../../core/store.js';
 import { captureEngineSession } from '../../core/engine-fetch.js';
 import { channelDraftFromXml } from '../../core/channel-draft-xml.js';
 import { isInvalidChannelPlaceholder } from '../../core/channel-xml.js';
-import { channelMessageStorageMode, xStreamText, decodeChannelTemplates, validateMetaDataNames } from '../../core/oie.js';
+import { channelMessageStorageMode, isXStreamBooleanTrue, xStreamText, decodeChannelTemplates, validateMetaDataNames } from '../../core/oie.js';
 import { channelScripts, channelScriptsMatch, normalizeImportedChannelRecords, normalizeImportedChannelScripts } from '../channel-settings.js';
 import { beginImportedChannelEdit, channelEditState, loadChannelForClone, readOriginalInvalidChannels, updateChannelWithConflict } from '../../core/channel-save.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
@@ -70,7 +70,11 @@ import type { ViewMode, TagMode } from './channel-display.jsx';
 const STORAGE_COLUMNS = [
     { key: 'messageStorage', label: 'Message Storage', width: 155 },
     { key: 'contentPruning', label: 'Content Pruning', width: 155 },
-    { key: 'metadataPruning', label: 'Metadata Pruning', width: 165 }
+    { key: 'metadataPruning', label: 'Metadata Pruning', width: 165 },
+    { key: 'archive', label: 'Archive', width: 100 },
+    { key: 'pruneErrored', label: 'Prune Errored', width: 135 },
+    { key: 'removeOnCompletion', label: 'Remove Content on Completion', width: 235 },
+    { key: 'encryptContent', label: 'Encrypt Content', width: 145 }
 ] as const;
 
 const CHANNEL_COLUMNS = [
@@ -683,7 +687,23 @@ function storageCells(channel: any) {
     const metadataPruning = mode === 'DISABLED' ? na : readable ? pruningAge(settings.pruneMetaDataDays) : unknown;
     const contentPruning = mode === 'DISABLED' || mode === 'METADATA' ? na
         : readable ? pruningAge(settings.pruneContentDays ?? settings.pruneMetaDataDays) : unknown;
-    return { messageStorage: { label, sort: known ? label : null }, contentPruning, metadataPruning };
+    // Omitted primitive booleans are false.
+    const flag = (value: unknown, text = 'Yes') => {
+        const label = isXStreamBooleanTrue(value) ? text : 'No';
+        return { label, sort: label };
+    };
+    const archive = mode === 'DISABLED' ? na : readable ? flag(settings.archiveEnabled) : unknown;
+    const pruneErrored = mode === 'DISABLED' ? na : readable ? flag(settings.pruneErroredMessages) : unknown;
+    const noContent = mode === 'DISABLED' || mode === 'METADATA';
+    const properties = channel.properties;
+    const removeOnCompletion = noContent ? na : !known ? unknown
+        : !isXStreamBooleanTrue(properties.removeContentOnCompletion) ? flag(false)
+        : flag(true, isXStreamBooleanTrue(properties.removeOnlyFilteredOnCompletion) ? 'Filtered only' : 'Yes');
+    const encryptContent = noContent ? na : known ? flag(properties.encryptData) : unknown;
+    return {
+        messageStorage: { label, sort: known ? label : null },
+        contentPruning, metadataPruning, archive, pruneErrored, removeOnCompletion, encryptContent
+    };
 }
 
 function firstLine(text: any) {
@@ -1028,6 +1048,10 @@ export function ChannelsView() {
                     case 'messageStorage':
                     case 'contentPruning':
                     case 'metadataPruning':
+                    case 'archive':
+                    case 'pruneErrored':
+                    case 'removeOnCompletion':
+                    case 'encryptContent':
                         return isGroup ? null : settingsFor(n.channel)[c.key].sort;
                     default: return null;
                 }
@@ -1053,6 +1077,10 @@ export function ChannelsView() {
                     case 'messageStorage':
                     case 'contentPruning':
                     case 'metadataPruning':
+                    case 'archive':
+                    case 'pruneErrored':
+                    case 'removeOnCompletion':
+                    case 'encryptContent':
                         return isGroup ? '' : settingsFor(n.channel)[c.key].label;
                     default: return '';
                 }

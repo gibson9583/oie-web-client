@@ -59,18 +59,19 @@ test('right-clicking the empty channel list opens a context menu with New Channe
 });
 
 test('storage columns respect legacy layouts, visibility, sorting and filtering', async ({ page }) => {
-    const channel = (name: string, messageStorageMode: string, ages: object) => ({
-        id: name, name, properties: { messageStorageMode },
+    const channel = (name: string, messageStorageMode: string, ages: object, properties: object = {}) => ({
+        id: name, name, properties: { messageStorageMode, ...properties },
         exportData: { metadata: { enabled: true, pruningSettings: { archiveEnabled: false, ...ages } } }
     });
     await mockEngine(page, {
         'GET /channelgroups': { list: { channelGroup: [] } },
         'GET /channels': { list: { channel: [
             channel('Alpha', 'DEVELOPMENT', {}),
-            channel('Bravo', 'PRODUCTION', { pruneContentDays: 1, pruneMetaDataDays: 30 }),
-            channel('Zulu', 'RAW', { pruneMetaDataDays: 7 }),
-            channel('Delta', 'METADATA', { pruneContentDays: 2, pruneMetaDataDays: 0 }),
-            channel('Echo', 'DISABLED', { pruneContentDays: 2, pruneMetaDataDays: 3 }),
+            channel('Bravo', 'PRODUCTION', { pruneContentDays: 1, pruneMetaDataDays: 30, archiveEnabled: true, pruneErroredMessages: true },
+                { encryptData: true, removeContentOnCompletion: true }),
+            channel('Zulu', 'RAW', { pruneMetaDataDays: 7 }, { removeContentOnCompletion: true, removeOnlyFilteredOnCompletion: true }),
+            channel('Delta', 'METADATA', { pruneContentDays: 2, pruneMetaDataDays: 0 }, { encryptData: true, removeContentOnCompletion: true }),
+            channel('Echo', 'DISABLED', { pruneContentDays: 2, pruneMetaDataDays: 3, archiveEnabled: true }, { encryptData: true }),
             { id: 'missing', name: 'Missing', properties: { messageStorageMode: 'DEVELOPMENT' } }
         ] } }
     });
@@ -80,7 +81,8 @@ test('storage columns respect legacy layouts, visibility, sorting and filtering'
         await header('Status').click({ button: 'right' });
         await page.getByRole('menuitem', { name }).click();
     };
-    const settings = ['Message Storage', 'Content Pruning', 'Metadata Pruning'];
+    const settings = ['Message Storage', 'Content Pruning', 'Metadata Pruning', 'Archive', 'Prune Errored',
+        'Remove Content on Completion', 'Encrypt Content'];
     await expect(header('Status')).toBeVisible();
     for (const name of settings) await expect(header(name)).toHaveCount(0);
     await toggle('Description');
@@ -104,14 +106,14 @@ test('storage columns respect legacy layouts, visibility, sorting and filtering'
     const row = (name: string) => rows.filter({ hasText: name });
     await expect(rows).toHaveCount(6);
     for (const [name, ...values] of [
-        ['Alpha', 'Development', 'Never', 'Never'],
-        ['Bravo', 'Production', '1 day', '30 days'],
-        ['Zulu', 'Raw', '7 days', '7 days'],
-        ['Delta', 'Metadata', 'N/A', '0 days'],
-        ['Echo', 'Disabled', 'N/A', 'N/A'],
-        ['Missing', 'Development', '--', '--']
+        ['Alpha', 'Development', 'Never', 'Never', 'No', 'No', 'No', 'No'],
+        ['Bravo', 'Production', '1 day', '30 days', 'Yes', 'Yes', 'Yes', 'Yes'],
+        ['Zulu', 'Raw', '7 days', '7 days', 'No', 'No', 'Filtered only', 'No'],
+        ['Delta', 'Metadata', 'N/A', '0 days', 'No', 'No', 'N/A', 'N/A'],
+        ['Echo', 'Disabled', 'N/A', 'N/A', 'N/A', 'N/A', 'N/A', 'N/A'],
+        ['Missing', 'Development', '--', '--', '--', '--', 'No', 'No']
     ]) {
-        expect((await row(name).locator('td').allTextContents()).slice(-3)).toEqual(values);
+        expect((await row(name).locator('td').allTextContents()).slice(-7)).toEqual(values);
     }
     await header('Metadata Pruning').click();
     await expect(rows.locator('td:nth-child(3)')).toHaveText(['Delta', 'Zulu', 'Bravo', 'Alpha', 'Echo', 'Missing']);
@@ -121,14 +123,14 @@ test('storage columns respect legacy layouts, visibility, sorting and filtering'
     await header('Metadata Pruning').click();
     await expect(rows.first()).toContainText('Alpha');
     const filter = page.getByPlaceholder('Filter by tag, name or visible settings');
-    for (const [term, name] of [['never', 'Alpha'], ['PRODUCTION', 'Bravo'], ['7 days', 'Zulu']]) {
+    for (const [term, name] of [['never', 'Alpha'], ['PRODUCTION', 'Bravo'], ['7 days', 'Zulu'], ['filtered only', 'Zulu']]) {
         await filter.fill(term);
         await expect(rows).toHaveCount(1);
         await expect(rows.first()).toContainText(name);
     }
     await filter.fill('N/A');
     await expect(rows).toHaveCount(2);
-    await toggle('Content Pruning');
+    for (const name of ['Content Pruning', 'Remove Content on Completion', 'Encrypt Content']) await toggle(name);
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toContainText('Echo');
     await filter.clear();
