@@ -194,9 +194,13 @@ root.
 ## Node/Docker configuration
 
 Node/Docker deployments require a patched Node.js runtime: **22.23.4+ on 22.x,
-24.22.1+ on 24.x, or 26.12.1+ on 26.x**. The server refuses to start on other
+24.22.1+ on 24.x, or 26.15.1+ on 26.x**. The server refuses to start on other
 versions. These minimums address [CVE-2026-111497](https://nodejs.org/en/blog/vulnerability/october-2026-security-releases),
-a native Brotli decoder vulnerability. Updating npm dependencies alone does not
+a native Brotli decoder vulnerability. Node 26 also requires 26.15.1 or later
+for the [JSON.parse() fix in CVE-2026-143945](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability).
+Node 22 and 24 are unaffected by this JSON parser issue.
+
+Updating npm dependencies alone does not
 patch Node.js. Upgrade the runtime and restart standalone deployments; rebuild
 Docker deployments with `docker build --pull` (or pull a newly released application
 image), recreate containers, and verify `node --version` inside the running container.
