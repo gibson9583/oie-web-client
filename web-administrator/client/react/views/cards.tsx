@@ -518,7 +518,7 @@ function CardsView({ onToggleView, control }: any) {
                 </div>
             </div>
 
-            <span className="sr-only" aria-live="polite" aria-atomic="true">{selected.size} selected</span>
+            <span className="sr-only" role="status">{selected.size} selected</span>
             <div data-region="results" className="flex flex-col flex-1 min-h-0" ref={results}
                 onFocus={event => { lastControl.current = event.target; }}
                 onBlur={event => {

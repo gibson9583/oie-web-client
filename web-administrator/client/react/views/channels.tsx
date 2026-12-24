@@ -2491,7 +2491,7 @@ export function ChannelsView() {
                         columnWidths={CHANNEL_COL_WIDTHS}
                         pinnedKeys={['status', 'name']}
                         emptyText={refreshing && !hasChannels
-                            ? <div className="loading-block" role="status"><div className="spinner" />Loading channels…</div>
+                            ? <div className="loading-block"><div className="spinner" />Loading channels…</div>
                             : loadError && !hasChannels ? <div>Unable to load channels. Refresh to retry.</div>
                             : hasFilter && channels.length > 0 ? <>
                                 <div className="empty-icon"><Icon name="channels" size={30} /></div>

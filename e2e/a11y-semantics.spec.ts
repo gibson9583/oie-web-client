@@ -27,6 +27,8 @@ test('a dialog is labelled, traps Tab, and restores focus on Escape', async ({ p
     await page.locator('tr', { hasText: 'Demo Started' }).first().click();
 
     const opener = page.getByRole('button', { name: 'Delete Channel', exact: true });
+    const selection = page.getByRole('status').filter({ hasText: /^1 selected$/ });
+    await expect(selection).toHaveCount(1);
     await opener.click();
 
     const dialog = page.getByRole('dialog');
@@ -41,6 +43,7 @@ test('a dialog is labelled, traps Tab, and restores focus on Escape', async ({ p
        does not set aria-modal — with the rest of the page already aria-hidden the
        attribute adds nothing and trips a known VoiceOver bug. */
     await expect(page.locator('#app')).toHaveAttribute('aria-hidden', 'true');
+    await expect(selection).toHaveCount(0);
 
     // Focus starts inside and Tab cycles without escaping.
     expect(await page.evaluate(() => document.querySelector('.modal')!.contains(document.activeElement))).toBe(true);
@@ -55,6 +58,7 @@ test('a dialog is labelled, traps Tab, and restores focus on Escape', async ({ p
     await expect(dialog).toHaveCount(0);
     await expect(page.locator('#app')).not.toHaveAttribute('aria-hidden', 'true');
     await expect(opener).toBeFocused();
+    await expect(selection).toHaveCount(1);
 });
 
 test('a dialog closed by its button leaves no Escape handler behind', async ({ page }) => {
