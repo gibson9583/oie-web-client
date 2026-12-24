@@ -680,7 +680,7 @@ export class DataTable {
     lastKey;
     active = null;
     order = [];
-    status = h('span.sr-only', { 'aria-live': 'polite', 'aria-atomic': 'true' });
+    status = h('span.sr-only', { role: 'status' });
     menu = null;
     constructor(columns, options = {}) {
         this.columns = columns;

@@ -990,7 +990,7 @@ export function CodeTemplatesView({ query = {} }: { query?: Record<string, strin
                                 pinnedKeys={['name']}
                                 emptyText={loaded ? 'No code template libraries'
                                     : loadFailed ? 'Code template libraries must load before changes can be made.'
-                                    : <div className="loading-block" role="status"><div className="spinner" />Loading code template libraries…</div>} />
+                                    : <div className="loading-block"><div className="spinner" />Loading code template libraries…</div>} />
                         </div>
                         <div data-region="filter" className="filterbar flex-none panel overflow-visible mx-[13px] my-2">
                             <span className="counts">{countsText}</span>

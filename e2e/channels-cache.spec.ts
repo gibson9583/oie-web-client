@@ -17,7 +17,7 @@ function gate() {
 
 const name = (page: Page, text: string) => page.locator('.view-body').getByText(text, { exact: true });
 const refresh = (page: Page) => page.getByRole('button', { name: 'Refresh', exact: true });
-const status = (page: Page) => page.locator('.view-body [role="status"]');
+const loading = (page: Page) => page.locator('.view-body [role="status"]').filter({ hasText: /Loading channels/ });
 const settle = (page: Page) => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 // Dashboard also reads full channels for connector types. Hold/count the
 // Channels view's requests only; a dashboard read must not consume a gate.
@@ -26,7 +26,7 @@ const fromChannels = (request: Request) => new URL(request.headers().referer || 
 async function loaded(page: Page) {
     await expect(name(page, 'Demo Started')).toBeVisible();
     await expect(name(page, 'Demo Stopped')).toBeVisible();
-    await expect(status(page).filter({ hasText: /Loading channels/ })).toHaveCount(0);
+    await expect(loading(page)).toHaveCount(0);
     // Cached rows are already visible. Their drag affordance is restored only
     // once this mount's required reads have completed, without a loading banner.
     await expect(page.getByRole('row').filter({ has: page.getByText('Demo Started', { exact: true }) })).toHaveAttribute('draggable', 'true');
@@ -272,7 +272,7 @@ test('a departed Channels snapshot expires after five inactive minutes', async (
         expect(reads).toBe(1);
         await channels(page);
         await expect.poll(() => reads).toBe(2);
-        await expect(status(page)).toContainText('Loading channels');
+        await expect(loading(page)).toContainText('Loading channels');
         await expect(name(page, 'Demo Started')).toHaveCount(0);
         await expect(name(page, 'Demo Stopped')).toHaveCount(0);
         await finishChannels(page, returning);
@@ -514,7 +514,7 @@ test('logout clears cached channels and late reads cannot expose them to the nex
         await expect(page.locator('.shell')).toBeVisible();
         await channels(page);
         await expect.poll(() => reads).toBe(3);
-        await expect(status(page)).toContainText('Loading channels');
+        await expect(loading(page)).toContainText('Loading channels');
         await expect(name(page, 'Demo Started')).toHaveCount(0);
         await expect(name(page, 'Demo Stopped')).toHaveCount(0);
         await finishChannels(page, nextRead);
@@ -535,7 +535,7 @@ test('a full page reload does not restore the in-memory channel snapshot', async
         await loaded(page);
         reloading = true;
         await page.reload();
-        await expect(status(page)).toContainText('Loading channels');
+        await expect(loading(page)).toContainText('Loading channels');
         await expect(name(page, 'Demo Started')).toHaveCount(0);
         await finishChannels(page, held);
         await loaded(page);
@@ -659,9 +659,7 @@ test('a failed or signed-out channel list worker never publishes a partial inven
     await expect(read()).resolves.toHaveLength(64);
 });
 
-test('Clone rejects invalid and duplicate names, then allows cancel or discard without writing', async ({ page, browserName }) => {
-    // On WebKit CI, the five warning dialogs consume most of the default timeout before discard.
-    if (browserName === 'webkit') test.setTimeout(60_000);
+async function rejectCloneNames(page: Page, cases: [string, string][]) {
     const writes: string[] = [];
     await mockEngine(page, {
         ...fixtures,
@@ -674,8 +672,7 @@ test('Clone rejects invalid and duplicate names, then allows cancel or discard w
     await name(page, 'Demo Started').click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Clone Channel', exact: true }).click();
     const prompt = page.getByRole('dialog', { name: 'Clone Channel' });
-    for (const [input, message] of [['   ', 'empty'], ['a'.repeat(41), '40 characters'], ['a/b', 'special characters'],
-        ['Demo Started', 'already exists'], ['DEMO stopped', 'already exists']]) {
+    for (const [input, message] of cases) {
         await prompt.getByRole('textbox').fill(input);
         await prompt.getByRole('button', { name: 'OK' }).click();
         const warning = page.getByRole('dialog', { name: 'Warning' });
@@ -684,6 +681,21 @@ test('Clone rejects invalid and duplicate names, then allows cancel or discard w
     }
     await prompt.getByRole('button', { name: 'Cancel' }).click();
     await expect(page).toHaveURL(/\/channels$/);
+    await expect(prompt).toHaveCount(0);
+    expect(writes).toEqual([]);
+    return { prompt, writes };
+}
+
+test('Clone rejects invalid names and allows cancel without writing', async ({ page }) => {
+    await rejectCloneNames(page, [
+        ['   ', 'empty'], ['a'.repeat(41), '40 characters'], ['a/b', 'special characters'],
+    ]);
+});
+
+test('Clone rejects duplicate names and allows reopening and discarding without writing', async ({ page }) => {
+    const { prompt, writes } = await rejectCloneNames(page, [
+        ['Demo Started', 'already exists'], ['DEMO stopped', 'already exists'],
+    ]);
     await page.getByRole('button', { name: 'Clone Channel', exact: true }).click();
     await prompt.getByRole('textbox').fill('Temporary copy');
     await prompt.getByRole('textbox').press('Enter');

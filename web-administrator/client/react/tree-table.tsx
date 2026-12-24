@@ -27,7 +27,7 @@
  *   columnWidths { key: px } default widths.
  *   defaultHidden [key] hidden by default.
  *   pinnedKeys   [key] that can never be hidden/reordered (the tree column).
- *   emptyText    shown when data is empty.
+ *   emptyText    content for the table's status region when data is empty.
  *   scrollKey    optional; remembers the scroll position under this key for the
  *                browser session and restores it when the table mounts again.
  *   scrollReady  defaults true; set false while rows are loading placeholders.
@@ -397,16 +397,18 @@ export function TreeTable({
                         invokeMenu(e.currentTarget, onEmptyContextMenu);
                     }
                 }}>
-                <div className="dt-empty" aria-live="polite">{emptyText}</div>
+                <div className="dt-empty" role="status">{emptyText}</div>
             </div>
         );
     }
 
     return (
         <div ref={wrapRef} className="dt-wrap" onBlur={onBlur} onScroll={onWrapScroll} onContextMenu={openBackground}>
+            {/* status is implicitly polite. Radix keeps explicit aria-live regions
+                and their ancestors exposed even behind a modal. */}
+            {selectedKeys && <span className="sr-only" role="status">{selectedKeys.size} selected</span>}
             {/* treegrid, not table: the rows are a selectable, expandable hierarchy,
                 and each <td> is a gridcell rather than a static cell. */}
-            {selectedKeys && <span className="sr-only" aria-live="polite" aria-atomic="true">{selectedKeys.size} selected</span>}
             <table className="dt dt-resizable" role="treegrid"
                 aria-multiselectable={selectedKeys ? 'true' : undefined}
                 style={{ tableLayout: 'fixed', width: '100%', minWidth: minTableWidth + 'px' }}>

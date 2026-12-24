@@ -1212,7 +1212,7 @@ function DashboardView({ onToggleView, control }: { onToggleView: () => void; co
                 <div className="text-text-faint mt-[13px]">Deploy a channel from the Channels view to see it here.</div>
             </div>
         )
-        : <div className="loading-block" role="status"><div className="spinner" />Loading channels…</div>;
+        : <div className="loading-block"><div className="spinner" />Loading channels…</div>;
 
     return (
         <div className="view dash-shadcn">

@@ -37,6 +37,9 @@ const channels = Array.from({ length: 1000 }, (_, i) => {
 });
 
 test('a thousand channels have one tab stop, a stable range anchor and independent focus', async ({ page }) => {
+    // CI traces snapshot 1,001 rows at each step, including two full repaints.
+    // Allow for that cumulative cost without relaxing individual assertions.
+    test.setTimeout(60_000);
     await page.setViewportSize({ width: 760, height: 720 });
     await mockEngine(page, { 'GET /channels': { list: { channel: channels } } });
     const writes = observeMutations(page);

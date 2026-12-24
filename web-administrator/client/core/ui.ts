@@ -781,7 +781,7 @@ export class DataTable<T = any> {
     lastKey?: string;
     active: string | null = null;
     order: string[] = [];
-    status = h('span.sr-only', { 'aria-live': 'polite', 'aria-atomic': 'true' });
+    status = h('span.sr-only', { role: 'status' });
     menu: HTMLElement | null = null;
     constructor(columns: Column<T>[], options: DataTableOptions<T> = {}) {
         this.columns = columns;
