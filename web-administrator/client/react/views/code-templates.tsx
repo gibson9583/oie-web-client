@@ -1,3 +1,4 @@
+import { splitter } from '../../core/resize.js';
 /*
  * Code Templates view — fully declarative React. The library/template tree is
  * the controlled <TreeTable>; the editor pane branches on the selection into
@@ -167,9 +168,14 @@ export function CodeTemplatesView({ query = {} }: { query?: Record<string, strin
     const [editorMax, setEditorMax] = useState(false);
     useEffect(() => {
         if (!editorMax) return;
-        const onKey = (e: any) => { if (e.key === 'Escape') setEditorMax(false); };
-        document.addEventListener('keydown', onKey, true);
-        return () => document.removeEventListener('keydown', onKey, true);
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || e.repeat || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+            if (!(e.target instanceof Element) || !e.target.closest('.is-editor-max')) return;
+            e.preventDefault();
+            setEditorMax(false);
+        };
+        document.addEventListener('keydown', onKey);
+        return () => document.removeEventListener('keydown', onKey);
     }, [editorMax]);
 
     /* Edit-session model: [{ library, templates: [...] }] working copies. The
@@ -960,7 +966,7 @@ export function CodeTemplatesView({ query = {} }: { query?: Record<string, strin
                     editor fills the column; the right Context panel stays. */}
                 <div className={'split vertical flex-1 min-w-0' + (editorMax ? ' is-editor-max' : '')}>
                     <div ref={treePaneRef} className="split-a h-[288px] flex-none flex flex-col min-h-0" data-editor-overtake>
-                        <div className="flex-1 min-h-0 overflow-auto oie-tablecard px-[13px] pt-3">
+                        <div data-region="results" className="flex-1 min-h-0 overflow-auto oie-tablecard px-[13px] pt-3">
                             <TreeTable
                                 data={treeData}
                                 columns={treeColumns()}
@@ -986,18 +992,18 @@ export function CodeTemplatesView({ query = {} }: { query?: Record<string, strin
                                     : loadFailed ? 'Code template libraries must load before changes can be made.'
                                     : <div className="loading-block" role="status"><div className="spinner" />Loading code template libraries…</div>} />
                         </div>
-                        <div className="filterbar flex-none panel overflow-visible mx-[13px] my-2">
+                        <div data-region="filter" className="filterbar flex-none panel overflow-visible mx-[13px] my-2">
                             <span className="counts">{countsText}</span>
                             <span className="ml-auto inline-flex items-center gap-1.5">
                                 <label>Filter:</label>
-                                <input type="text" placeholder="Filter…" className="max-w-[234px]" value={filterText}
+                                <input type="text" aria-label="Filter code templates" placeholder="Filter…" className="max-w-[234px]" value={filterText}
                                     onChange={(e: any) => setFilterText(e.target.value)} />
                             </span>
                         </div>
                     </div>
                     {found ? <>
-                        <div className="split-handle mx-[13px]" data-orient="v" data-resize="prev" data-editor-overtake />
-                        <div className="split-b flex flex-col min-h-0">
+                        <div {...splitter('Template list', 'horizontal')} className="split-handle mx-[13px]" data-orient="v" data-resize="prev" data-editor-overtake />
+                        <div data-region="detail" className="split-b flex flex-col min-h-0">
                             <div className="flex flex-col flex-1 min-h-0 py-3.5 px-4 overflow-auto">
                                 <EditorPane found={found} kind={selected && selected.kind}
                                     entries={entries}
@@ -1100,7 +1106,7 @@ function LibraryEditor({ entry, markDirty, focusName, onFocusConsumed }: any) {
             <div className="form-grid mb-3">
                 <div className="field">
                     <label>Name</label>
-                    <input ref={nameRef} type="text" value={library.name || ''}
+                    <input ref={nameRef} type="text" aria-label="Name" value={library.name || ''}
                         onChange={(e: any) => { library.name = e.target.value; markDirty(); }} />
                 </div>
                 <div className="field justify-end">
@@ -1117,7 +1123,7 @@ function LibraryEditor({ entry, markDirty, focusName, onFocusConsumed }: any) {
                         <span className="font-[650]">Summary: </span>{summaryText}
                     </div>
                     <label className="text-[10px] font-[650] tracking-[0.08em] uppercase text-text-dim mb-1.5">Description</label>
-                    <textarea className="flex-1 min-h-[108px] resize-none" value={library.description || ''}
+                    <textarea aria-label="Description" className="flex-1 min-h-[108px] resize-none" value={library.description || ''}
                         onChange={(e: any) => { library.description = e.target.value; markDirty(); }} />
                 </div>
                 <div className="w-[270px] flex-none flex flex-col min-h-0 border-l border-line pl-3.5">
@@ -1129,7 +1135,7 @@ function LibraryEditor({ entry, markDirty, focusName, onFocusConsumed }: any) {
                             <a href="#" className="text-accent" onClick={(e: any) => { e.preventDefault(); setAllChannels(false); }}>Deselect All</a>
                         </span>
                     </div>
-                    <input type="text" placeholder="Filter…" className="w-full mb-1.5" value={chFilter}
+                    <input type="text" aria-label="Filter code templates" placeholder="Filter…" className="w-full mb-1.5" value={chFilter}
                         onChange={(e: any) => setChFilter(e.target.value)} />
                     <div className="overflow-auto flex-1">
                         {chError ? <div className="text-text-faint">{`Channels unavailable: ${chError}`}</div>
@@ -1176,13 +1182,13 @@ function TemplateEditor({ entry, template, entries, markDirty, focusName, onFocu
                 <div className="form-grid mb-3">
                     <div className="field">
                         <label>Name</label>
-                        <input ref={nameRef} type="text" value={template.name || ''} readOnly={readOnly}
+                        <input ref={nameRef} type="text" aria-label="Name" value={template.name || ''} readOnly={readOnly}
                             onChange={(e: any) => { if (canEdit()) { template.name = e.target.value; markDirty(); } }} />
                     </div>
                     <div className="field">
                         <label>Library</label>
                         {/* Swing lets you move a template between libraries here. */}
-                        <select value={entry.library.id} disabled={readOnly}
+                        <select aria-label="Library" value={entry.library.id} disabled={readOnly}
                             onChange={(e: any) => { if (canEdit()) onMoveTemplate(entry, template, e.target.value); }}>
                             {entries.map((en: any) => (
                                 <option key={en.library.id} value={en.library.id}>{en.library.name || '(unnamed library)'}</option>
@@ -1191,7 +1197,7 @@ function TemplateEditor({ entry, template, entries, markDirty, focusName, onFocu
                     </div>
                     <div className="field">
                         <label>Type</label>
-                        <select value={type.id} disabled={readOnly} onChange={(e: any) => changeType(e.target.value)}>
+                        <select aria-label="Type" value={type.id} disabled={readOnly} onChange={(e: any) => changeType(e.target.value)}>
                             {TEMPLATE_TYPES.map((t: any) => <option key={t.value} value={t.value}>{t.label}</option>)}
                             {[...providers].map(([id, provider]) => <option key={id} value={id}>{provider.label}</option>)}
                             {type.missing && <option value={type.id}>{type.label}</option>}

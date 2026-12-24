@@ -1121,32 +1121,45 @@ function register(platform2) {
     };
     const frameCount = info ? info.numFrames : 1;
     const stepFrame = (d) => setFrame((f) => Math.max(0, Math.min(frameCount - 1, f + d)));
+    const fullScreenButton = React.useRef(null);
+    const wasExpanded = React.useRef(false);
+    React.useLayoutEffect(() => {
+      if (expanded) rootRef.current?.focus();
+      else if (wasExpanded.current) fullScreenButton.current?.focus();
+      wasExpanded.current = expanded;
+    }, [expanded]);
     const onKeyDown = (e) => {
-      const tag = e.target && e.target.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (e.key === "ArrowLeft") {
-        e.preventDefault();
-        stepFrame(-1);
-      } else if (e.key === "ArrowRight") {
-        e.preventDefault();
-        stepFrame(1);
-      } else if (e.key === "Escape" && expanded) {
+      if (e.defaultPrevented || e.nativeEvent.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (expanded && e.key === "Escape" && !e.repeat) {
         e.preventDefault();
         setExpanded(false);
+        return;
+      }
+      if (expanded && e.key === "Tab") {
+        const items = e.currentTarget.querySelectorAll("input:enabled,button:enabled");
+        const first2 = items[0], last = items[items.length - 1];
+        if (e.shiftKey && (e.target === first2 || e.target === e.currentTarget)) {
+          e.preventDefault();
+          last?.focus();
+        } else if (!e.shiftKey && e.target === last) {
+          e.preventDefault();
+          first2?.focus();
+        }
+        return;
+      }
+      if (e.target.matches("input,textarea,select")) return;
+      if (e.shiftKey && /^Arrow(Up|Down|Left|Right)$/.test(e.key)) {
+        e.preventDefault();
+        setFitMode(false);
+        setPan((p) => ({
+          x: p.x + (e.key === "ArrowLeft" ? -16 : e.key === "ArrowRight" ? 16 : 0),
+          y: p.y + (e.key === "ArrowUp" ? -16 : e.key === "ArrowDown" ? 16 : 0)
+        }));
+      } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault();
+        stepFrame(e.key === "ArrowLeft" ? -1 : 1);
       }
     };
-    React.useEffect(() => {
-      if (!expanded) return void 0;
-      const onDocKey = (e) => {
-        if (e.key === "Escape") {
-          setExpanded(false);
-          return;
-        }
-        onKeyDown(e);
-      };
-      document.addEventListener("keydown", onDocKey);
-      return () => document.removeEventListener("keydown", onDocKey);
-    });
     if (state.key !== key || state.status === "loading") {
       return /* @__PURE__ */ React.createElement("div", { className: "mt-[13px]" }, /* @__PURE__ */ React.createElement("div", { className: "text-text-faint text-[10px]" }, "Loading DICOM\u2026"));
     }
@@ -1200,7 +1213,7 @@ function register(platform2) {
           onClick: () => stepFrame(1)
         },
         "\u203A"
-      )), /* @__PURE__ */ React.createElement("span", { className: "inline-flex items-center gap-1.5" }, /* @__PURE__ */ React.createElement("span", { className: "text-text-faint" }, "Zoom"), /* @__PURE__ */ React.createElement("button", { className: "btn btn-sm", title: "Zoom out", onClick: () => zoomStep(1 / 1.25) }, "\u2212"), /* @__PURE__ */ React.createElement("span", { className: "mono w-[42px] text-center" }, `${Math.round(zoom * 100)}%`), /* @__PURE__ */ React.createElement("button", { className: "btn btn-sm", title: "Zoom in", onClick: () => zoomStep(1.25) }, "+"), /* @__PURE__ */ React.createElement(
+      )), /* @__PURE__ */ React.createElement("span", { className: "inline-flex items-center gap-1.5" }, /* @__PURE__ */ React.createElement("span", { className: "text-text-faint" }, "Zoom"), /* @__PURE__ */ React.createElement("button", { className: "btn btn-sm", "aria-label": "Zoom out", title: "Zoom out", onClick: () => zoomStep(1 / 1.25) }, "\u2212"), /* @__PURE__ */ React.createElement("span", { className: "mono w-[42px] text-center" }, `${Math.round(zoom * 100)}%`), /* @__PURE__ */ React.createElement("button", { className: "btn btn-sm", "aria-label": "Zoom in", title: "Zoom in", onClick: () => zoomStep(1.25) }, "+"), /* @__PURE__ */ React.createElement(
         "button",
         {
           className: fitMode ? "btn btn-sm btn-primary" : "btn btn-sm",
@@ -1238,10 +1251,11 @@ function register(platform2) {
           onClick: autoWindow
         },
         "Auto"
-      )), /* @__PURE__ */ React.createElement("span", { className: "flex-1" }), (expanded || rootWidth >= 1400) && /* @__PURE__ */ React.createElement("span", { className: "text-text-faint whitespace-nowrap" }, grayscaleDrag ? "drag = level/window \xB7 shift-drag = pan \xB7 wheel = zoom" : "drag = pan \xB7 wheel = zoom"), !expanded && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(
+      )), /* @__PURE__ */ React.createElement("span", { className: "flex-1" }), (expanded || rootWidth >= 1400) && /* @__PURE__ */ React.createElement("span", { className: "text-text-faint whitespace-nowrap" }, grayscaleDrag ? "drag = level/window \xB7 shift-drag = pan \xB7 wheel = zoom \xB7 Shift+arrows = pan" : "drag = pan \xB7 wheel = zoom \xB7 Shift+arrows = pan"), !expanded && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(
         "button",
         {
           className: "btn btn-sm",
+          ref: fullScreenButton,
           title: "Open full screen",
           onClick: () => setExpanded(true)
         },
@@ -1296,6 +1310,7 @@ function register(platform2) {
       "div",
       {
         ref: rootRef,
+        "aria-label": title,
         className: rootCls,
         tabIndex: 0,
         onKeyDown,

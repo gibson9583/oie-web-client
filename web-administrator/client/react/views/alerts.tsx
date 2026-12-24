@@ -1,3 +1,4 @@
+import { checkTask } from '../../core/authorization.js';
 import { describeTargets } from '../action-targets.js';
 /*
  * Alerts list (React port of the list half of views/alerts.js). Multi-select
@@ -334,12 +335,13 @@ export function AlertsList() {
     };
 
     const options = useRef({
+        label: 'Alerts',
         selectable: 'multi',
         rowKey: (a: any) => a.id,
         emptyText: 'No alerts',
         columnsMenu: true,
         columnsMenuKey: 'webadmin-cols-alerts',
-        onActivate: (a: any) => router.navigate(`/alerts/${a.id}/edit`),
+        onActivate: (a: any) => { if (checkTask('alert', 'doEditAlert')) router.navigate(`/alerts/${a.id}/edit`); },
         onSelect: (rows: any) => setSel(rows),
         onContextMenu: openMenu
     }).current;

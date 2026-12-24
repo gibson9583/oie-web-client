@@ -1,0 +1,225 @@
+import type { Request } from '@playwright/test';
+import { test, expect } from './base.js';
+import { mockEngine } from './mock.js';
+import { command, tabTo } from './keyboard-helpers.js';
+
+test('Users, Alerts and Extensions keep operation targets separate from focus', async ({ page }) => {
+    const mutations: string[] = [];
+    page.on('request', r => {
+        const path = new URL(r.url()).pathname;
+        if (/^\/api\/(users|alerts|extensions)\b/.test(path) && r.method() !== 'GET') mutations.push(path);
+    });
+    await mockEngine(page, {
+        'GET /extensions/connectors': { map: { entry: [
+            { string: 'File Reader', connectorMetaData: { name: 'File Reader', author: 'OIE', pluginVersion: '4.6.0' } }
+        ] } },
+        'GET /extensions/plugins': { map: { entry: [
+            { string: 'Data Pruner', pluginMetaData: { name: 'Data Pruner', author: 'OIE', pluginVersion: '4.6.0' } }
+        ] } },
+        'GET /extensions/*/enabled': 'true'
+    });
+    await page.goto('/');
+    await expect(page.getByText('Demo Started', { exact: true }).first()).toBeVisible({ timeout: 15000 });
+    await command(page, '/Users');
+    const users = page.getByRole('table', { name: 'Users' });
+    await expect(users.getByRole('cell', { name: 'operator', exact: true })).toBeVisible();
+    await command(page, 'Focus results');
+    const first = users.locator('tbody > tr').first();
+    await expect(first).toBeFocused();
+    await page.keyboard.press('Space');
+    await page.keyboard.press('End');
+    const last = users.locator('tbody > tr').last();
+    await expect(last).toBeFocused();
+    await expect(first).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('F2');
+    await expect(last.getByRole('button', { name: 'Row actions' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(last).toBeFocused();
+    await page.keyboard.down('Enter');
+    const dialog = page.getByRole('dialog', { name: /Edit User/ });
+    await expect(dialog).toBeVisible();
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Control+k');
+    await expect(page.locator('.cmdk')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(last).toBeFocused();
+    await command(page, '/Alerts');
+    const alerts = page.getByRole('table', { name: 'Alerts' });
+    await expect(alerts).toBeVisible();
+    await command(page, 'Focus results');
+    await expect(alerts.locator('tbody tr').first()).toBeFocused();
+    await page.keyboard.press('Space');
+    await page.keyboard.press('Shift+ArrowDown');
+    await expect(alerts.locator('tr[aria-selected=true]')).toHaveCount(2);
+    await page.keyboard.press('Home');
+    await expect(alerts.locator('tr[aria-selected=true]')).toHaveCount(2);
+    await page.keyboard.press('Shift+F10');
+    await expect(page.getByRole('menuitem', { name: 'Refresh' })).toBeFocused();
+    await expect(page.getByRole('menuitem', { name: 'Edit Alert' })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await command(page, '/Extensions');
+    const conn = page.getByRole('table', { name: 'Connectors' }).locator('tbody tr');
+    const plug = page.getByRole('table', { name: 'Plugins', exact: true }).locator('tbody tr');
+    await expect(conn).toContainText('File Reader');
+    await command(page, 'Focus results');
+    await expect(conn).toBeFocused();
+    await page.keyboard.press('Space');
+    await expect(conn).toHaveAttribute('aria-selected', 'true');
+    await tabTo(page, plug);
+    await page.keyboard.press('Enter');
+    await expect(plug).toHaveAttribute('aria-selected', 'true');
+    await expect(conn).toHaveAttribute('aria-selected', 'false');
+    await expect(page.getByRole('button', { name: 'Disable', exact: true })).toBeVisible();
+    expect(mutations).toEqual([]);
+});
+
+test('configuration map uses row actions and saves the active tab once', async ({ page }) => {
+    const saves: Request[] = [];
+    await mockEngine(page, {
+        'GET /server/configurationMap': { map: { entry: [
+            { string: 'demo.key', 'com.mirth.connect.util.ConfigurationProperty': { value: 'original', comment: '' } }
+        ] } },
+        'PUT /server/configurationMap': (request: Request) => { saves.push(request); return ''; }
+    });
+    await page.goto('/');
+    await expect(page.getByText('Demo Started', { exact: true }).first()).toBeVisible({ timeout: 15000 });
+    await command(page, '/Settings');
+    const server = page.getByRole('tab', { name: 'Server', exact: true });
+    await tabTo(page, server);
+    for (const tab of ['Administrator', 'Tags', 'Configuration Map']) {
+        await page.keyboard.press('ArrowRight');
+        await expect(page.getByRole('tab', { name: tab, exact: true })).toHaveAttribute('aria-selected', 'true');
+    }
+    const row = page.locator('main table.dt tbody tr').first();
+    await expect(row.getByLabel('Key', { exact: true })).toHaveValue('demo.key');
+    await tabTo(page, row);
+    await page.keyboard.press('Shift+F10');
+    await expect(page.getByRole('menuitem', { name: 'Edit Value' })).toBeFocused();
+    await expect(page.getByRole('menuitem', { name: 'Insert Row Above' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(row).toBeFocused();
+    await page.keyboard.press('F2');
+    await expect(row.getByLabel('Key', { exact: true })).toBeFocused();
+    await tabTo(page, row.getByLabel('Comment', { exact: true }));
+    await page.keyboard.type('keyboard edit');
+    await page.keyboard.press('Control+s');
+    await expect.poll(() => saves.length).toBe(1);
+    expect(saves[0].postData()).toContain('keyboard edit');
+    expect(saves[0].postData()).toContain('demo.key');
+    await expect(page.locator('.content-row')).not.toHaveAttribute('inert');
+});
+
+test('dashboard dock keyboard resizing and server log inspection', async ({ page }) => {
+    await mockEngine(page, {
+        'GET /extensions/serverlog': { serverLogItem: [2, 1].map(id => ({
+            id: String(id), level: 'INFO', message: 'Log item ' + id, date: { time: 1700000000000 + id }
+        })) }
+    });
+    await page.goto('/');
+    const log = page.locator('table.server-log');
+    await expect(log).toBeVisible({ timeout: 15000 });
+    await command(page, 'Focus filters');
+    await expect(page.locator('[data-region="filter"] :focus')).toHaveCount(1);
+    const split = page.getByRole('separator', { name: 'Dashboard details' });
+    await tabTo(page, split);
+    const height = Number(await split.getAttribute('aria-valuenow'));
+    await page.keyboard.press('ArrowUp');
+    await expect(split).toHaveAttribute('aria-valuenow', String(height + 16));
+    const timestamp = log.getByRole('columnheader', { name: 'Timestamp' });
+    await tabTo(page, timestamp);
+    await page.keyboard.press('Enter');
+    await expect(timestamp).toHaveAttribute('aria-sort', 'ascending');
+    const rows = log.locator('tbody tr');
+    await tabTo(page, log.locator('tbody tr[tabindex="0"]'));
+    await page.keyboard.press('Home');
+    await expect(rows.first()).toBeFocused();
+    await page.keyboard.press('End');
+    await expect(rows.last()).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog', { name: 'Server Log Entry' })).toContainText('Log item 2');
+    await page.keyboard.press('Escape');
+    await expect(rows.last()).toBeFocused();
+});
+
+test('a registered Settings panel keeps its own keys and permits Tab out in both directions', async ({ page }) => {
+    await mockEngine(page, { 'GET /webplugins': [] });
+    await page.route('**/webadmin/plugins.json', route => route.fulfill({ json: [
+        { id: 'keyboard-panel', entry: '/plugins/keyboard-panel/entry.js' }
+    ] }));
+    await page.route('**/plugins/keyboard-panel/entry.js*', route => route.fulfill({
+        contentType: 'application/javascript', body: `export function register(p) {
+            p.registerSettingsPanel({ label: 'Keyboard Panel', component() {
+                const [value, setValue] = p.React.useState('');
+                return p.React.createElement('input', { 'aria-label': 'Panel value', value,
+                    onChange: e => setValue(e.target.value),
+                    onKeyDown: e => {
+                        if (e.ctrlKey && e.key === 'k') {
+                            e.preventDefault();
+                            setValue('handled by panel');
+                            p.ui.toast('Panel command received', 'info', 60000);
+                        }
+                    }
+                });
+            } });
+        }`
+    }));
+    await page.goto('/');
+    await expect(page.getByText('Demo Started', { exact: true }).first()).toBeVisible();
+    await command(page, 'Settings: Keyboard Panel');
+    const tab = page.getByRole('tab', { name: 'Keyboard Panel' });
+    const input = page.getByRole('textbox', { name: 'Panel value' });
+    await expect(tab).toHaveAttribute('aria-selected', 'true');
+    await tabTo(page, input);
+    await page.keyboard.press('Control+k');
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue('handled by panel');
+    await expect(page.locator('.cmdk')).toHaveCount(0);
+    await tabTo(page, tab, true);
+    await tabTo(page, input);
+    // The plugin is last in main. Verify forward exit to the host's
+    // notification without depending on how the browser wraps at the end.
+    const notification = page.locator('.toast').filter({ hasText: 'Panel command received' });
+    await tabTo(page, notification);
+    await page.keyboard.press('Escape');
+    await expect(notification).toHaveCount(0);
+});
+
+test('customize moves groups and items by menu and keeps the task toggle reachable', async ({ page }) => {
+    await mockEngine(page);
+    await page.goto('/');
+    await expect(page.getByText('Demo Started', { exact: true }).first()).toBeVisible();
+    await command(page, 'Focus tasks');
+    const hide = page.getByRole('button', { name: 'Hide the task pane' });
+    await tabTo(page, hide);
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('button', { name: 'Show Tasks' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(hide).toBeFocused();
+    await command(page, 'Customize navigation');
+    const sections = page.locator('[data-nav-group]');
+    const first = sections.first();
+    await expect(first).toHaveAttribute('data-nav-group', 'Monitor');
+    await command(page, 'Focus navigation');
+    const group = page.getByRole('button', { name: 'Actions for group Monitor' });
+    await tabTo(page, group);
+    await page.keyboard.press('Enter');
+    const moveDown = page.getByRole('menuitem', { name: 'Move down' });
+    await expect(moveDown).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(sections.nth(1)).toHaveAttribute('data-nav-group', 'Monitor');
+    const dashboard = page.locator('[data-nav-item=dashboard]');
+    await tabTo(page, dashboard);
+    await page.keyboard.press('Shift+F10');
+    await expect(page.getByRole('menuitem', { name: 'Move up' })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(moveDown).toBeFocused();
+    await page.keyboard.press('Enter');
+    const monitor = page.locator('.rail-pane').filter({ has: group });
+    await expect(monitor.locator('[data-nav-item]').nth(1)).toHaveAttribute('data-nav-item', 'dashboard');
+    await expect(dashboard).toBeFocused();
+    await page.keyboard.press('Alt+ArrowUp');
+    await expect(monitor.locator('[data-nav-item]').first()).toHaveAttribute('data-nav-item', 'dashboard');
+    await expect(dashboard).toBeFocused();
+});

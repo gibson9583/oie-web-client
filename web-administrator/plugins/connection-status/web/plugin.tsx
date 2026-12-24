@@ -1,3 +1,4 @@
+import { sortableHeader } from '/core/editor-rows.js';
 /*
  * Connection Status — web admin plugin (React).
  *
@@ -170,12 +171,12 @@ export function register(platform: Platform) {
                 <table className="dt">
                     <thead>
                         <tr>
-                            <th className="sortable" style={{ cursor: 'pointer' }} onClick={() => toggleSort('logId')}>Id<span className="sort-arrow">{arrow('logId')}</span></th>
-                            <th className="sortable" style={{ cursor: 'pointer' }} onClick={() => toggleSort('dateAdded')}>Timestamp<span className="sort-arrow">{arrow('dateAdded')}</span></th>
-                            <th className="sortable" style={{ cursor: 'pointer' }} onClick={() => toggleSort('channelName')}>Channel<span className="sort-arrow">{arrow('channelName')}</span></th>
-                            <th className="sortable" style={{ cursor: 'pointer' }} onClick={() => toggleSort('connectorType')}>Connector<span className="sort-arrow">{arrow('connectorType')}</span></th>
-                            <th className="sortable" style={{ cursor: 'pointer' }} onClick={() => toggleSort('eventState')}>Event<span className="sort-arrow">{arrow('eventState')}</span></th>
-                            <th className="sortable" style={{ cursor: 'pointer' }} onClick={() => toggleSort('information')}>Information<span className="sort-arrow">{arrow('information')}</span></th>
+                            <th className="sortable" style={{ cursor: 'pointer' }} {...sortableHeader('logId', sort, toggleSort)}>Id<span className="sort-arrow" aria-hidden="true">{arrow('logId')}</span></th>
+                            <th className="sortable" style={{ cursor: 'pointer' }} {...sortableHeader('dateAdded', sort, toggleSort)}>Timestamp<span className="sort-arrow" aria-hidden="true">{arrow('dateAdded')}</span></th>
+                            <th className="sortable" style={{ cursor: 'pointer' }} {...sortableHeader('channelName', sort, toggleSort)}>Channel<span className="sort-arrow" aria-hidden="true">{arrow('channelName')}</span></th>
+                            <th className="sortable" style={{ cursor: 'pointer' }} {...sortableHeader('connectorType', sort, toggleSort)}>Connector<span className="sort-arrow" aria-hidden="true">{arrow('connectorType')}</span></th>
+                            <th className="sortable" style={{ cursor: 'pointer' }} {...sortableHeader('eventState', sort, toggleSort)}>Event<span className="sort-arrow" aria-hidden="true">{arrow('eventState')}</span></th>
+                            <th className="sortable" style={{ cursor: 'pointer' }} {...sortableHeader('information', sort, toggleSort)}>Information<span className="sort-arrow" aria-hidden="true">{arrow('information')}</span></th>
                         </tr>
                     </thead>
                     <tbody>

@@ -17,6 +17,27 @@ use the minimum access required by your role.
 Explicit PHI-oriented searches and message access can be audited by the engine.
 Use narrow criteria to reduce both result size and exposure.
 
+## Inspect consecutive messages with the keyboard
+
+1. Open **Messages** from the channel, choose **Source** alone in the
+   connector filter and run **Search**. You can press **Ctrl+Enter** or
+   **⌘Enter** in the filters.
+2. Tab into the results or use **Focus results** in the command palette.
+   Press **Enter** to inspect the focused row. **Down** and **Up** now
+   show each adjacent record while focus stays in the list. With more than
+   one row selected, the arrows preserve the batch. Press **Enter** on one
+   row to resume inspection.
+3. To include destinations, change the connector filter and search again.
+   Use **Right** to expand a source and **Down** to inspect the displayed
+   destinations in order. **Left** returns to the parent or collapses it.
+4. Check the message and connector shown in the detail pane. If loading
+   fails, press **Enter** on that row to retry. Use **Focus details** or
+   Tab to reach the content tabs, mappings and attachments. From a detail
+   control outside a text field, **Escape** returns to the result row
+   after any open menu or dialog is dismissed.
+5. Use the in-app return action to go back to the originating list.
+   Verify the selected channel before choosing an editor or task.
+
 ## Detail pane
 
 Select a source or destination row to load its content tabs. Depending on the

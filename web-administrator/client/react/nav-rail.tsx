@@ -32,6 +32,7 @@ import {
     withNewGroup, withoutGroup
 } from '../core/nav-layout.js';
 import { Icon, useRouteChange, useStoreKey } from './bridges.jsx';
+import { menuKey, rowPoint } from '../core/row-navigation.js';
 import { RailPane } from './ui.jsx';
 
 /* 'Engine' was the single catch-all group before Monitor/Design/Manage, and
@@ -164,43 +165,64 @@ export function NavRail({ collapsed, onPeek, onLogout }: any) {
         onDragEnd();
     };
 
-    /* ---- keyboard: Alt+Up/Down moves an item, hopping groups at the edges ---- */
-    const onBodyKeyDown = (e: any) => {
-        if (!editing || !e.altKey) return;
-        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
-        const el = e.target.closest('[data-nav-item]');
-        if (!el) return;
-        const id = el.dataset.navItem;
-        let gi = -1, ii = -1;
-        groups.forEach((g: any, x: any) => g.items.forEach((it: any, y: any) => { if (it.id === id) { gi = x; ii = y; } }));
-        if (gi < 0) return;
-        e.preventDefault();
-        const g = groups[gi];
-        if (e.key === 'ArrowUp') {
-            if (ii > 0) move(id, g.id, ii - 1);
-            else if (gi > 0) move(id, groups[gi - 1].id, Number.MAX_SAFE_INTEGER);
-        } else if (ii < g.items.length - 1) move(id, g.id, ii + 1);
-        else if (gi < groups.length - 1) move(id, groups[gi + 1].id, 0);
-        /* Focus follows the row across the re-render — but must never STEAL it.
-           An in-group reorder keeps the same DOM node (React re-keys in place), so
-           focus is already correct and re-applying it would yank the caret back
-           after the user has moved on. Only restore when the row was remounted
-           into another group and focus was dropped to nothing. */
+    function restoreRailFocus(group: any, item?: any) {
+        const selector = item ? `[data-nav-item="${cssEscape(item.id)}"]`
+            : `[data-nav-group="${cssEscape(group.id)}"] .pane-title`;
         requestAnimationFrame(() => {
-            const root = bodyRef.current;
-            if (!root) return;
-            const active = document.activeElement;
-            if (active && active.closest && active.closest('[data-nav-item]')) return;
-            const again = root.querySelector(`[data-nav-item="${cssEscape(id)}"]`);
-            if (again) again.focus();
+            if (document.activeElement === document.body) bodyRef.current?.querySelector(selector)?.focus();
         });
+    }
+
+    // Navigation items can cross group boundaries. Use one calculation for
+    // the keys and the move commands, including empty groups.
+    function movement(group: any, item: any, delta: -1 | 1) {
+        const gi = groups.indexOf(group);
+        const adjacent = groups[gi + delta];
+        if (!item) return adjacent && (() => {
+            apply(withMovedGroup(layout, groups, group.id, gi + delta));
+            restoreRailFocus(group);
+        });
+        const index = group.items.indexOf(item) + delta;
+        const inside = index >= 0 && index < group.items.length;
+        const destination = inside ? group : adjacent;
+        if (!destination) return;
+        return () => {
+            move(item.id, destination.id, inside ? index : delta === 1 ? 0 : Number.MAX_SAFE_INTEGER);
+            restoreRailFocus(group, item);
+        };
+    }
+
+    const onBodyKeyDown = (e: any) => {
+        const key: KeyboardEvent = e.nativeEvent;
+        if (key.defaultPrevented || key.isComposing || key.keyCode === 229 || key.getModifierState('AltGraph')
+            || key.repeat || e.target.matches('input')) return;
+        const button = e.target.closest('[data-nav-item]');
+        const header = e.target.closest('[data-nav-group]');
+        const group = groups.find((g: any) => g.id === header?.dataset.navGroup
+            || g.items.some((i: any) => i.id === button?.dataset.navItem));
+        if (!group) return;
+        const item = group.items.find((i: any) => i.id === button?.dataset.navItem);
+        if (menuKey(key)) {
+            e.preventDefault();
+            openMenu(rowPoint(e.target), { group, item });
+        } else if (editing && key.altKey && !key.shiftKey && !key.ctrlKey && !key.metaKey
+            && (key.key === 'ArrowUp' || key.key === 'ArrowDown')) {
+            const run = movement(group, item, key.key === 'ArrowUp' ? -1 : 1);
+            if (run) { e.preventDefault(); run(); }
+        }
     };
 
     /* ---- right-click: the shortcut entry point ---- */
     const openMenu = (e: any, { item, group }: any = {}) => {
-        e.preventDefault();
-        e.stopPropagation();
+        e.preventDefault?.();
+        e.stopPropagation?.();
         const entries: any[] = [];
+        if (editing && group) {
+            const up = movement(group, item, -1);
+            const down = movement(group, item, 1);
+            entries.push({ label: 'Move up', disabled: !up, onClick: up },
+                { label: 'Move down', disabled: !down, onClick: down }, '-');
+        }
         if (item) {
             entries.push({
                 label: item.hidden ? `Show “${item.label}”` : `Hide “${item.label}”`,
@@ -266,6 +288,8 @@ export function NavRail({ collapsed, onPeek, onLogout }: any) {
                         className={dropHint && dropHint.kind === 'group' && dropHint.id === group.id ? 'rail-drop-into' : undefined}
                         headerExtra={editing ? (
                             <span className="rail-pane-tools">
+                                <button type="button" className="rail-tool" aria-label={`Actions for group ${group.label}`}
+                                    aria-haspopup="menu" onClick={e => openMenu(rowPoint(e.currentTarget), { group })}>⋯</button>
                                 {group.custom ? (
                                     <button type="button" className="rail-tool" title="Delete group"
                                         aria-label={`Delete group ${group.label}`}
@@ -284,8 +308,12 @@ export function NavRail({ collapsed, onPeek, onLogout }: any) {
                                 onClick={(e: any) => e.stopPropagation()}
                                 onKeyDown={(e: any) => {
                                     e.stopPropagation();
+                                    if (e.nativeEvent.isComposing || e.repeat) return;
                                     if (e.key === 'Enter') renameGroup(group.id, e.currentTarget.value);
                                     else if (e.key === 'Escape') setRenamingGroup(null);
+                                    else return;
+                                    e.preventDefault();
+                                    restoreRailFocus(group);
                                 }}
                                 onBlur={(e: any) => renameGroup(group.id, e.currentTarget.value)} />
                         ) : undefined}
@@ -308,8 +336,12 @@ export function NavRail({ collapsed, onPeek, onLogout }: any) {
                                             aria-label="Item name"
                                             onKeyDown={(e: any) => {
                                                 e.stopPropagation();
+                                                if (e.nativeEvent.isComposing || e.repeat) return;
                                                 if (e.key === 'Enter') renameItem(item, e.currentTarget.value);
                                                 else if (e.key === 'Escape') setRenamingItem(null);
+                                                else return;
+                                                e.preventDefault();
+                                                restoreRailFocus(group, item);
                                             }}
                                             onBlur={(e: any) => renameItem(item, e.currentTarget.value)} />
                                     </span>
@@ -318,7 +350,7 @@ export function NavRail({ collapsed, onPeek, onLogout }: any) {
                             return (
                                 <span key={item.id} className="rail-row">
                                     <button type="button"
-                                        data-nav-item={item.id}
+                                        data-nav-item={item.id} aria-current={active ? 'page' : undefined} aria-label={item.label}
                                         className={'rail-item' + (active ? ' active' : '') +
                                             (item.hidden ? ' rail-hidden' : '') +
                                             (hint ? ' rail-drop-' + hint : '')}
@@ -338,6 +370,9 @@ export function NavRail({ collapsed, onPeek, onLogout }: any) {
                                         <span className="rail-label">{item.label}</span>
                                     </button>
                                     {editing ? (
+                                        <>
+                                        <button type="button" className="rail-tool" aria-label={`Actions for ${item.label}`}
+                                            aria-haspopup="menu" onClick={e => openMenu(rowPoint(e.currentTarget), { item, group })}>⋯</button>
                                         <button type="button" className="rail-eye"
                                             title={`${item.hidden ? 'Show' : 'Hide'} ${item.label}`}
                                             aria-label={`${item.hidden ? 'Show' : 'Hide'} ${item.label}`}
@@ -345,6 +380,7 @@ export function NavRail({ collapsed, onPeek, onLogout }: any) {
                                             onClick={(e: any) => { e.stopPropagation(); toggleHidden(item); }}>
                                             <Icon name={item.hidden ? 'eyeOff' : 'eye'} size={14} />
                                         </button>
+                                        </>
                                     ) : null}
                                 </span>
                             );

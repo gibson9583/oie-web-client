@@ -33,6 +33,8 @@ import { registerLoginAuthenticators } from './login-authenticators.js';
 import { hasUnsavedWork } from '../core/unsaved.js';
 import { purgeChannelDrafts } from '../core/channel-draft.js';
 import { queryClient } from './queries';
+import { guardActivation, showShortcuts } from './shortcuts.js';
+import { closeContextMenu } from '../core/ui.js';
 import { resetPaneCollapsed } from './ui';
 import { disposeDetachedMonaco } from '../core/monaco.js';
 import { invalidate as invalidateCompletions, clearActiveScope } from '../core/script-completions.js';
@@ -510,14 +512,19 @@ function TopBar({ user, onLogout, serverInfo, ready }: any) {
     const railCollapsed = useStoreKey('railCollapsed');
     return (
         <header className="topbar">
-            <button className="icon-btn rail-toggle"
+            <button className="icon-btn rail-toggle" aria-expanded={!railCollapsed} aria-controls="navigation"
                 title={railCollapsed ? 'Show navigation' : 'Hide navigation'}
-                onClick={() => store.setRailCollapsed(!railCollapsed)}>
+                onClick={() => {
+                    store.setRailCollapsed(!railCollapsed);
+                    if (railCollapsed && matchMedia('(max-width: 768px)').matches) {
+                        requestAnimationFrame(() => document.querySelector<HTMLElement>('.rail [data-nav-item]')?.focus());
+                    }
+                }}>
                 {/* Plain hamburger when collapsed ("open it"), fold/collapse glyph when expanded.
                     size=24 sets the svg attr; `.topbar .rail-toggle svg` reinforces via CSS. */}
                 <Icon name={railCollapsed ? 'menu' : 'menuOpen'} size={24} />
             </button>
-            <div className="view-title">{title}</div>
+            <div id="screen-title" className="view-title" role="heading" aria-level={1}>{title}</div>
             <div className="topbar-spacer" />
             <ServerChip info={serverInfo} />
             <button className="btn tz-toggle"
@@ -528,6 +535,8 @@ function TopBar({ user, onLogout, serverInfo, ready }: any) {
             <button className="icon-btn" title="Toggle light/dark mode" onClick={toggle}>
                 <Icon name={theme === 'light' ? 'moon' : 'sun'} />
             </button>
+            <button type="button" className="icon-btn" title="Keyboard shortcuts" aria-label="Keyboard shortcuts"
+                onClick={showShortcuts}>?</button>
             <UserMenu user={user} onLogout={onLogout} ready={ready} />
         </header>
     );
@@ -642,6 +651,7 @@ function UserMenu({ user, onLogout, ready }: any) {
                     })}
                     <DropdownMenu.Separator className="ctx-sep" />
                     {engineChoiceAvailable(config) && item('Switch Engine', 'link', () => switchEngine(onLogout))}
+                    {ready && item('Command palette', 'search', () => window.dispatchEvent(new Event('webadmin:palette')))}
                     {item('Sign out', 'logout', () => onLogout())}
                 </DropdownMenu.Content>
             </DropdownMenu.Portal>
@@ -805,6 +815,11 @@ function AppShell({ user, onLogout }: any) {
         const close = (e: any) => {
             const path = e?.detail?.path ?? null;
             const navigated = lastPath !== null && path !== lastPath;
+            const main = outletRef.current;
+            if (main && !document.querySelector('[role=dialog][data-state=open],[role=menu][data-state=open]')
+                && !main.contains(document.activeElement) && (navigated || document.activeElement === document.body)) {
+                main.focus({ preventScroll: true });
+            }
             lastPath = path;
             if (navigated && window.matchMedia && window.matchMedia('(max-width: 768px)').matches) {
                 store.setState('railCollapsed', true);
@@ -816,7 +831,17 @@ function AppShell({ user, onLogout }: any) {
 
     return (
         <div className={'shell' + (railCollapsed ? ' rail-collapsed' : '')}>
-            <aside className="rail">
+            <a href="#main-content" className="skip-main" onClick={event => {
+                event.preventDefault();
+                outletRef.current?.focus();
+            }}>Skip to main content</a>
+            <aside id="navigation" className="rail" data-region="navigation" aria-label="Navigation"
+                onBlur={event => {
+                    if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)
+                        && !event.relatedTarget.closest('[role=dialog],[role=menu]') && matchMedia('(max-width: 768px)').matches) {
+                        store.setState('railCollapsed', true);
+                    }
+                }}>
                 <div className="rail-brand">
                     {!railCollapsed && (
                         <picture className="block w-full">
@@ -851,8 +876,8 @@ function AppShell({ user, onLogout }: any) {
                     the nav no longer moves when tasks change. Stays empty (and
                     collapsed away by CSS) for views that declare no tasks. */}
                 <div className="content-row">
-                    <div className="view-tasks" ref={reactTasksRef} />
-                    <main ref={outletRef} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+                    <div className="view-tasks" data-region="tasks" ref={reactTasksRef} />
+                    <main id="main-content" tabIndex={-1} aria-labelledby="screen-title" ref={outletRef} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
                         {bootError && <div className="panel" role="alert">
                             <div className="panel-header">Unable to load access controls</div>
                             <div className="panel-body">
@@ -921,7 +946,11 @@ export function App() {
     // Bundled MFA/extended-login authenticators register pre-login (see
     // login-authenticators.js) — the login screen may need them before any
     // session or engine-served plugin exists.
-    useEffect(() => { registerLoginAuthenticators(); }, []);
+    useEffect(() => {
+        registerLoginAuthenticators();
+        window.addEventListener('keydown', guardActivation, true);
+        return () => window.removeEventListener('keydown', guardActivation, true);
+    }, []);
 
     useEffect(() => {
         purgeChannelDrafts();
@@ -1053,6 +1082,7 @@ export function App() {
         store.setState('editorSave', null);
         discardEngineResponses();
         router.setOutlet(null);
+        closeContextMenu({ restore: false });
         closeSessionDialogs();
         purgeChannelDrafts();
         queryClient.clear();

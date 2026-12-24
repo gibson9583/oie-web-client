@@ -1,3 +1,7 @@
+import { splitter } from '../../core/resize.js';
+import { editKey, editorRows } from '../../core/editor-rows.js';
+import { rowPoint } from '../../core/row-navigation.js';
+import { actionList as bindActionList } from '../../core/action-list.js';
 import { ElementType, isElementEnabled } from '../../core/element-types.js';
 import { isNewChannelDraft, loadChannelForEdit } from '../../core/channel-save.js';
 import { loadErrorMessage } from '../load-error.js';
@@ -194,7 +198,8 @@ type AccessorText = (event: DragEvent) => string;
 type AccessorDrag = { getText: AccessorText; addToGrid?: (event: DragEvent) => void };
 type AccessorDragRef = { current: AccessorDrag | null };
 
-function treeDragModifier(event: DragEvent) {
+type AccessorTarget = Pick<DragEvent, 'target' | 'ctrlKey' | 'metaKey' | 'altKey'>;
+function treeDragModifier(event: AccessorTarget) {
     return event.ctrlKey || event.altKey || (event.metaKey && /Mac/.test(navigator.platform));
 }
 
@@ -246,35 +251,39 @@ function makeAccessorDrop(dragRef: AccessorDragRef, canEdit: () => boolean) {
         if (!canEdit()) return;
         const token = resolve ? resolve.getText(e) : e.dataTransfer?.getData(ACCESSOR_FLAVOR) || e.dataTransfer?.getData('text/plain');
         if (!token) return;
-        if (editor.monaco) {
-            const inst = editor.monaco;
-            let pos = inst.getPosition();
-            if (inst.getTargetAtClientPoint) {
-                const tgt = inst.getTargetAtClientPoint(e.clientX, e.clientY);
-                if (tgt && tgt.position) pos = tgt.position;
-            }
-            const Range = (window as any).monaco.Range;
-            inst.executeEdits('message-tree', [{
-                range: new Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column),
-                text: token, forceMoveMarkers: true
-            }]);
-            inst.focus();
-        } else if (editor.el) {
-            const t = editor.el;
-            const start = (t as any).selectionStart ?? (t as any).value.length;
-            const end = (t as any).selectionEnd ?? start;
-            const next = (t as any).value.slice(0, start) + token + (t as any).value.slice(end);
-            // React-controlled fields wrap the instance `value` setter with a
-            // change tracker that dedupes the dispatched event; write through
-            // the native prototype setter so the tracker sees the change and
-            // the field's onChange (which owns the model write) actually fires.
-            const proto = t.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-            Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(t, next);
-            (t as any).selectionStart = (t as any).selectionEnd = start + token.length;
-            t.dispatchEvent(new Event('input', { bubbles: true }));
-            (t as any).focus();
-        }
+        insertAccessor(editor, token, e);
     };
+}
+
+function insertAccessor(editor: NonNullable<ReturnType<typeof resolveEditorAt>>, token: string, e?: DragEvent) {
+    if (editor.monaco) {
+        const inst = editor.monaco;
+        let pos = inst.getPosition();
+        if (e && inst.getTargetAtClientPoint) {
+            const tgt = inst.getTargetAtClientPoint(e.clientX, e.clientY);
+            if (tgt && tgt.position) pos = tgt.position;
+        }
+        const Range = (window as any).monaco.Range;
+        inst.executeEdits('message-tree', [{
+            range: new Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column),
+            text: token, forceMoveMarkers: true
+        }]);
+        inst.focus();
+    } else if (editor.el) {
+        const t = editor.el;
+        const start = (t as any).selectionStart ?? (t as any).value.length;
+        const end = (t as any).selectionEnd ?? start;
+        const next = (t as any).value.slice(0, start) + token + (t as any).value.slice(end);
+        // React-controlled fields wrap the instance `value` setter with a
+        // change tracker that dedupes the dispatched event; write through
+        // the native prototype setter so the tracker sees the change and
+        // the field's onChange (which owns the model write) actually fires.
+        const proto = t.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(t, next);
+        (t as any).selectionStart = (t as any).selectionEnd = start + token.length;
+        t.dispatchEvent(new Event('input', { bubbles: true }));
+        (t as any).focus();
+    }
 }
 
 // Shared dragstart props for accessor sources (reference rows, tree nodes).
@@ -375,12 +384,13 @@ function elementNameOf(isFilter: any, el: any) {
     return el.name || (def ? def.label : oie.elementTypeLabel(el.__type));
 }
 
-/* One grid row. Module-scope with a stable key (the path string) so re-renders
+/* One grid row. Module-scope with a model key so re-renders
    from per-keystroke commits never remount the inline inputs (focus survives).
    Clicks on the inline controls stay off the row handler so editing never
    changes the selection (Swing parity: select via the other cells). */
-function GridRow({ el, path, depth, parentEnabled, isFilter, selected, typeOptions, onSelect, onCommit, onChangeType }: any) {
+function GridRow({ el, path, depth, parentEnabled, isFilter, selected, typeOptions, onSelect, onCommit, onChangeType, canEdit, onMenu }: any) {
     const idx = path[path.length - 1];
+    const label = (isFilter ? 'Rule ' : 'Step ') + path.join('-');
     const def = typeDefFor(isFilter, el.__type);
     const readOnlyName = def?.nameEditable === false;
     const stop = (e: any) => e.stopPropagation();
@@ -389,16 +399,17 @@ function GridRow({ el, path, depth, parentEnabled, isFilter, selected, typeOptio
         : [{ value: el.__type, label: oie.elementTypeLabel(el.__type) }, ...typeOptions];
     return (
         <tr className={'cursor-pointer' + (selected ? ' selected' : '')} data-path={path.join('.')}
+            aria-level={depth + 1} aria-selected={selected} aria-keyshortcuts="F2 Shift+F10"
             onClick={() => onSelect(path)}>
             <td className="text-center">
-                <input type="checkbox" checked={isElementEnabled(el)} disabled={!parentEnabled} onClick={stop}
+                <input type="checkbox" aria-label={`Enable ${label}`} checked={isElementEnabled(el)} disabled={!parentEnabled || !canEdit} onClick={stop}
                     onChange={(e: any) => { el.enabled = e.target.checked; onCommit(); }} />
             </td>
             <td className="num">{path.join('-')}</td>
             {isFilter && (
                 <td>
                     {idx === 0 ? '' : (
-                        <select className="w-[63px]" value={el.operator === 'OR' ? 'OR' : 'AND'}
+                        <select aria-label={`${label} operator`} disabled={!canEdit} className="w-[63px]" value={el.operator === 'OR' ? 'OR' : 'AND'}
                             onClick={stop} onMouseDown={stop}
                             onChange={(e: any) => { el.operator = e.target.value; onCommit(); }}>
                             <option value="AND">AND</option>
@@ -408,7 +419,7 @@ function GridRow({ el, path, depth, parentEnabled, isFilter, selected, typeOptio
                 </td>
             )}
             <td>
-                <input className="grid-name" type="text" readOnly={readOnlyName} value={el.name || ''}
+                <input className="grid-name" aria-label={`${label} name`} type="text" readOnly={readOnlyName || !canEdit} value={el.name || ''}
                     placeholder={def ? def.label : oie.elementTypeLabel(el.__type)}
                     style={{ marginLeft: `${depth * 18}px` }}
                     onFocus={readOnlyName ? () => onSelect(path) : undefined}
@@ -416,23 +427,45 @@ function GridRow({ el, path, depth, parentEnabled, isFilter, selected, typeOptio
                     onChange={(e: any) => { el.name = e.target.value; onCommit(); }} />
             </td>
             <td>
-                <select className="w-full" value={el.__type} onClick={stop} onMouseDown={stop}
+                <div className="flex items-center gap-1">
+                <select aria-label={`${label} type`} disabled={!canEdit} className="w-full" value={el.__type} onClick={stop} onMouseDown={stop}
                     onChange={(e: any) => onChangeType(path, e.target.value)}>
                     {options.map((o: any) => <option key={o.value} value={o.value}>{o.label}</option>)}
                 </select>
+                <button type="button" className="icon-btn" aria-label={`Actions for ${label}`} aria-haspopup="menu"
+                    onClick={event => {
+                        event.stopPropagation();
+                        onMenu(rowPoint(event.currentTarget), path);
+                    }}>⋯</button>
+                </div>
             </td>
         </tr>
     );
 }
 
 function ElementsGrid({ kind, isFilter, elements, selectedPath, typeOptions, canEdit,
-    onSelect, onCommit, onChangeType, onAdd, onImport }: any) {
+    onSelect, onCommit, onChangeType, onAdd, onImport, onMenu }: any) {
+    const bindRows = useMemo(editorRows, []);
+    const grid = useRef<HTMLDivElement>(null);
+    const rows = flattenRows(elements);
+    useLayoutEffect(() => {
+        const host = grid.current!;
+        const nodes = host.querySelectorAll<HTMLElement>('tr[data-path]');
+        const selected = rows.find(row => pathEquals(row.path, selectedPath));
+        return bindRows(host, rows.map(({ el, path }, i) => ({
+            element: nodes[i],
+            key: editKey(el),
+            parent: path.length > 1 ? editKey(elementAtPath(elements, path.slice(0, -1))) : undefined,
+            select: () => onSelect(path),
+            menu: point => onMenu(point, path)
+        })), selected && editKey(selected.el));
+    });
     if (!elements.length) {
         // Empty landing state (matches the Alerts view): icon + title + the
         // two ways in, gated like their task-pane twins (channelEdit/doSaveChannel).
         // Right-click falls through to the container's context menu.
         return (
-            <div className="dt-empty">
+            <div className="dt-empty" ref={grid}>
                 <div className="empty-icon"><Icon name={isFilter ? 'filter' : 'transform'} size={30} /></div>
                 <div>{`No ${kind.noun}s Configured`}</div>
                 {canEdit && (
@@ -449,7 +482,8 @@ function ElementsGrid({ kind, isFilter, elements, selectedPath, typeOptions, can
         );
     }
     return (
-        <table className="dt">
+        <div ref={grid}>
+        <table className="dt" role="treegrid" aria-label={kind.title}>
             <thead>
                 <tr>
                     <th className="w-[58px]">Enabled</th>
@@ -460,14 +494,15 @@ function ElementsGrid({ kind, isFilter, elements, selectedPath, typeOptions, can
                 </tr>
             </thead>
             <tbody>
-                {flattenRows(elements).map(({ el, path, depth, parentEnabled }: any) => (
-                    <GridRow key={path.join('.')} el={el} path={path} depth={depth} parentEnabled={parentEnabled}
+                {rows.map(({ el, path, depth, parentEnabled }) => (
+                    <GridRow key={editKey(el)} canEdit={canEdit} onMenu={onMenu} el={el} path={path} depth={depth} parentEnabled={parentEnabled}
                         isFilter={isFilter} selected={pathEquals(path, selectedPath)}
                         typeOptions={typeOptions}
                         onSelect={onSelect} onCommit={onCommit} onChangeType={onChangeType} />
                 ))}
             </tbody>
         </table>
+        </div>
     );
 }
 
@@ -635,19 +670,20 @@ function GeneratedScriptPane({ kind, element, rev }: any) {
 
 /* ---- right panel: Reference --------------------------------------------------- */
 
-function ReferenceRow({ dragRef, name, subtitle, dropText, title }: any) {
+function ReferenceRow({ dragRef, name, subtitle, dropText, title, insert }: any) {
     return (
-        <div className="step-item cursor-grab" title={title || undefined}
+        <button type="button" className="step-item w-full text-left border-0 cursor-grab" title={title || undefined}
+            onClick={() => insert(() => dropText)}
             {...accessorDragProps(dragRef, () => dropText)}>
-            <div className="flex-1 min-w-0">
-                <div className="truncate">{name || '(unnamed)'}</div>
-                {subtitle ? <div className="step-type">{subtitle}</div> : null}
-            </div>
-        </div>
+            <span className="flex-1 min-w-0">
+                <span className="block truncate">{name || '(unnamed)'}</span>
+                {subtitle ? <span className="block step-type">{subtitle}</span> : null}
+            </span>
+        </button>
     );
 }
 
-function ReferenceTab({ dragRef, channelId, context, getVariables, refreshRef }: any) {
+function ReferenceTab({ dragRef, insert, channelId, context, getVariables, refreshRef }: any) {
     // Only categorized references appear in the Swing reference panel;
     // null-category entries (context variables, E4X methods) are
     // autocomplete-only in the client, so they are excluded here. Plugin
@@ -723,27 +759,30 @@ function ReferenceTab({ dragRef, channelId, context, getVariables, refreshRef }:
         <div className="p-3 flex flex-col h-full min-h-0">
             <div className="field">
                 <label>Category</label>
-                <select value={category} onChange={(e: any) => setCategory(e.target.value)}>
+                <select aria-label="Category" value={category} onChange={(e: any) => setCategory(e.target.value)}>
                     <option value="">All</option>
                     {categories.map(c => <option key={c} value={c}>{c}</option>)}
                 </select>
             </div>
             <div className="field">
-                <input type="text" placeholder="Filter…" value={query} onChange={(e: any) => setQuery(e.target.value)} />
+                <input type="text" aria-label="Filter references" placeholder="Filter…" value={query} onChange={(e: any) => setQuery(e.target.value)} />
             </div>
-            <div className="border border-line rounded overflow-auto flex-1 min-h-[108px]">
+            <div className="hint">Focus an editable field first. Use arrows to browse, then Enter to insert.</div>
+            <div role="group" aria-label="References" ref={el => el ? bindActionList(el) : undefined}
+                className="border border-line rounded overflow-auto flex-1 min-h-[108px]">
                 {visible.length
-                    ? visible.map((en: any, i: any) => (
-                        <ReferenceRow key={`${en.category}:${en.name}:${i}`} dragRef={dragRef}
+                    ? visible.map((en: any) => (
+                        <ReferenceRow insert={insert} key={editKey(en)} dragRef={dragRef}
                             name={en.name} subtitle={en.category} dropText={dropTextFor(en)}
                             title={en.description ? cleanDesc(en.description) : undefined} />
                     ))
                     : <div className="text-text-faint p-2.5 text-center">No matches</div>}
             </div>
             <div className="font-semibold text-[10px] uppercase tracking-[0.04em] mt-3 mx-0 mb-1">Available Variables</div>
-            <div className="border border-line rounded overflow-auto max-h-[126px]">
+            <div role="group" aria-label="Available variables" ref={el => el ? bindActionList(el) : undefined}
+                className="border border-line rounded overflow-auto max-h-[126px]">
                 {availableVars.length
-                    ? availableVars.map(([label, token]) => <ReferenceRow key={label} dragRef={dragRef} name={label} dropText={token} />)
+                    ? availableVars.map(([label, token]) => <ReferenceRow insert={insert} key={label} dragRef={dragRef} name={label} dropText={token} />)
                     : <div className="text-text-faint py-2 px-2.5 text-[10px]">(no variables defined by steps yet)</div>}
             </div>
         </div>
@@ -938,7 +977,7 @@ function copyAccessor(text: string) {
     navigator.clipboard.writeText(text).then(() => toast('Copied to clipboard'), () => toast('Clipboard unavailable', 'warn'));
 }
 
-function TreeSection({ side, varName, hidden, query, hideEmpty, target, dragRef, treeAccessor, onAddStep, isFilter }: any) {
+function TreeSection({ side, varName, hidden, query, hideEmpty, target, dragRef, treeAccessor, insert, onAddStep, isFilter }: any) {
     const [parse, setParse] = useState<any>({ status: 'idle' });   // idle | parsing | ready | failed | empty
 
     // Replacement imports mutate the same target while the side panel is open.
@@ -1024,7 +1063,12 @@ function TreeSection({ side, varName, hidden, query, hideEmpty, target, dragRef,
                 onClick: () => addFromTree('builder', source, path)
             });
         }
-        items.push('-', { label: 'Copy Accessor', icon: 'copy', onClick: () => copyAccessor(source.accessor) });
+        items.push('-',
+            { label: 'Insert Accessor', onClick: () => insert((target: Element) =>
+                treeAccessor(source, { target, ctrlKey: false })) },
+            { label: 'Insert Raw Accessor', onClick: () => insert((target: Element) =>
+                treeAccessor(source, { target, ctrlKey: true })) },
+            { label: 'Copy Accessor', icon: 'copy', onClick: () => copyAccessor(source.accessor) });
         return items;
     };
     if (parse.status !== 'ready') {
@@ -1053,13 +1097,13 @@ function TreeSection({ side, varName, hidden, query, hideEmpty, target, dragRef,
                     footer: selected => selected ? <>
                         <code title={selected.source.accessor}>{selected.source.accessor}</code>
                         <button type="button" className="btn btn-sm" onClick={() => copyAccessor(selected.source.accessor)}>Copy</button>
-                    </> : 'Drag a row into a script editor or field. Right-click a row for actions.'
+                    </> : 'Focus a field first, then choose Insert Accessor in row actions or drag a row.'
                 }} />
         </section>
     );
 }
 
-function TreesTab({ target, dragRef, treeAccessor, onAddStep, isFilter }: any) {
+function TreesTab({ target, dragRef, treeAccessor, insert, onAddStep, isFilter }: any) {
     const [side, setSide] = useState('inbound');
     const [query, setQuery] = useState('');
     const [hideEmpty, setHideEmpty] = useState(false);
@@ -1073,9 +1117,9 @@ function TreesTab({ target, dragRef, treeAccessor, onAddStep, isFilter }: any) {
                 <MessageTreeFilter query={query} onQuery={setQuery} hideEmpty={hideEmpty} onHideEmpty={setHideEmpty} />
             </div>
             <TreeSection side="inbound" varName="msg" hidden={side !== 'inbound'} query={query} hideEmpty={hideEmpty}
-                target={target} dragRef={dragRef} treeAccessor={treeAccessor} onAddStep={onAddStep} isFilter={isFilter} />
+                target={target} dragRef={dragRef} treeAccessor={treeAccessor} insert={insert} onAddStep={onAddStep} isFilter={isFilter} />
             {!isFilter && <TreeSection side="outbound" varName="tmp" hidden={side !== 'outbound'} query={query} hideEmpty={hideEmpty}
-                target={target} dragRef={dragRef} treeAccessor={treeAccessor} onAddStep={onAddStep} />}
+                target={target} dragRef={dragRef} treeAccessor={treeAccessor} insert={insert} onAddStep={onAddStep} />}
         </div>
     );
 }
@@ -1106,10 +1150,10 @@ function SidePanel({ ctx }: any) {
 
     let body: any = null;
     if (label === 'Reference') {
-        body = <ReferenceTab key="ref" dragRef={ctx.dragRef} channelId={ctx.channelId}
+        body = <ReferenceTab key="ref" insert={ctx.insert} dragRef={ctx.dragRef} channelId={ctx.channelId}
             context={scriptContext(ctx.connectorType)} getVariables={ctx.getVariables} refreshRef={ctx.referenceRefreshRef} />;
     } else if (label === 'Message Trees') {
-        body = <TreesTab key="trees" target={ctx.target} dragRef={ctx.dragRef} treeAccessor={ctx.treeAccessor}
+        body = <TreesTab key="trees" insert={ctx.insert} target={ctx.target} dragRef={ctx.dragRef} treeAccessor={ctx.treeAccessor}
             onAddStep={ctx.onAddStep} isFilter={isFilter} />;
     } else if (label === 'Message Templates') {
         body = <TemplatesTab key="templates" target={ctx.target} version={ctx.version}
@@ -2049,8 +2093,7 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
     // With no step selected the menu shows only the container actions; once a
     // step is selected (by clicking a row, or already highlighted) it shows that
     // step's actions. Right-clicking a row selects it first.
-    function showStepMenu(e: any, path: any) {
-        e.preventDefault();
+    function showStepMenu(e: { clientX: number; clientY: number }, path: any) {
         if (path && !pathEquals(path, selectedPathRef.current)) selectElement(path);
         const el = elementAtPath(elementsRef.current, selectedPathRef.current);
         const onStep = !!el;
@@ -2074,10 +2117,18 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
             '-',
             { label: `Validate ${t}`, icon: 'check', onClick: validateElements });
         if (onStep) items.push({ label: `Validate ${n}`, icon: 'check', onClick: validateElement });
-        contextMenu(e.clientX, e.clientY, items);
+        contextMenu(e.clientX, e.clientY, items.map(item => {
+            if (typeof item !== 'object') return item;
+            return { ...item, onClick: () => {
+                if (elementAtPath(elementsRef.current, selectedPathRef.current) !== el || !mountedRef.current) return;
+                if (item.task && !canEditElements()) return;
+                return item.onClick();
+            } };
+        }));
     }
 
     function gridContextMenu(e: any) {
+        e.preventDefault();
         const tr = e.target.closest && e.target.closest('tr[data-path]');
         showStepMenu(e, tr ? tr.dataset.path.split('.').map(Number) : null);
     }
@@ -2114,6 +2165,24 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
        the main tree's reconciliation: a plain div appended behind a ref, with
        the panel mounted into it as a separate React root. The panel reads live
        editor state through stable ctx getters. */
+    // Keep only a live element reference for this editor instance, never
+    // its text. Both keyboard insertion and drops resolve the same target.
+    const insertTarget = useRef<HTMLElement | null>(null);
+    function trackTarget(target: EventTarget | null) {
+        if (!(target instanceof HTMLElement) || sideHostRef.current?.contains(target)) return;
+        if (resolveEditorAt(target)) insertTarget.current = target;
+    }
+    function insert(getText: (target: HTMLElement) => string) {
+        if (!canEditElements()) return;
+        const target = insertTarget.current;
+        const editor = target?.isConnected && target.getClientRects().length ? resolveEditorAt(target) : null;
+        if (!target || !editor || target.closest('[inert]')) {
+            toast('Focus an editable step or rule field before inserting.', 'warn');
+            return;
+        }
+        const token = getText(target);
+        if (token) insertAccessor(editor, token);
+    }
     const sideWrapRef = useRef<any>(null);
     const sideHostRef = useRef<any>(null);
     const sidePlaceholderRef = useRef<any>(null);
@@ -2138,7 +2207,8 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
             channelId: params.channelId,
             target: isFilter ? connector.transformer : target, version, connectorType, channel,
             dragRef,
-            treeAccessor: (source: TreeAccessorSource, event: DragEvent) => {
+            insert,
+            treeAccessor: (source: TreeAccessorSource, event: AccessorTarget) => {
                 const segment = event.target instanceof Element && event.target.closest('[data-message-segment]');
                 const raw = source.accessor.replace(/\.toString\(\)$/, '');
                 const ancestors = iteratorAncestors(selectedPathRef.current || []);
@@ -2181,11 +2251,14 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
        tree/reference drags through the same callback as the main editor. */
     useEffect(() => {
         if (missingConnector) return undefined;
+        const trackPopoutTarget = (event: FocusEvent) => trackTarget(event.target);
         const onCodeView = (e: any) => {
             const d = e.detail || {};
             const rootEl = rootRef.current;
             const host = sideHostRef.current;
             if (d.open && d.origin && rootEl && rootEl.contains(d.origin) && !sidePlaceholderRef.current && host) {
+                insertTarget.current = null;
+                d.editorEl.addEventListener('focusin', trackPopoutTarget);
                 const fallback = d.getDropText;
                 d.getDropText = (event: DragEvent) => {
                     if (!canEditElements()) return '';
@@ -2197,6 +2270,7 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
                 host.parentNode.insertBefore(sidePlaceholderRef.current, host);
                 d.body.appendChild(h('div.ce-popout-sidepanel', host));
             } else if (!d.open && sidePlaceholderRef.current) {
+                d.editorEl.removeEventListener('focusin', trackPopoutTarget);
                 restoreSidePanel();
             }
         };
@@ -2218,7 +2292,7 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
     const canEdit = platform.checkTask('channelEdit', 'doSaveChannel');
 
     return (
-        <div className="view-body flush flex flex-1 min-h-0" ref={rootRef}>
+        <div className="view-body flush flex flex-1 min-h-0" ref={rootRef} onFocusCapture={event => trackTarget(event.target)}>
             {/* split-reflow: below the tablet breakpoint the CSS stacks this outer
                 split vertically so the fixed-width reference panel doesn't
                 overflow (app.css). */}
@@ -2228,7 +2302,7 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
                     code view can hide it and let the editor fill the column while
                     the right reference panel stays put. */}
                 <div className="split-a split vertical flex-1 min-w-0">
-                    <div className="split-a element-list-pane flex-none p-[13px] pb-2" data-editor-overtake="">
+                    <div data-region="results" className="split-a element-list-pane flex-none p-[13px] pb-2" data-editor-overtake="">
                         {/* Fills the pane so right-clicking anywhere in the step
                             area (not just on a row) opens the context menu. */}
                         <div className="min-h-full panel overflow-auto" onContextMenu={gridContextMenu}
@@ -2255,8 +2329,8 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
                                 onMenu={showStepMenu} />
                         </div>
                     </div>
-                    <div className="split-handle" data-editor-overtake="" />
-                    <div className="split-b flex flex-col min-h-0">
+                    <div {...splitter('Rules and steps', 'vertical')} className="split-handle" data-editor-overtake="" />
+                    <div data-region={embedded ? undefined : "detail"} className="split-b flex flex-col min-h-0">
                         <BottomTabs active={bottomTab} onActive={setBottomTab} tabs={[
                             {
                                 label: kind.noun,
@@ -2283,7 +2357,7 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
                         ]} />
                     </div>
                 </div>
-                <div className="split-handle" data-orient="h" data-resize="next" />
+                <div {...splitter('Reference panel', 'vertical')} className="split-handle" data-orient="h"  data-resize="next" />
                 {/* Wide enough to show the full tab bar (Reference / Message Trees /
                     Message Templates) without horizontal scrolling. The side panel
                     root mounts into an unmanaged child of this wrapper. */}

@@ -12,6 +12,59 @@
  * between two siblings in a flex container.
  */
 
+import { rowKeyAllowed } from './row-navigation.js';
+
+function split(handle: HTMLElement) {
+    const vertical = handle.dataset.orient ? handle.dataset.orient === 'v' : !!handle.parentElement?.classList.contains('vertical');
+    const next = handle.dataset.resize === 'next';
+    const target = (next ? handle.nextElementSibling : handle.previousElementSibling) as HTMLElement | null;
+    if (!target) return;
+    const dimension = vertical ? 'height' : 'width';
+    const size = target.getBoundingClientRect()[dimension];
+    const max = Math.max(48, (handle.parentElement?.getBoundingClientRect()[dimension] || size) - 48);
+    const announce = (value: number) => {
+        if (!handle.hasAttribute('role')) return;
+        handle.setAttribute('aria-valuemax', String(Math.round(Math.max(value, max))));
+        handle.setAttribute('aria-valuenow', String(Math.round(value)));
+        handle.setAttribute('aria-valuetext', Math.round(value) + ' pixels');
+    };
+    const resize = (value: number) => {
+        const result = Math.max(48, value);
+        target.style.flex = 'none';
+        target.style[dimension] = result + 'px';
+        target.style[vertical ? 'maxHeight' : 'maxWidth'] = 'none';
+        announce(result);
+    };
+    return { vertical, next, size, max, resize, announce };
+}
+
+export function splitter(label: string, orientation: 'horizontal' | 'vertical') {
+    return {
+        role: 'separator', tabIndex: 0, 'aria-orientation': orientation, 'aria-label': label,
+        'aria-valuenow': 0, 'aria-valuemin': 0,
+        onFocus: (e: { currentTarget: HTMLElement }) => {
+            const pane = split(e.currentTarget);
+            if (pane) pane.announce(pane.size);
+        },
+        onKeyDown: (e: { currentTarget: HTMLElement; nativeEvent: KeyboardEvent; preventDefault(): void }) => {
+            const event = e.nativeEvent;
+            if (!rowKeyAllowed(event) || event.shiftKey) return;
+            const pane = split(e.currentTarget);
+            if (!pane) return;
+            const { vertical, size, next, max, resize } = pane;
+            const step = next ? -16 : 16;
+            switch (event.key) {
+                case 'Home': resize(48); break;
+                case 'End': resize(max); break;
+                case vertical ? 'ArrowUp' : 'ArrowLeft': resize(Math.min(max, size - step)); break;
+                case vertical ? 'ArrowDown' : 'ArrowRight': resize(Math.min(max, size + step)); break;
+                default: return;
+            }
+            e.preventDefault();
+        }
+    };
+}
+
 let installed = false;
 
 export function initSplitters(): void {
@@ -22,19 +75,11 @@ export function initSplitters(): void {
         const handle = (e.target as Element).closest('.split-handle') as HTMLElement | null;
         if (!handle) return;
 
-        const vertical = handle.dataset.orient
-            ? handle.dataset.orient === 'v'
-            : !!handle.parentElement?.classList.contains('vertical');
-        const next = handle.dataset.resize === 'next';
-        const target = (next ? handle.nextElementSibling : handle.previousElementSibling) as HTMLElement | null;
-        if (!target) return;
-
+        const pane = split(handle);
+        if (!pane) return;
+        const { vertical, next, size: startSize, resize } = pane;
         e.preventDefault();
         const startPos = vertical ? e.clientY : e.clientX;
-        const startSize = vertical ? target.getBoundingClientRect().height : target.getBoundingClientRect().width;
-
-        // Fix the target's size explicitly so flex siblings absorb the change.
-        target.style.flex = 'none';
         document.body.style.cursor = vertical ? 'row-resize' : 'col-resize';
         document.body.style.userSelect = 'none';
         handle.classList.add('dragging');
@@ -42,10 +87,7 @@ export function initSplitters(): void {
         function onMove(ev: MouseEvent): void {
             const delta = (vertical ? ev.clientY : ev.clientX) - startPos;
             // Dragging toward a "next" target shrinks it; toward "prev" grows it.
-            const size = Math.max(48, startSize + (next ? -delta : delta));
-            target!.style[vertical ? 'height' : 'width'] = size + 'px';
-            if (vertical) target!.style.maxHeight = 'none';
-            else target!.style.maxWidth = 'none';
+            resize(startSize + (next ? -delta : delta));
         }
 
         function onUp(): void {

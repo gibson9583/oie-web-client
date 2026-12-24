@@ -1,3 +1,4 @@
+import type { MenuEntry } from './ui.js';
 /** Per-view persisted column state: order, widths, hidden set. */
 export interface ColumnManager {
     /** Order `presentKeys` (canonical order) by the saved order. */
@@ -33,12 +34,7 @@ export interface DecorateColumnsOptions {
     width px; `defaultHidden` lists keys hidden by default (Swing parity) until the
     user changes them. */
 export declare function createColumnManager(storageKey: string, defaults: Record<string, number>, defaultHidden?: string[], legacyDefaultHidden?: string[]): ColumnManager;
-/**
- * Wire a Swing MirthTable-style "show/hide columns + Restore Default" menu onto a
- * header element's right-click. `columns` is the full canonical [{key,label}] set;
- * `pinnedKeys` names columns that can never be hidden. Toggling a column (or
- * Restore Default) updates the manager and calls onChange so the view re-renders.
- */
+export declare function columnActions(manager: ColumnManager, visibleKeys: string[], key: string, pinned: string[], changed: () => void): MenuEntry[];
 export declare function attachColumnMenu(headerEl: HTMLElement, { manager, columns, onChange, pinnedKeys }: ColumnMenuOptions): void;
 /**
  * Make an already-rendered table's columns resizable + reorderable.

@@ -123,13 +123,18 @@ export function MessageTree({ rows, initialCollapsed, rootLabel, rootProps, quer
                 event.preventDefault();
                 showMenu(event.clientX, event.clientY);
             }}>{rootLabel}</span>
+            {editor && <button type="button" className="icon-btn" aria-label="Message root actions" aria-haspopup="menu"
+                onClick={event => {
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    showMenu(rect.left, rect.bottom + 2);
+                }}>⋯</button>}
             <button type="button" className="icon-btn" title="Expand All" aria-label="Expand all"
                 onClick={() => setBranches(allBranches, true)}><Icon name="plus" size={14} /></button>
             <button type="button" className="icon-btn" title="Collapse All" aria-label="Collapse all"
                 onClick={() => setBranches(allBranches, false)}><Icon name="minus" size={14} /></button>
         </div>
         <div className="mt-table">
-            <TreeTable data={rows} columns={columns} rowKey={(row: MessageTreeRow) => row.key}
+            <TreeTable rowActions={false} data={rows} columns={columns} rowKey={(row: MessageTreeRow) => row.key}
                 rowClassName={(row: MessageTreeRow) => [row.group ? 'group-row' : '', row.empty ? 'mt-empty' : ''].filter(Boolean).join(' ')}
                 autoGroupRow={false} selectedKey={selected?.key ?? null} onSelect={editor ? setSelected : undefined}
                 onRowContextMenu={(row: MessageTreeRow, event: MouseEvent<HTMLTableRowElement>) => {

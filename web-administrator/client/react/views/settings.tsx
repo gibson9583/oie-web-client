@@ -1,3 +1,6 @@
+import { editorRows } from '../../core/editor-rows.js';
+import { rowKeyAllowed, rowPoint } from '../../core/row-navigation.js';
+import { useShortcut } from '../shortcuts.js';
 /*
  * Settings view — server configuration with the same tabs as the Swing
  * Administrator's Settings panel: Server, Administrator, Tags, Configuration
@@ -21,7 +24,7 @@
 
 import { withEditorSave } from '../save-lock.js';
 import { loadConfigurationMapImport, serializeConfigurationMap } from './configuration-map-import.js';
-import { useState, useEffect, useRef, useReducer, useMemo, useSyncExternalStore, type CSSProperties } from 'react';
+import { useId, useState, useLayoutEffect, useEffect, useRef, useReducer, useMemo, useSyncExternalStore, type CSSProperties } from 'react';
 import { h, icon, toast, taskButton, confirmDialog, promptDialog, modal, field, textInput, checkbox, saveFile, pickFile, contextMenu, createCodeEditor } from '@oie/web-ui';
 import { registerUnsavedCheck } from '../../core/unsaved.js';
 import { detectType } from '../../core/content-highlight.js';
@@ -153,7 +156,13 @@ function TabLoadFailed({ error }: any) {
 }
 
 function Field({ label, children, className = '' }: any) {
-    return <div className={'field ' + className}><label>{label}</label>{children}</div>;
+    const id = useId();
+    return <div className={'field ' + className} ref={host => {
+        const input = host?.querySelector('input:not([type=hidden]),textarea,select');
+        if (input && !input.closest('label') && !input.matches('[aria-label],[aria-labelledby]')) {
+            input.setAttribute('aria-labelledby', id);
+        }
+    }}><label id={id}>{label}</label>{children}</div>;
 }
 
 /* Stacked label-left / control-right row (Swing settings layout; one preference
@@ -1180,7 +1189,7 @@ function TagsTab({ ctx }: any) {
         columnsMenu: true,
         columnsMenuKey: 'webadmin-cols-tags',
         onSelect: (rows: any) => setSelectedId(rows[0] ? rows[0].id : null),
-        onActivate: (t: any) => editRef.current(t),
+        onActivate: (t: any) => { if (platform.checkTask('settings_Tags', 'doSave')) editRef.current(t); },
         onContextMenu: (t: any, e: any) => {
             setSelectedId(t.id);
             if (tableRef.current) { tableRef.current.selected = new Set([t.id]); tableRef.current.render(); }
@@ -1395,14 +1404,15 @@ function openConfigurationValueModal(
         overlay.addEventListener('click', blockOutsideClick, true);
     }
     blockEscape = (e: KeyboardEvent) => {
-        if (e.key === 'Escape' && isDirty) {
+        // Radix checks defaultPrevented on document capture. Block dismissal
+        // here, but let the editor dismiss its own suggestions or Find.
+        if (e.key === 'Escape' && isDirty && e.target instanceof Element && dialog.el.contains(e.target)
+            && !e.target.closest('[role=menu]') && !dialog.el.querySelector('[role=menu]')) {
             e.preventDefault();
-            e.stopPropagation();
-            e.stopImmediatePropagation();
         }
     };
     window.addEventListener('keydown', blockEscape, true);
-    setTimeout(() => { try { editor.focus && editor.focus(); } catch { /* ignore */ } }, 30);
+    if (dialog.el.contains(document.activeElement) && !dialog.el.querySelector('.modal-body :focus')) editor.focus?.();
     return {
         rowId: row._id,
         isDirty: () => isDirty,
@@ -1625,6 +1635,18 @@ function ConfigurationMapTab({ ctx }: any) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [filterText, structureVersion]);
 
+    const bodyRef = useRef<HTMLTableSectionElement>(null);
+    const [attach] = useState(editorRows);
+    useLayoutEffect(() => {
+        const body = bodyRef.current;
+        if (!body || !rows) return;
+        const visible = rows.filter((r: any) => visibleIds.has(r._id));
+        return attach(body, visible.map((row: any, i: number) => ({
+            key: String(row._id), element: body.rows[i], select: () => editValue(row),
+            menu: (point: ReturnType<typeof rowPoint>) => openRowMenu(row, point)
+        })));
+    });
+
     if (loadError) return <TabLoadFailed error={loadError} />;
     if (!rows) return <div className="loading-block"><div className="spinner" />Loading…</div>;
 
@@ -1681,6 +1703,20 @@ function ConfigurationMapTab({ ctx }: any) {
         }
     }
 
+    const canEdit = () => !loading && platform.checkTask('settings_Configuration Map', 'doSave');
+    const openRowMenu = (row: any, point: { clientX: number; clientY: number }) => {
+        const change = (fn: (i: number) => void) => {
+            const index = rowsNowRef.current?.findIndex((item: any) => item._id === row._id);
+            if (canEdit() && index >= 0) fn(index);
+        };
+        const gate = { task: 'doSave', group: 'settings_Configuration Map' };
+        contextMenu(point.clientX, point.clientY, [
+            { label: 'Edit Value', icon: 'edit', onClick: () => editValue(row) }, '-',
+            { ...gate, label: 'Insert Row Above', icon: 'plus', onClick: () => change(insertAt) },
+            { ...gate, label: 'Insert Row Below', icon: 'plus', onClick: () => change(i => insertAt(i + 1)) }, '-',
+            { ...gate, label: 'Delete Row', icon: 'trash', onClick: () => change(deleteAt) }
+        ]);
+    };
     const valueType = showValues ? 'text' : 'password';
 
     return (
@@ -1716,33 +1752,21 @@ function ConfigurationMapTab({ ctx }: any) {
             <div className="panel-body flush">
                 <div className={`dt-wrap${loading ? ' opacity-50 pointer-events-none select-none' : ''}`} inert={loading || undefined}>
                     <table className="dt">
-                        <thead><tr><th>Key</th><th>Value</th><th>Comment</th><th className="w-10"></th></tr></thead>
-                        <tbody>
+                        <thead><tr><th>Key</th><th>Value</th><th>Comment</th><th className="w-20">Actions</th></tr></thead>
+                        <tbody ref={bodyRef}>
                             {rows.map((row: any, i: any) => visibleIds.has(row._id) && (
-                                <tr key={row._id}
-                                    onContextMenu={(e: any) => {
-                                        e.preventDefault();
-                                        // Row edits ride doSave like the Add Row button (RBAC.md §3).
-                                        contextMenu(e.clientX, e.clientY, [
-                                            { label: 'Edit Value', icon: 'edit', onClick: () => editValue(row) },
-                                            '-',
-                                            { label: 'Insert Row Above', icon: 'plus', task: 'doSave', group: 'settings_Configuration Map', onClick: () => insertAt(i) },
-                                            { label: 'Insert Row Below', icon: 'plus', task: 'doSave', group: 'settings_Configuration Map', onClick: () => insertAt(i + 1) },
-                                            '-',
-                                            { label: 'Delete Row', icon: 'trash', task: 'doSave', group: 'settings_Configuration Map', onClick: () => deleteAt(i) }
-                                        ]);
-                                    }}>
-                                    <td><input type="text" value={row.key} onChange={(e: any) => patchRow(row._id, { key: e.target.value })} /></td>
+                                <tr key={row._id} onContextMenu={e => { e.preventDefault(); openRowMenu(row, e); }}>
+                                    <td><input type="text" aria-label="Key" value={row.key} onChange={(e: any) => patchRow(row._id, { key: e.target.value })} /></td>
                                     <td onClick={() => editValue(row)} className="cursor-pointer">
                                         <div className="flex items-center gap-1">
                                             <input
                                                 type={valueType}
                                                 readOnly
                                                 className="cursor-pointer flex-1"
-                                                title="Click to edit value"
+                                                title="Click to edit value" aria-label="Value"
                                                 value={row.value}
                                                 onKeyDown={(e: any) => {
-                                                    if (e.key === 'Enter' || e.key === ' ') {
+                                                    if (rowKeyAllowed(e.nativeEvent) && (e.key === 'Enter' || e.key === ' ')) {
                                                         e.preventDefault();
                                                         editValue(row);
                                                     }
@@ -1750,9 +1774,11 @@ function ConfigurationMapTab({ ctx }: any) {
                                             />
                                         </div>
                                     </td>
-                                    <td><input type="text" value={row.comment} onChange={(e: any) => patchRow(row._id, { comment: e.target.value })} /></td>
+                                    <td><input type="text" aria-label="Comment" value={row.comment} onChange={(e: any) => patchRow(row._id, { comment: e.target.value })} /></td>
                                     <td>
-                                        <button type="button" className="icon-btn" title="Remove row" onClick={() => deleteAt(i)}>
+                                        <button type="button" className="icon-btn" aria-label="Row actions" aria-haspopup="menu"
+                                            onClick={e => openRowMenu(row, rowPoint(e.currentTarget))}>⋯</button>
+                                        <button type="button" className="icon-btn" title="Remove row" disabled={!canEdit()} onClick={() => deleteAt(i)}>
                                             <span className="inline-flex" ref={(el: any) => { if (el && !el.firstChild) el.appendChild(icon('trash')); }} />
                                         </button>
                                     </td>
@@ -2157,7 +2183,7 @@ function ResourcesTab({ ctx }: any) {
             key: 'globalScripts', label: 'Global Scripts', width: '110px',
             sortable: false,
             render: (e: any) => h('input', {
-                type: 'checkbox', checked: e.obj.includeWithGlobalScripts === true,
+                type: 'checkbox', 'aria-label': 'Global Scripts for ' + e.obj.name, checked: e.obj.includeWithGlobalScripts === true,
                 onClick: (ev: any) => ev.stopPropagation(),
                 onChange: (ev: any) => { e.obj.includeWithGlobalScripts = ev.target.checked; }
             })
@@ -2166,7 +2192,7 @@ function ResourcesTab({ ctx }: any) {
             key: 'loadParentFirst', label: 'Load Parent-First', width: '130px',
             sortable: false,
             render: (e: any) => h('input', {
-                type: 'checkbox', checked: e.obj.loadParentFirst === true,
+                type: 'checkbox', 'aria-label': 'Load Parent-First for ' + e.obj.name, checked: e.obj.loadParentFirst === true,
                 onClick: (ev: any) => ev.stopPropagation(),
                 onChange: (ev: any) => { e.obj.loadParentFirst = ev.target.checked; }
             })
@@ -2501,6 +2527,12 @@ function SettingsContent({ query, defs }: any) {
        dialog. (A fast double-click could have done the same before Radix.) One
        pending prompt at a time. */
     const switchingRef = useRef<object | null>(null);
+    useShortcut('save', () => saveRef.current(), () => !!activationRef.current && !switchingRef.current
+        && !!saveRef.current && dirtyRef.current && activeLabelRef.current === active
+        && (tasksRef.current.items as Array<HTMLElement | null>).some(item =>
+            item instanceof HTMLButtonElement && item.isConnected && !item.disabled
+            && item.dataset.task === 'doSave' && !!item.getClientRects().length)
+        && platform.checkTask('settings_' + active, 'doSave'));
     async function requestTab(label: string) {
         const source = activationRef.current;
         if (label === active || !source || switchingRef.current === source) return;
@@ -2564,7 +2596,7 @@ function SettingsContent({ query, defs }: any) {
             <ViewTasks>
                 <TasksPane title={title} items={items} />
             </ViewTasks>
-            <div className="view-body flush flex flex-col">
+            <div data-region="detail" className="view-body flush flex flex-col">
                 <TabsPrimitive.Root value={String(active)}
                     onValueChange={requestTab}
                     className="tabs-wrap flex flex-col flex-1 min-h-0 overflow-hidden">

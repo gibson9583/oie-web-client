@@ -1,3 +1,4 @@
+import { checkTask } from '../../core/authorization.js';
 /*
  * Users view (React port of views/users.js). The grid wraps core/ui.js
  * DataTable via <DataTableHost>; the create/edit/password modals reuse the
@@ -52,7 +53,7 @@ export function UsersView() {
         if (usersQuery.error) toast(usersQuery.error.message, 'error');
     }, [usersQuery.error]);
 
-    const refresh = () => { invalidate(['users']); setSel([]); };
+    const refresh = () => { invalidate(['users']); tableRef.current?.clearSelection(); setSel([]); };
 
     const single = () => (sel.length === 1 ? sel[0] : null);
 
@@ -195,12 +196,13 @@ export function UsersView() {
     };
 
     const options = useRef({
+        label: 'Users',
         selectable: 'single',
         rowKey: (u: any) => String(u.id),
         emptyText: 'No users',
         columnsMenu: true,
         columnsMenuKey: 'webadmin-cols-users',
-        onActivate: (u: any) => editTask(u),
+        onActivate: (u: any) => { if (checkTask('user', 'doEditUser')) editTask(u); },
         onSelect: (rows: any) => setSel(rows),
         onContextMenu: openMenu
     }).current;

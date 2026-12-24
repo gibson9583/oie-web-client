@@ -85,6 +85,7 @@ const WEB_COLUMNS = [
 ];
 
 const WEB_OPTIONS = {
+    label: 'Web Administrator Plugins',
     rowKey: (p: any) => p.id || p.name,
     emptyText: 'No web administrator plugins installed',
     columnsMenu: true,
@@ -297,6 +298,7 @@ export function ExtensionsView() {
     }
 
     const connOptions = useRef({
+        label: 'Connectors',
         selectable: 'single',
         rowKey: (r: any) => r.name,
         emptyText: 'No connectors installed',
@@ -307,6 +309,7 @@ export function ExtensionsView() {
     }).current;
 
     const plugOptions = useRef({
+        label: 'Plugins',
         selectable: 'single',
         rowKey: (r: any) => r.name,
         emptyText: 'No plugins installed',
@@ -335,7 +338,7 @@ export function ExtensionsView() {
                     </div>
                 </RailPane>
             </ViewTasks>
-            <div className="view-body">
+            <div data-region="results" className="view-body">
                 <div className="panel">
                     <div className="panel-header">Connectors</div>
                     <div className="panel-body flush">

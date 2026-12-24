@@ -1,3 +1,4 @@
+import { actionList } from '/core/action-list.js';
 /*
  * Data Pruner — web admin plugin (SettingsPanelPlugin equivalent, React).
  *
@@ -201,9 +202,15 @@ export function register(platform: Platform) {
     }
 
     function Field({ label, hint, children }: any) {
+        const id = React.useId();
         return (
-            <div className="field">
-                <label>{label}</label>
+            <div className="field" ref={(host: HTMLElement | null) => {
+                const input = host?.querySelector('input,textarea,select');
+                if (input && !input.closest('label') && !input.matches('[aria-label],[aria-labelledby]')) {
+                    input.setAttribute('aria-labelledby', id);
+                }
+            }}>
+                <label id={id}>{label}</label>
                 {children}
                 {hint ? <div className="hint">{hint}</div> : null}
             </div>
@@ -920,10 +927,12 @@ export function register(platform: Platform) {
                                     {/* Draggable template-variable list (Swing MessageExportPanel). */}
                                     <div className="border border-line rounded-[4px] py-1 min-w-[162px] max-w-[207px] bg-bg1 overflow-auto self-stretch"
                                         style={{ opacity: archiveEnabled ? 1 : 0.5 }}
-                                        title="Drag a variable into Root Path / File Pattern, or click to insert it at the last-focused one">
+                                        ref={(node: HTMLElement | null) => node ? actionList(node) : undefined}
+                                        role="group" aria-label="Insert a variable in the last focused path or pattern"
+                                        title="Drag a variable, or press Enter to insert it in the last focused Root Path or File Pattern">
                                         {ARCHIVE_VARS.map((v: any) => (
-                                            <div key={v.label} draggable={archiveEnabled && canSave}
-                                                className="py-[3px] px-3 text-[11px] select-none cursor-grab hover:bg-bg2"
+                                            <button type="button" key={v.label} disabled={!archiveEnabled || !canSave} draggable={archiveEnabled && canSave}
+                                                className="block w-full text-left py-[3px] px-3 text-[11px] select-none cursor-grab hover:bg-bg2"
                                                 onClick={() => archiveEnabled && canSave && insertArchiveVar(lastVarTargetRef.current || rootInputRef.current, v.token)}
                                                 onDragStart={(ev: any) => {
                                                     ev.dataTransfer.clearData();
@@ -931,7 +940,7 @@ export function register(platform: Platform) {
                                                     ev.dataTransfer.effectAllowed = 'copy';
                                                 }}>
                                                 {v.label}
-                                            </div>
+                                            </button>
                                         ))}
                                     </div>
                                 </div>

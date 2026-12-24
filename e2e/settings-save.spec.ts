@@ -174,7 +174,7 @@ test('Reload Resource requires saved changes and confirmation from both menus', 
         return route.fulfill({ status: 200, body: '' });
     });
     await page.goto('/settings?tab=Resources');
-    const row = page.getByRole('cell', { name: 'Shared libraries' });
+    const row = page.getByRole('cell', { name: 'Shared libraries', exact: true });
     const task = page.getByRole('button', { name: 'Reload Resource', exact: true });
     const contextReload = async () => {
         await row.click({ button: 'right' });
@@ -221,7 +221,7 @@ test('Resources Refresh preserves edits on No or close and restores the saved ro
         'GET /server/resources': () => { reads++; return fixtures['GET /server/resources']; },
     });
     await page.goto('/settings?tab=Resources');
-    await page.getByRole('cell', { name: 'Default Resource' }).click();
+    await page.getByRole('cell', { name: 'Default Resource', exact: true }).click();
     const recursion = page.getByRole('checkbox', { name: 'Include All Subdirectories' });
     const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
     const reload = page.getByRole('button', { name: 'Reload Resource', exact: true });
@@ -258,7 +258,7 @@ for (const [index, column] of ['Global Scripts', 'Load Parent-First'].entries())
         await page.goto('/settings?tab=Resources');
         await page.getByRole('columnheader', { name: column }).click();
         const row = page.getByRole('row', { name: /Default Resource/ });
-        await row.getByRole('cell', { name: 'Default Resource' }).click();
+        await row.getByRole('cell', { name: 'Default Resource', exact: true }).click();
         const checkbox = row.getByRole('checkbox').nth(index);
         await checkbox.check();
         await page.getByRole('button', { name: 'Refresh', exact: true }).click();

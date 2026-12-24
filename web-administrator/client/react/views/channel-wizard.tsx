@@ -1,3 +1,4 @@
+import { actionList as bindActionList } from '../../core/action-list.js';
 import { channelEditState, isNewChannelDraft, loadChannelForEdit, metaDataColumns } from '../../core/channel-save.js';
 import { channelScripts } from '../channel-settings.js';
 import { persistChannelModel, confirmLibraryOverwrite, channelSessionActive, warnIfChannelSavedAsInvalid, isChannelDisabled, warnIfChannelDisabled, deploySavedChannel, capturePendingChannelDisable } from '../channel-persistence.js';
@@ -357,9 +358,9 @@ function DestinationMappingsRail({ hostRef, channel, connector }: any) {
                 </div>
             </div>
             <div className="panel-body flex flex-col gap-2">
-                <div className="border border-line rounded overflow-auto max-h-[324px] min-h-[108px]">
+                <div ref={el => el ? bindActionList(el) : undefined} role="group" aria-label="Destination mappings" className="border border-line rounded overflow-auto max-h-[324px] min-h-[108px]">
                     {destinationMappingsFor(connector.properties, channel, connector).map(([label, token]) => (
-                        <div key={label} role="button" draggable title={token}
+                        <button type="button" key={label} draggable title={token}
                             onDragStart={(e: any) => {
                                 dragTokenRef.current = token;
                                 e.dataTransfer.effectAllowed = 'copy';
@@ -368,9 +369,9 @@ function DestinationMappingsRail({ hostRef, channel, connector }: any) {
                             }}
                             onDragEnd={() => { dragTokenRef.current = null; }}
                             onClick={() => insert(token)}
-                            className="step-item cursor-grab">
-                            <div className="flex-1 min-w-0"><div className="truncate">{label}</div></div>
-                        </div>
+                            className="step-item w-full text-left border-0 cursor-grab">
+                            <span className="flex-1 min-w-0"><span className="truncate">{label}</span></span>
+                        </button>
                     ))}
                 </div>
                 <div className="hint">Click to insert into the focused field, or drag into a text field.</div>
@@ -509,24 +510,24 @@ function DestinationsStep({ channel, version, selected, onSelect, onAdd, onRemov
                 they gate on the same lg breakpoint that stacks the layout. */}
             <div className="w-full lg:w-[216px] flex-none flex flex-col gap-2 lg:sticky lg:top-0">
                 <div className="cform-section-title">Destinations</div>
-                <div className="step-list panel overflow-auto p-1.5 min-h-[126px] lg:max-h-[calc(100dvh_-_290px)]">
+                <div ref={el => el ? bindActionList(el) : undefined} role="group" aria-label="Destinations" className="step-list panel overflow-auto p-1.5 min-h-[126px] lg:max-h-[calc(100dvh_-_290px)]">
                     {dests.map((d: any, i: any) => (
                         /* Two-line card (name / connector type), not the one cramped
                            row both used to truncate into. flex-col + items-stretch
                            override .step-item's row layout (utilities outrank
                            @layer components). */
-                        <div key={d.metaDataId} className={`step-item flex-col items-stretch gap-1 min-w-0 ${i === selected ? 'selected' : ''}`}
+                        <button type="button" aria-pressed={i === selected} key={d.metaDataId} className={`step-item w-full text-left border-0 flex-col items-stretch gap-1 min-w-0 ${i === selected ? 'selected' : ''}`}
                             onClick={() => onSelect(i)}
                             title={`${d.metaDataId}: ${d.name} — ${d.transportName}`}>
-                            <div className="flex items-center gap-2 min-w-0">
-                                <div className="flex-1 min-w-0 truncate font-semibold">{d.name}</div>
+                            <span className="flex items-center gap-2 min-w-0">
+                                <span className="flex-1 min-w-0 truncate font-semibold">{d.name}</span>
                                 {/* The metadata id, as the classic editor's destination table
                                     shows it: it is what response/queue references and the
                                     Destination Mappings are written against, so it has to be
                                     readable here too. */}
                                 <span className="step-id">{d.metaDataId}</span>
-                            </div>
-                            <div className="step-type flex items-center gap-1.5 min-w-0">
+                            </span>
+                            <span className="step-type flex items-center gap-1.5 min-w-0">
                                 <Icon name={connectorIcon(d.transportName)} size={12} />
                                 <span className="truncate">{d.transportName}</span>
                                 <span className="ml-auto flex-none flex items-center gap-1">
@@ -534,8 +535,8 @@ function DestinationsStep({ channel, version, selected, onSelect, onAdd, onRemov
                                     <CountBadge icon="transform" n={stepCount(d, 'transformer')} what="transformer step" />
                                     <CountBadge icon="undo" n={stepCount(d, 'responseTransformer')} what="response transformer step" />
                                 </span>
-                            </div>
-                        </div>
+                            </span>
+                        </button>
                     ))}
                 </div>
                 <div className="flex gap-2">
@@ -962,7 +963,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
             {stageFailure && <div role="status" className="px-4 py-3 border-b border-line text-warning">{stageFailure.message}</div>}
             <WizardStepper steps={STEPS} step={step} maxStep={maxStep} onStep={setStep} />
 
-            <div className="view-body overflow-x-hidden">
+            <div data-region="detail" className="view-body overflow-x-hidden">
                 {/* keyed on step so the slide-in animation replays on each step change */}
                 <div className="wiz-pane" key={step}>
                     {stepName === 'Basics' && (
