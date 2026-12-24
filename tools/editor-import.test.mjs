@@ -10,7 +10,7 @@ const bundle = await build({
         builder.onResolve({ filter: /^@oie\/web-api$/ }, () => ({ path: fileURLToPath(new URL('../web-administrator/client/core/oie.ts', import.meta.url)) }));
     } }]
 });
-const { appendImportedDestination, normalizeImportTypes, remapImportedResources, parseFilterTransformerImport, alignDestinationTypes } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`);
+const { appendImportedDestination, normalizeImportTypes, remapImportedResources, parseFilterTransformerImport, alignDestinationTypes, metaDataColumnsXml, appendMetaDataColumns } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`);
 
 test('destination identity allocation handles stale next ID, case-insensitive names and repeated imports', () => {
     const existing = { metaDataId: 12, name: 'DESTINATION 1', transformer: { inboundDataType: 'XML' } };
@@ -75,4 +75,38 @@ test('Swing destination naming searches from one even when existing destinations
     const imported = { name: 'CUSTOM A', transformer: { inboundDataType: 'RAW' } };
     appendImportedDestination(channel, imported, () => ({}));
     assert.equal(imported.name, 'Destination 1');
+});
+
+const column = (name, type = 'STRING', mappingName = 'a') => ({ name, type, mappingName });
+
+test('custom metadata export upper-cases names and keeps order and mapping text', () => {
+    assert.equal(metaDataColumnsXml([column('order_id', 'NUMBER', 'orderId'), column('A'.repeat(30), 'STRING', 'patient.id & <b>'), { name: 'C', type: 'BOOLEAN' }]),
+        '<list><metaDataColumn><name>ORDER_ID</name><type>NUMBER</type><mappingName>orderId</mappingName></metaDataColumn>'
+        + `<metaDataColumn><name>${'A'.repeat(30)}</name><type>STRING</type><mappingName>patient.id &amp; &lt;b&gt;</mappingName></metaDataColumn>`
+        + '<metaDataColumn><name>C</name><type>BOOLEAN</type><mappingName></mappingName></metaDataColumn></list>');
+});
+
+for (const [name, columns, problem] of [
+    ['no columns', [], /no custom metadata columns/],
+    ['a blank name', [column('')], /has no name/],
+    ['a space in a name', [column('A B')], /"A B" is not valid/],
+    ['a quote in a name', [column('A"')], /is not valid/],
+    ['a letter that upper-cases to ASCII', [column('straße')], /"straße" is not valid/],
+    ['a mapping that is not text', [{ ...column('A'), mappingName: { '@class': 'x', $: 'a' } }], /mapping of column A is not valid/],
+    ['31 characters', [column('A'.repeat(31))], /is not valid/],
+    ['a reserved name', [column('message_id')], /MESSAGE_ID is a reserved keyword/],
+    ['an unknown type', [column('A', 'DATE')], /must be one of: STRING, NUMBER, BOOLEAN, TIMESTAMP/],
+    ['duplicate names in different case', [column('a'), column('A')], /A is used more than once/]
+]) {
+    test(`custom metadata refuses ${name}`, () => assert.throws(() => metaDataColumnsXml(columns), problem));
+}
+
+test('custom metadata append takes only missing names, in file order, and reports differences', () => {
+    const existing = [column('same'), { name: 'NO_MAPPING', type: 'STRING' }, column('TYPE'), column('CASE', 'STRING', 'patientId')];
+    const before = structuredClone(existing);
+    const { added, different } = appendMetaDataColumns(existing, [column('NEW_B'), column('SAME'), column('NO_MAPPING', 'STRING', ''),
+        column('TYPE', 'NUMBER'), column('CASE', 'STRING', 'PatientID'), column('NEW_A')]);
+    assert.deepEqual(added.map(({ name }) => name), ['NEW_B', 'NEW_A']);
+    assert.deepEqual(different, ['TYPE', 'CASE']);
+    assert.deepEqual(existing, before);
 });
