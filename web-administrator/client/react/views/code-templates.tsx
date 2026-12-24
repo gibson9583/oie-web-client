@@ -1135,7 +1135,7 @@ function LibraryEditor({ entry, markDirty, focusName, onFocusConsumed }: any) {
                             <a href="#" className="text-accent" onClick={(e: any) => { e.preventDefault(); setAllChannels(false); }}>Deselect All</a>
                         </span>
                     </div>
-                    <input type="text" aria-label="Filter code templates" placeholder="Filter…" className="w-full mb-1.5" value={chFilter}
+                    <input type="text" aria-label="Filter channels" placeholder="Filter…" className="w-full mb-1.5" value={chFilter}
                         onChange={(e: any) => setChFilter(e.target.value)} />
                     <div className="overflow-auto flex-1">
                         {chError ? <div className="text-text-faint">{`Channels unavailable: ${chError}`}</div>

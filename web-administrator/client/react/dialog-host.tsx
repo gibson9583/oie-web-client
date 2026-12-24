@@ -1,4 +1,5 @@
 import { rememberOpener } from './restore-focus.js';
+import { leaveEditorRow } from '../core/editor-rows.js';
 /*
  * Radix-backed renderer for core/ui.js's modal() factory.
  *
@@ -124,6 +125,7 @@ function OneDialog({ entry }: any) {
                             if (pendingRef.current || event.repeat || event.isComposing || event.keyCode === 229 ||
                                 (editor && editor.querySelector('.suggest-widget.visible,.find-widget.visible,.parameter-hints-widget.visible')))
                                 event.preventDefault();
+                            else if (contentRef.current?.contains(event.target)) leaveEditorRow(event);
                         }}
                         onInteractOutside={(e: any) => { if (pendingRef.current) e.preventDefault(); }}
                         onCloseAutoFocus={(e: any) => {
@@ -137,8 +139,10 @@ function OneDialog({ entry }: any) {
                                where the caret belongs in a prompt. */
                             const root = contentRef.current;
                             const primary = opts.focusPrimary && root?.querySelector(':scope > .modal-foot > .btn-primary');
+                            // Start on the active row when the first field belongs
+                            // to a composite. F2 enters its controls deliberately.
                             const target = primary || root?.querySelector(
-                                'input:not(:disabled,[type=hidden]), textarea:not(:disabled), select:not(:disabled)');
+                                '[data-active-editor-row], input:not(:disabled,[type=hidden],[tabindex="-1"]), textarea:not(:disabled,[tabindex="-1"]), select:not(:disabled,[tabindex="-1"])');
                             if (!target) return;
                             e.preventDefault();
                             target.focus();

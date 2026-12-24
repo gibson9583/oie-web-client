@@ -1120,7 +1120,15 @@ function register(platform2) {
       setWin({ c: (min + max) / 2, w: Math.max(1, max - min) });
     };
     const frameCount = info ? info.numFrames : 1;
-    const stepFrame = (d) => setFrame((f) => Math.max(0, Math.min(frameCount - 1, f + d)));
+    const previousFrameButton = React.useRef(null);
+    const nextFrameButton = React.useRef(null);
+    const stepFrame = (delta) => {
+      const index = Math.max(0, Math.min(frameCount - 1, frame + delta));
+      if (index === 0 && document.activeElement === previousFrameButton.current || index === frameCount - 1 && document.activeElement === nextFrameButton.current) {
+        rootRef.current?.focus({ preventScroll: true });
+      }
+      setFrame(index);
+    };
     const fullScreenButton = React.useRef(null);
     const wasExpanded = React.useRef(false);
     React.useLayoutEffect(() => {
@@ -1198,6 +1206,7 @@ function register(platform2) {
       /* @__PURE__ */ React.createElement("div", { className: "flex items-center gap-3 flex-nowrap overflow-x-auto text-[11px] py-1.5 px-2 bg-bg1 border border-line rounded-[5px]" }, !expanded && /* @__PURE__ */ React.createElement("span", { className: "mono text-text-faint whitespace-nowrap" }, `${info.cols}\xD7${info.rows}`), info.numFrames > 1 && /* @__PURE__ */ React.createElement("span", { className: "inline-flex items-center gap-1.5" }, /* @__PURE__ */ React.createElement(
         "button",
         {
+          ref: previousFrameButton,
           className: "btn btn-sm",
           title: "Previous frame (\u2190)",
           disabled: frame <= 0,
@@ -1207,6 +1216,7 @@ function register(platform2) {
       ), /* @__PURE__ */ React.createElement("span", { className: "mono" }, `Frame ${frame + 1} / ${info.numFrames}`), /* @__PURE__ */ React.createElement(
         "button",
         {
+          ref: nextFrameButton,
           className: "btn btn-sm",
           title: "Next frame (\u2192)",
           disabled: frame >= info.numFrames - 1,

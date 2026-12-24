@@ -14,6 +14,19 @@
 
 import { rowKeyAllowed } from './row-navigation.js';
 
+function minimumHeight(pane: Element | null) {
+    const region = pane?.matches('[data-region="results"]') ? pane : pane?.querySelector(':scope > [data-region="results"]');
+    if (!pane || !region) return 48;
+    const scroll = region.querySelector<HTMLElement>('.dt-wrap');
+    const table = scroll?.querySelector('table');
+    const row = table?.tBodies[0]?.rows[0];
+    if (!scroll || !table || !row) return 112;
+    // Include padding, scrollbars and any filter bar inside the pane. Use
+    // measured rows so larger fonts and comfortable density still fit.
+    const chrome = Math.max(0, pane.getBoundingClientRect().height - scroll.clientHeight);
+    return Math.max(112, Math.ceil(chrome + (table.tHead?.offsetHeight ?? 0) + row.offsetHeight));
+}
+
 function split(handle: HTMLElement) {
     const vertical = handle.dataset.orient ? handle.dataset.orient === 'v' : !!handle.parentElement?.classList.contains('vertical');
     const next = handle.dataset.resize === 'next';
@@ -21,21 +34,28 @@ function split(handle: HTMLElement) {
     if (!target) return;
     const dimension = vertical ? 'height' : 'width';
     const size = target.getBoundingClientRect()[dimension];
-    const max = Math.max(48, (handle.parentElement?.getBoundingClientRect()[dimension] || size) - 48);
+    // The pager or filter bar can sit between the results and the handle.
+    // Only the two panes exchange space. Keep a header and a row visible.
+    const results = vertical && next && handle.parentElement?.querySelector(':scope > [data-region="results"]');
+    const other = results || (next ? handle.previousElementSibling : handle.nextElementSibling);
+    const available = size + (other?.getBoundingClientRect()[dimension] ?? 0);
+    const min = vertical ? minimumHeight(target) : 48;
+    const max = Math.max(min, available - (vertical ? minimumHeight(other) : 48));
     const announce = (value: number) => {
         if (!handle.hasAttribute('role')) return;
+        handle.setAttribute('aria-valuemin', String(Math.round(Math.min(value, min))));
         handle.setAttribute('aria-valuemax', String(Math.round(Math.max(value, max))));
         handle.setAttribute('aria-valuenow', String(Math.round(value)));
         handle.setAttribute('aria-valuetext', Math.round(value) + ' pixels');
     };
     const resize = (value: number) => {
-        const result = Math.max(48, value);
+        const result = Math.min(max, Math.max(min, value));
         target.style.flex = 'none';
         target.style[dimension] = result + 'px';
         target.style[vertical ? 'maxHeight' : 'maxWidth'] = 'none';
         announce(result);
     };
-    return { vertical, next, size, max, resize, announce };
+    return { vertical, next, size, min, max, resize, announce };
 }
 
 export function splitter(label: string, orientation: 'horizontal' | 'vertical') {
@@ -51,13 +71,13 @@ export function splitter(label: string, orientation: 'horizontal' | 'vertical') 
             if (!rowKeyAllowed(event) || event.shiftKey) return;
             const pane = split(e.currentTarget);
             if (!pane) return;
-            const { vertical, size, next, max, resize } = pane;
+            const { vertical, size, next, min, max, resize } = pane;
             const step = next ? -16 : 16;
             switch (event.key) {
-                case 'Home': resize(48); break;
+                case 'Home': resize(min); break;
                 case 'End': resize(max); break;
-                case vertical ? 'ArrowUp' : 'ArrowLeft': resize(Math.min(max, size - step)); break;
-                case vertical ? 'ArrowDown' : 'ArrowRight': resize(Math.min(max, size + step)); break;
+                case vertical ? 'ArrowUp' : 'ArrowLeft': resize(size - step); break;
+                case vertical ? 'ArrowDown' : 'ArrowRight': resize(size + step); break;
                 default: return;
             }
             e.preventDefault();

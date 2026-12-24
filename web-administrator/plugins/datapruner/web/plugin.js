@@ -1,5 +1,6 @@
 // plugins/datapruner/web/plugin.tsx
 import { actionList } from "/core/action-list.js";
+import { insertionHint, insertionTarget } from "/core/insertion-target.js";
 import { platform } from "@oie/web-shell";
 var React = platform.React;
 var TASK_GROUP = "settings_Data Pruner";
@@ -204,7 +205,10 @@ function register(platform2) {
     const [filePattern, setFilePattern] = React.useState("");
     const rootInputRef = React.useRef(null);
     const patternInputRef = React.useRef(null);
-    const lastVarTargetRef = React.useRef(null);
+    const [destination] = React.useState(() => insertionTarget(
+      (field) => field === rootInputRef.current ? "Root Path" : field === patternInputRef.current ? "File Pattern" : null,
+      "Root Path"
+    ));
     const insertArchiveVar = (input, token) => {
       if (!input || input.disabled || !allowed("doSave") || !mountedRef.current) return;
       const setter = input === rootInputRef.current ? setRootFolder : setFilePattern;
@@ -214,11 +218,10 @@ function register(platform2) {
       setArchiverDirty(true);
       const pos = s + token.length;
       requestAnimationFrame(() => {
+        if (!input.isConnected || input.disabled) return;
         input.focus();
-        try {
-          input.setSelectionRange(pos, pos);
-        } catch {
-        }
+        input.setSelectionRange(pos, pos);
+        destination.choose(input);
       });
     };
     const onArchiveVarDragOver = (ev) => {
@@ -850,9 +853,7 @@ function register(platform2) {
         type: "text",
         value: rootFolder,
         disabled: !archiveEnabled,
-        onFocus: () => {
-          lastVarTargetRef.current = rootInputRef.current;
-        },
+        ...destination.events,
         onDragOver: onArchiveVarDragOver,
         onDrop: onArchiveVarDrop,
         onInput: (e) => {
@@ -871,9 +872,7 @@ function register(platform2) {
         type: "text",
         value: filePattern,
         disabled: !archiveEnabled,
-        onFocus: () => {
-          lastVarTargetRef.current = patternInputRef.current;
-        },
+        ...destination.events,
         onDragOver: onArchiveVarDragOver,
         onDrop: onArchiveVarDrop,
         onInput: (e) => {
@@ -885,15 +884,15 @@ function register(platform2) {
           setArchiverDirty(true);
         }
       }
-    ))), /* @__PURE__ */ React.createElement(
+    )), /* @__PURE__ */ React.createElement("div", { className: "hint" }, /* @__PURE__ */ React.createElement("strong", { role: "status", ref: destination.statusRef }), ". ", insertionHint)), /* @__PURE__ */ React.createElement(
       "div",
       {
         className: "border border-line rounded-[4px] py-1 min-w-[162px] max-w-[207px] bg-bg1 overflow-auto self-stretch",
         style: { opacity: archiveEnabled ? 1 : 0.5 },
         ref: (node) => node ? actionList(node) : void 0,
         role: "group",
-        "aria-label": "Insert a variable in the last focused path or pattern",
-        title: "Drag a variable, or press Enter to insert it in the last focused Root Path or File Pattern"
+        "aria-label": "Archive variables",
+        title: "Drag a variable or press Enter to insert it at the chosen caret"
       },
       ARCHIVE_VARS.map((v) => /* @__PURE__ */ React.createElement(
         "button",
@@ -903,7 +902,7 @@ function register(platform2) {
           disabled: !archiveEnabled || !canSave,
           draggable: archiveEnabled && canSave,
           className: "block w-full text-left py-[3px] px-3 text-[11px] select-none cursor-grab hover:bg-bg2",
-          onClick: () => archiveEnabled && canSave && insertArchiveVar(lastVarTargetRef.current || rootInputRef.current, v.token),
+          onClick: () => archiveEnabled && canSave && insertArchiveVar(destination.resolve() || rootInputRef.current, v.token),
           onDragStart: (ev) => {
             ev.dataTransfer.clearData();
             ev.dataTransfer.setData(ARCHIVE_VAR_MIME, v.token);

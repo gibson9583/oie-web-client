@@ -2,6 +2,7 @@ import { splitter } from '../../core/resize.js';
 import { editKey, editorRows } from '../../core/editor-rows.js';
 import { rowPoint } from '../../core/row-navigation.js';
 import { actionList as bindActionList } from '../../core/action-list.js';
+import { insertionHint, insertionTarget } from '../../core/insertion-target.js';
 import { ElementType, isElementEnabled } from '../../core/element-types.js';
 import { isNewChannelDraft, loadChannelForEdit } from '../../core/channel-save.js';
 import { loadErrorMessage } from '../load-error.js';
@@ -767,7 +768,7 @@ function ReferenceTab({ dragRef, insert, channelId, context, getVariables, refre
             <div className="field">
                 <input type="text" aria-label="Filter references" placeholder="Filter…" value={query} onChange={(e: any) => setQuery(e.target.value)} />
             </div>
-            <div className="hint">Focus an editable field first. Use arrows to browse, then Enter to insert.</div>
+            <div className="hint">Use arrows to browse, then Enter to insert.</div>
             <div role="group" aria-label="References" ref={el => el ? bindActionList(el) : undefined}
                 className="border border-line rounded overflow-auto flex-1 min-h-[108px]">
                 {visible.length
@@ -1097,7 +1098,7 @@ function TreeSection({ side, varName, hidden, query, hideEmpty, target, dragRef,
                     footer: selected => selected ? <>
                         <code title={selected.source.accessor}>{selected.source.accessor}</code>
                         <button type="button" className="btn btn-sm" onClick={() => copyAccessor(selected.source.accessor)}>Copy</button>
-                    </> : 'Focus a field first, then choose Insert Accessor in row actions or drag a row.'
+                    </> : 'Choose Insert Accessor in row actions or drag a row.'
                 }} />
         </section>
     );
@@ -1174,6 +1175,9 @@ function SidePanel({ ctx }: any) {
                 </TabsPrimitive.List>
                 <SideCollapseButton label="the reference panel" onCollapse={() => setCollapsed(true)} />
             </div>
+            {label !== 'Message Templates' && <div className="hint px-3">
+                <strong role="status" ref={ctx.destination.statusRef} />. {insertionHint}
+            </div>}
             <TabsPrimitive.Content value={String(Math.min(active, labels.length - 1))} className="tab-body">
                 {body}
             </TabsPrimitive.Content>
@@ -2165,28 +2169,27 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
        the main tree's reconciliation: a plain div appended behind a ref, with
        the panel mounted into it as a separate React root. The panel reads live
        editor state through stable ctx getters. */
-    // Keep only a live element reference for this editor instance, never
-    // its text. Both keyboard insertion and drops resolve the same target.
-    const insertTarget = useRef<HTMLElement | null>(null);
-    function trackTarget(target: EventTarget | null) {
-        if (!(target instanceof HTMLElement) || sideHostRef.current?.contains(target)) return;
-        if (resolveEditorAt(target)) insertTarget.current = target;
-    }
+    const sideWrapRef = useRef<any>(null);
+    const sideHostRef = useRef<any>(null);
+    const sidePlaceholderRef = useRef<any>(null);
+    const [destination] = useState(() => insertionTarget(field => {
+        if (sideHostRef.current?.contains(field) || !resolveEditorAt(field)) return null;
+        if (field.closest('.ce')) return 'code editor';
+        return field.getAttribute('aria-label') || field.closest('.field')?.querySelector('label')?.textContent || 'selected field';
+    }));
+    useLayoutEffect(() => destination.clear(), [destination, selectedPath, elementContextRevision, bottomTab]);
     function insert(getText: (target: HTMLElement) => string) {
         if (!canEditElements()) return;
-        const target = insertTarget.current;
+        const target = destination.resolve();
         const editor = target?.isConnected && target.getClientRects().length ? resolveEditorAt(target) : null;
         if (!target || !editor || target.closest('[inert]')) {
-            toast('Focus an editable step or rule field before inserting.', 'warn');
+            destination.clear();
+            toast(insertionHint, 'warn');
             return;
         }
         const token = getText(target);
         if (token) insertAccessor(editor, token);
     }
-    const sideWrapRef = useRef<any>(null);
-    const sideHostRef = useRef<any>(null);
-    const sidePlaceholderRef = useRef<any>(null);
-
     function restoreSidePanel() {
         const ph = sidePlaceholderRef.current;
         const host = sideHostRef.current;
@@ -2208,6 +2211,7 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
             target: isFilter ? connector.transformer : target, version, connectorType, channel,
             dragRef,
             insert,
+            destination,
             treeAccessor: (source: TreeAccessorSource, event: AccessorTarget) => {
                 const segment = event.target instanceof Element && event.target.closest('[data-message-segment]');
                 const raw = source.accessor.replace(/\.toString\(\)$/, '');
@@ -2251,13 +2255,13 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
        tree/reference drags through the same callback as the main editor. */
     useEffect(() => {
         if (missingConnector) return undefined;
-        const trackPopoutTarget = (event: FocusEvent) => trackTarget(event.target);
+        const trackPopoutTarget = (event: FocusEvent) => destination.choose(event.target);
         const onCodeView = (e: any) => {
             const d = e.detail || {};
             const rootEl = rootRef.current;
             const host = sideHostRef.current;
             if (d.open && d.origin && rootEl && rootEl.contains(d.origin) && !sidePlaceholderRef.current && host) {
-                insertTarget.current = null;
+                destination.clear();
                 d.editorEl.addEventListener('focusin', trackPopoutTarget);
                 const fallback = d.getDropText;
                 d.getDropText = (event: DragEvent) => {
@@ -2271,6 +2275,7 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
                 d.body.appendChild(h('div.ce-popout-sidepanel', host));
             } else if (!d.open && sidePlaceholderRef.current) {
                 d.editorEl.removeEventListener('focusin', trackPopoutTarget);
+                destination.clear();
                 restoreSidePanel();
             }
         };
@@ -2292,7 +2297,10 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
     const canEdit = platform.checkTask('channelEdit', 'doSaveChannel');
 
     return (
-        <div className="view-body flush flex flex-1 min-h-0" ref={rootRef} onFocusCapture={event => trackTarget(event.target)}>
+        <div className="view-body flush flex flex-1 min-h-0" ref={rootRef} {...destination.events}
+            onFocusCapture={event => {
+                if (event.target.closest('.ce')) destination.chooseInitial(event.target);
+            }}>
             {/* split-reflow: below the tablet breakpoint the CSS stacks this outer
                 split vertically so the fixed-width reference panel doesn't
                 overflow (app.css). */}
@@ -2329,7 +2337,7 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
                                 onMenu={showStepMenu} />
                         </div>
                     </div>
-                    <div {...splitter('Rules and steps', 'vertical')} className="split-handle" data-editor-overtake="" />
+                    <div {...splitter('Rules and steps', 'horizontal')} className="split-handle" data-editor-overtake="" />
                     <div data-region={embedded ? undefined : "detail"} className="split-b flex flex-col min-h-0">
                         <BottomTabs active={bottomTab} onActive={setBottomTab} tabs={[
                             {

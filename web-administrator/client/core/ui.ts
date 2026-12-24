@@ -378,8 +378,11 @@ function domModal({ title, body, buttons = [], focusPrimary, size = '', onClose,
     };
 
     function onKeyDown(e: KeyboardEvent): void {
-        if (!isTopmost()) return;
-        if (e.key === 'Escape') { requestClose(); return; }
+        if (!isTopmost() || e.defaultPrevented) return;
+        if (e.key === 'Escape') {
+            if (!e.repeat && !e.isComposing && e.keyCode !== 229) requestClose();
+            return;
+        }
         if (e.key !== 'Tab') return;
         const ring = focusable(dialog);
         if (!ring.length) { e.preventDefault(); return; }

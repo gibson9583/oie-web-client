@@ -474,8 +474,37 @@ function DashboardView({ onToggleView, control }: { onToggleView: () => void; co
     const setTagMode = (v: any) => { setTagModeState(v); saveTagMode(v); };
     const setShowStats = (v: any) => { setShowStatsState(v); lsSet('oie-dash-stats', v ? 'on' : 'off'); };
 
-    const visibleStatuses = useMemo(() => filterStatuses(statuses, filterText, chips, tags)
+    const filteredStatuses = useMemo(() => filterStatuses(statuses, filterText, chips, tags)
         .filter((status): status is typeof status & { channelId: string } => !!status.channelId), [statuses, filterText, chips, tags]);
+    // Group totals and explicit group commands include collapsed members.
+    // Implicit selections, restored rows and retained menus must not.
+    const grouped = useMemo(() => {
+        const byId = new Map(statuses.map(s => [s.channelId, s]));
+        const used = new Set();
+        const rows: any[] = [];
+        for (const group of groups) {
+            const memberIds = api.asList(group.channels, 'channel').map(c => c.id).filter(Boolean);
+            const members = memberIds.map(id => byId.get(id)).filter(Boolean);
+            members.forEach(m => used.add(m.channelId));
+            if (members.length) rows.push({ group, members });
+        }
+        const defaults = statuses.filter(s => !used.has(s.channelId));
+        if (defaults.length || !rows.length) {
+            rows.unshift({
+                group: { id: '__default__', name: 'Default Group', description: 'Channels not part of a group will appear here.' },
+                members: defaults
+            });
+        }
+        return rows;
+    }, [statuses, groups]);
+    const visibleStatuses = useMemo(() => {
+        if (viewMode !== 'group' || !collapsedGroups.size) return filteredStatuses;
+        const expanded = new Set<string>();
+        for (const { group, members } of grouped) {
+            if (!collapsedGroups.has(group.id)) for (const member of members) expanded.add(member.channelId);
+        }
+        return filteredStatuses.filter(status => expanded.has(status.channelId));
+    }, [filteredStatuses, grouped, collapsedGroups, viewMode]);
     const visibleIds = new Set(visibleStatuses.map(s => s.channelId));
     const matchingSelection = new Set([...rememberedSelected].filter(id => visibleIds.has(id)));
     const selected = statusesFresh ? matchingSelection : EMPTY_SET;
@@ -495,7 +524,9 @@ function DashboardView({ onToggleView, control }: { onToggleView: () => void; co
         if (awaitingRestoredFilterTags || (!statusesFresh && !filterEdited)) return;
         // Filter edits can hide cached rows before a fresh poll can establish removal.
         const cachedIds = statusesFresh ? null : new Set(statuses.map(s => s.channelId));
-        const ids = new Set(visibleStatuses.map(s => s.channelId));
+        // Before groups load, every channel temporarily belongs to Default.
+        const rows = groupsQ.isPending ? filteredStatuses : visibleStatuses;
+        const ids = new Set(rows.map(s => s.channelId));
         const keepChannel = (id: string) => ids.has(id) || (cachedIds !== null && !cachedIds.has(id));
         if (lastClickedRef.current && !keepChannel(lastClickedRef.current)) lastClickedRef.current = null;
         setSelected(prev => {
@@ -505,10 +536,10 @@ function DashboardView({ onToggleView, control }: { onToggleView: () => void; co
         setSelectedConnector((prev: any) => {
             if (!prev || !keepChannel(prev.channelId)) return null;
             if (!statusesFresh) return prev;
-            return visibleStatuses.some(st => st.channelId === prev.channelId
+            return rows.some(st => st.channelId === prev.channelId
                 && childrenOf(st).some((child: any) => child.metaDataId === prev.metaDataId)) ? prev : null;
         });
-    }, [statuses, visibleStatuses, statusesFresh, filterEdited, awaitingRestoredFilterTags, setSelected, setSelectedConnector]);
+    }, [statuses, visibleStatuses, filteredStatuses, groupsQ.isPending, statusesFresh, filterEdited, awaitingRestoredFilterTags, setSelected, setSelectedConnector]);
 
     /* Selection handed to the dashboard tabs (Connection Log, …): the selected
        connector's scope, otherwise the selected channels. */
@@ -565,7 +596,16 @@ function DashboardView({ onToggleView, control }: { onToggleView: () => void; co
             : rows.length > 0 && !rows.some(s => isHaltableNonSyncing(s.state));
         if (!valid) { toast('The selection or status changed. Choose the action again.', 'warn'); return; }
         const targets = rows.map(s => s.channelId);
-        await control(targets, async () => {
+        await control(action, targets, async () => {
+            if (action === 'halt') {
+                if (!await confirmDialog('Halt channels', `Halting forcibly kills processing threads. Halt ${describeTargets('channel', rows)}?`, { danger: true, okLabel: 'Halt' })) return;
+                const [target] = currentTargets(targets);
+                if (!target || !displayedRows.current?.chosenSelected.has(target.channelId) || !isHaltable(target.state)
+                    || !platform.checkTask('dashboard', 'doHalt')) {
+                    toast('The selection, status or permissions changed. Choose the action again.', 'warn');
+                    return;
+                }
+            }
             try { if (await runLifecycle(action, targets)) await refresh(); }
             catch (e: any) {
                 toast(`${label} failed: ${e.message}`, 'error');
@@ -583,13 +623,7 @@ function DashboardView({ onToggleView, control }: { onToggleView: () => void; co
     const startTask = (ids: any) => controlChannels('start', 'Start', ids);
     const pauseTask = (ids: any) => controlChannels('pause', 'Pause', ids);
     const stopTask = (ids: any) => controlChannels('stop', 'Stop', ids);
-    async function haltTask(ids: string[]) {
-        const targets = currentTargets(ids);
-        if (!needIds(targets)) return;
-        if (await confirmDialog('Halt channels', `Halting forcibly kills processing threads. Halt ${describeTargets('channel', targets)}?`, { danger: true, okLabel: 'Halt' })) {
-            controlChannels('halt', 'Halt', targets.map(s => s.channelId));
-        }
-    }
+    const haltTask = (ids: string[]) => controlChannels('halt', 'Halt', ids);
     const undeployTask = (ids: string[]) => controlChannels('undeploy', 'Undeploy', ids);
     function sendMessageTask(ids: string[]) {
         ids = currentTargets(ids).map(s => s.channelId);
@@ -618,28 +652,6 @@ function DashboardView({ onToggleView, control }: { onToggleView: () => void; co
             channels: targets,
             onDone: () => refresh()
         });
-    }
-
-    /* ---- grouping ---- */
-
-    function groupedStatuses() {
-        const byId = new Map(statuses.map(s => [s.channelId, s]));
-        const used = new Set();
-        const rows: any[] = [];
-        for (const group of groups) {
-            const memberIds = api.asList(group.channels, 'channel').map(c => c.id).filter(Boolean);
-            const members = memberIds.map(id => byId.get(id)).filter(Boolean);
-            members.forEach(m => used.add(m.channelId));
-            if (members.length) rows.push({ group, members });
-        }
-        const defaults = statuses.filter(s => !used.has(s.channelId));
-        if (defaults.length || !rows.length) {
-            rows.unshift({
-                group: { id: '__default__', name: 'Default Group', description: 'Channels not part of a group will appear here.' },
-                members: defaults
-            });
-        }
-        return rows;
     }
 
     /* ---- columns ---- */
@@ -803,8 +815,9 @@ function DashboardView({ onToggleView, control }: { onToggleView: () => void; co
     // Groups with their channels sorted, and the groups themselves ordered by the
     // active column. Single source for BOTH the tree and the shift-select order.
     function orderedGroups() {
-        const rows = groupedStatuses().map(({ group, members }) => ({
-            group, members: sortChannels(members.filter((st: any) => visibleIds.has(st.channelId)))
+        const matching = new Set(filteredStatuses.map(s => s.channelId));
+        const rows = grouped.map(({ group, members }) => ({
+            group, members: sortChannels(members.filter((st: any) => matching.has(st.channelId)))
         }));
         const sortKey = sort.key, sortDir = sort.dir;
         const valueOf = (r: any) => (sortKey === 'name'
@@ -963,7 +976,9 @@ function DashboardView({ onToggleView, control }: { onToggleView: () => void; co
         const ids = members.map((m: any) => m.channelId);
         const initialMemberIds = new Set(ids);
         lastClickedRef.current = null;
-        applySelection(initialMemberIds, null);
+        // Expose the selected members even when the group was collapsed.
+        if (collapsedGroups.has(group.id)) onToggleCollapse(`group:${group.id}`);
+        applySelection(initialMemberIds, null, members);
         const anyState = (fn: any) => members.some(fn);
         const clearStats = () => {
             const current = displayedRows.current;
@@ -1070,7 +1085,7 @@ function DashboardView({ onToggleView, control }: { onToggleView: () => void; co
             const picked = displayedRows.current?.chosenConnector;
             if (!connector || picked?.channelId !== connector.channelId || picked?.metaDataId !== connector.metaDataId
                 || !(connector.state === 'PAUSED' || connector.state === (method === 'startConnector' ? 'STOPPED' : 'STARTED'))) return;
-            await control([connector.channelId], async () => {
+            await control('connector', [connector.channelId], async () => {
                 try { await (api.status as any)[method](connector.channelId, connector.metaDataId); }
                 catch (err: any) { toast(err.message, 'error'); }
                 await refresh();
@@ -1203,7 +1218,7 @@ function DashboardView({ onToggleView, control }: { onToggleView: () => void; co
     const channelsText = `${statuses.length} Deployed Channel${statuses.length === 1 ? '' : 's'}`;
     const countsText = !loaded ? '' : viewMode === 'channel'
         ? channelsText
-        : (() => { const rows = groupedStatuses(); return `${rows.length} Group${rows.length === 1 ? '' : 's'}, ${channelsText}`; })();
+        : `${grouped.length} Group${grouped.length === 1 ? '' : 's'}, ${channelsText}`;
     const emptyText = loaded
         ? (
             <div className="dt-empty">
