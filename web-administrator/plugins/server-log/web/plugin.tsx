@@ -207,10 +207,15 @@ function ServerLogTab() {
     const [attach] = React.useState(editorRows);
     React.useLayoutEffect(() => {
         const host = tableBody.current;
-        if (host) return attach(host, sortedItems.map((item: any, i: number) => ({
+        if (!host) return;
+        const detach = attach(host, sortedItems.map((item: any, i: number) => ({
             key: String(item.id), element: host.rows[i + (error ? 1 : 0)], inspect: () => showDetail(item)
         })));
-    });
+        // A poll can push a retained row out of the viewport without moving
+        // focus. Leave scrolling alone once focus has left the list.
+        host.querySelector('tr:focus')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        return detach;
+    }, [attach, sortedItems, error]);
     const headerTh = (key: any, label: any, extra = '') => (
         <th className={'sortable sticky top-0 z-[1] bg-bg2 text-left ' + extra} {...sortableHeader(key, sort, handleSort)}>
             {label}

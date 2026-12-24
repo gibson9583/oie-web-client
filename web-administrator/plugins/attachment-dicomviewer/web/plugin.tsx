@@ -531,7 +531,9 @@ export function register(platform: Platform) {
             wasExpanded.current = expanded;
         }, [expanded]);
         const onKeyDown = (e: any) => {
-            if (e.defaultPrevented || e.nativeEvent.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+            // Option+Tab is keyboard navigation in Safari, in both directions.
+            if (e.defaultPrevented || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229
+                || e.ctrlKey || e.metaKey || (e.altKey && e.key !== 'Tab')) return;
             if (expanded && e.key === 'Escape' && !e.repeat) {
                 e.preventDefault();
                 setExpanded(false);
@@ -739,7 +741,7 @@ export function register(platform: Platform) {
                 style={expanded
                     ? { width: 'calc(100vw - 40px)', height: 'calc(100vh - 40px)', maxHeight: 'none' }
                     : undefined}
-                {...(expanded ? { role: 'dialog', 'aria-modal': true, 'aria-label': title } : null)}>
+                {...(expanded ? { role: 'dialog', 'aria-modal': true, 'data-state': 'open' } : null)}>
                 {/* Only the dialog gets a heading; inline, the toolbar carries
                     the dimensions and every spare pixel goes to the image. */}
                 <div className={expanded ? 'modal-header' : 'hidden'}>

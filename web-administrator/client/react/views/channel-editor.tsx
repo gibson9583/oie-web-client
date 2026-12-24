@@ -1,5 +1,6 @@
 import { editKey, editorRows, type EditorRow } from '../../core/editor-rows.js';
 import { actionList as bindActionList } from '../../core/action-list.js';
+import { connectorMappingTarget, insertionHint } from '../../core/insertion-target.js';
 import { describeTargets } from '../action-targets.js';
 import { CHANNEL_SCRIPTS, channelScripts, channelScriptsMatch, destinationQueueValues, normalizeImportedConnectorProperties, pruningAgeDraft } from '../channel-settings.js';
 import { loadErrorMessage } from '../load-error.js';
@@ -2181,7 +2182,7 @@ function DestEditor({ dest, channel, version, engineTypes, markDirty, syncRows }
     );
 }
 
-function MappingsRail({ onInsert, dragRef, mappings }: any) {
+function MappingsRail({ onInsert, dragRef, mappings, keyboardTarget }: any) {
     // Shares its collapse flag with the wizard's rail — same rail, same choice.
     const [collapsed, setCollapsed] = useSideCollapse('dest-mappings');
     if (collapsed) {
@@ -2196,11 +2197,12 @@ function MappingsRail({ onInsert, dragRef, mappings }: any) {
                     <SideCollapseButton label="Destination Mappings" onCollapse={() => setCollapsed(true)} />
                 </div>
             </div>
-            <div ref={el => el ? bindActionList(el) : undefined} role="group" aria-label="Destination mappings" className="overflow-auto flex-1 py-1 px-0">
+            <div ref={el => el ? bindActionList(el) : undefined} role="group" aria-label="Destination mappings"
+                className="overflow-auto flex-1 py-1 px-0" onFocus={keyboardTarget.validate}>
                 {mappings.map(([label, token]: [string, string]) => (
                     <button type="button" key={label} draggable title={token}
                         className="block w-full text-left border-0 bg-transparent py-[3px] px-3 cursor-pointer text-[11px] truncate hover:bg-bg3"
-                        onClick={() => onInsert(token)}
+                        onClick={event => onInsert(token, event.detail === 0)}
                         onDragStart={(e: any) => {
                             dragRef.current = token;
                             e.dataTransfer.effectAllowed = 'copy';
@@ -2212,6 +2214,7 @@ function MappingsRail({ onInsert, dragRef, mappings }: any) {
                     </button>
                 ))}
             </div>
+            <div className="hint px-3 pb-2"><strong role="status" ref={keyboardTarget.statusRef} />. {insertionHint}</div>
         </div>
     );
 }
@@ -2222,9 +2225,15 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
     // drives re-renders.
     const [, setSelectedIdState] = useState<any>(initialDestinationId ?? null);
     const selectedIdRef = useRef<any>(initialDestinationId ?? null);
-    const setSelectedId = (id: any) => { selectedIdRef.current = id; setSelectedIdState(id); };
+    const [keyboardTarget] = useState(() => connectorMappingTarget(mappingResolveEditorAt));
+    const setSelectedId = (id: any) => {
+        if (String(id) !== String(selectedIdRef.current)) keyboardTarget.clear();
+        selectedIdRef.current = id;
+        setSelectedIdState(id);
+    };
     const tableHostRef = useRef<any>(null);
     const tableRef = useRef<any>(null);
+    const editorHostRef = useRef<HTMLDivElement>(null);
 
     const dests = () => oie.destinationsOf(channel);
     const selectedDest = () => dests().find(d => String(d.metaDataId) === String(selectedIdRef.current));
@@ -2233,6 +2242,10 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
     // mapping click can insert after focus moved to the mapping list.
     const insertTargetRef = useRef<any>(null);
     const dragRef = useRef<any>(null);
+    useEffect(() => {
+        const host = editorHostRef.current;
+        if (host) return keyboardTarget.bind(host);
+    }, [keyboardTarget]);
 
     function refresh() {
         // Always keep a destination selected (classic behavior): fall back to
@@ -2451,9 +2464,10 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    /* Mapping token insertion (click) — into the last focused field/editor. */
-    function insertToken(token: any) {
-        const target = insertTargetRef.current;
+    function insertToken(token: any, keyboard: boolean) {
+        // Honor the displayed destination even when Tab and pointer clicks
+        // are mixed. Only pointer clicks can fall back to focus alone.
+        const target = mappingResolveEditorAt(keyboardTarget.resolve()) ?? (keyboard ? null : insertTargetRef.current);
         if (target && target.monaco) {
             const inst = target.monaco;
             const node = inst.getDomNode && inst.getDomNode();
@@ -2530,7 +2544,7 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
     return (
         <div className="flex-1 min-h-0 dest-layout flex gap-3.5 items-stretch"
             onDragOver={onMappingDragOver} onDrop={onMappingDrop}>
-            <div className="flex-auto min-w-0 flex flex-col min-h-0" onFocus={trackFocus}>
+            <div ref={editorHostRef} className="flex-auto min-w-0 flex flex-col min-h-0" onFocus={trackFocus}>
                 {/* The editor area below reserves a scrollbar gutter; reserve the
                     identical gutter here (overflow-y creates the scroll container
                     the property needs) so the grid's right edge lines up with the
@@ -2544,7 +2558,7 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
                         syncRows={() => tableRef.current && tableRef.current.setRows(dests())} />
                 </div>
             </div>
-            <MappingsRail onInsert={insertToken} dragRef={dragRef}
+            <MappingsRail onInsert={insertToken} dragRef={dragRef} keyboardTarget={keyboardTarget}
                 mappings={destinationMappingsFor(selectedDest()?.properties, channel, selectedDest())} />
         </div>
     );

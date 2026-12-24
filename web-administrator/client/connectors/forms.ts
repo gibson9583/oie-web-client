@@ -9,6 +9,7 @@
  */
 
 import { actionList } from '../core/action-list.js';
+import { insertionHint, insertionTarget } from '../core/insertion-target.js';
 import { h, clear, field, textInput, numberInput, select, checkbox, icon, toast, taskButton, modal } from '../core/ui.js';
 import { createCodeEditor } from '../core/codeeditor.js';
 import * as api from '../core/api.js';
@@ -749,7 +750,14 @@ function abbrevFor(hex: unknown): string {
 
 export function frameModeSettingsDialog(tm: any, onChange: () => void, opts: { mllp?: boolean } = {}): void {
     const mllp = !!opts.mllp;
-    const hexInput = (val: unknown, label: string) => textInput(String(val || ''), { 'aria-label': label, class: 'w-[108px] font-mono' });
+    const byteInputs = new Set<HTMLInputElement>();
+    const hexInput = (val: unknown, label: string) => {
+        const input = textInput(String(val || ''), { 'aria-label': label, class: 'w-[108px] font-mono' });
+        byteInputs.add(input);
+        return input;
+    };
+    const keyboardTarget = insertionTarget(field => field instanceof HTMLInputElement
+        && byteInputs.has(field) && !field.disabled ? field.getAttribute('aria-label') : null);
     const startInput = hexInput(tm.startOfMessageBytes, 'Start of Message Bytes');
     const endInput = hexInput(tm.endOfMessageBytes, 'End of Message Bytes');
     let lastFocused = startInput;
@@ -761,7 +769,17 @@ export function frameModeSettingsDialog(tm: any, onChange: () => void, opts: { m
     }, Object.entries(CONTROL_ABBR).map(([hex, abbr]) => h('button.tree-node', { type: 'button',
         title: `Insert 0x${hex}`,
         class: 'block w-full text-left border-0 bg-transparent cursor-pointer font-mono text-[11px]',
-        onClick: () => { lastFocused.value = (lastFocused.value || '') + hex; lastFocused.focus(); if (lastFocused.oninput) (lastFocused.oninput as any)(); }
+        onClick: (event: MouseEvent) => {
+            const keyboard = event.detail === 0;
+            const input = keyboardTarget.resolve() ?? (keyboard ? null : lastFocused);
+            if (!(input instanceof HTMLInputElement) || input.disabled) return;
+            const start = keyboard ? input.selectionStart ?? input.value.length : input.value.length;
+            const end = keyboard ? input.selectionEnd ?? start : start;
+            input.value = input.value.slice(0, start) + hex + input.value.slice(end);
+            input.focus();
+            input.setSelectionRange(start + hex.length, start + hex.length);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
     }, `<${abbr}>`)));
 
     actionList(abbrevList);
@@ -799,6 +817,7 @@ export function frameModeSettingsDialog(tm: any, onChange: () => void, opts: { m
         const setV2Enabled = (on: boolean) => {
             [ackInput, nackInput, retryInput].forEach((el: any) => { el.disabled = !on; });
             [ackRow, nackRow, retryRow].forEach((r: any) => { r.style.opacity = on ? '1' : '0.5'; });
+            keyboardTarget.validate();
         };
         v2Yes.addEventListener('change', () => setV2Enabled(true));
         v2No.addEventListener('change', () => setV2Enabled(false));
@@ -821,12 +840,17 @@ export function frameModeSettingsDialog(tm: any, onChange: () => void, opts: { m
     startInput.oninput = () => { leftRows[1].lastChild!.textContent = abbrevFor(startInput.value); };
     endInput.oninput = () => { leftRows[2].lastChild!.textContent = abbrevFor(endInput.value); };
 
+    const status = h('strong', { role: 'status' });
+    keyboardTarget.statusRef(status);
+    const fields = h('div', { class: 'flex-1 min-w-[216px]' }, leftRows);
+    keyboardTarget.bind(fields);
     modal({
         title: mllp ? 'MLLP Settings' : 'Transmission Mode Settings',
         size: 'wide',
         body: h('div', { class: 'flex flex-wrap gap-[16px]' },
-            h('div', { class: 'flex-1 min-w-[216px]' }, leftRows),
-            h('div', { class: 'min-w-[180px]' }, h('div', { class: 'font-[650] mb-2' }, 'Byte Abbreviations'), abbrevList)),
+            fields,
+            h('div', { class: 'min-w-[180px]' }, h('div', { class: 'font-[650] mb-2' }, 'Byte Abbreviations'), abbrevList,
+                h('div.hint', { class: 'mt-2 max-w-[180px]' }, status, '. ', insertionHint))),
         buttons: [
             { label: 'Cancel' },
             {

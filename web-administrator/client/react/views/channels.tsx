@@ -904,9 +904,18 @@ export function ChannelsView() {
         return visibleStorage.some(c => cells[c.key].label.toLowerCase().includes(needle));
     }
 
+    const grouped = channels.length ? groupedChannels() : [];
     const shownChannels = channels.filter(matchesFilter);
-    const shownIds = new Set(shownChannels.map(channel => channel.id));
-    const selected = new Set([...rememberedSelected].filter(id => shownIds.has(id)));
+    // Counts and explicit group actions include collapsed members. A channel
+    // selection can only include rows reachable in the current tree.
+    const expandedIds = groupView && collapsedGroups.size
+        ? new Set(grouped.flatMap(group => collapsedGroups.has(group.id) ? [] : group.channels.map((c: any) => c.id)))
+        : null;
+    const selectableIds = shownChannels.reduce((ids, channel) => {
+        if (!expandedIds || expandedIds.has(channel.id)) ids.add(channel.id);
+        return ids;
+    }, new Set<string>());
+    const selected = new Set([...rememberedSelected].filter(id => selectableIds.has(id)));
     const displayedChannels = useRef<typeof channels>([]);
     const currentSelection = useRef(selected);
     useLayoutEffect(() => { currentSelection.current = selected; });
@@ -935,14 +944,13 @@ export function ChannelsView() {
         if (!actionsReady && !filterEdited) return;
         // Filter edits can hide cached rows before a fresh read can establish removal.
         const cachedIds = actionsReady ? null : new Set(channels.map(channel => channel.id));
-        const visibleIds = new Set(shownChannels.map(channel => channel.id));
-        const keepChannel = (id: string) => visibleIds.has(id) || (cachedIds !== null && !cachedIds.has(id));
+        const keepChannel = (id: string) => selectableIds.has(id) || (cachedIds !== null && !cachedIds.has(id));
         if (lastClickedRef.current && !keepChannel(lastClickedRef.current)) lastClickedRef.current = null;
         setSelected(prev => {
             const next = new Set([...prev].filter(keepChannel));
             return next.size === prev.size ? prev : next;
         });
-    }, [actionsReady, filterEdited, channels, shownChannels, setSelected]);
+    }, [actionsReady, filterEdited, channels, selectableIds, setSelected]);
 
     function currentTargets(ids: ReadonlySet<string>) {
         return displayedChannels.current.filter(channel => ids.has(channel.id));
@@ -2389,7 +2397,6 @@ export function ChannelsView() {
     // channel list (Swing's channel table mode). When there are no channels at
     // all we pass [] so TreeTable shows its empty state (Swing parity: the
     // synthetic Default Group row is not drawn over an empty engine).
-    const grouped = channels.length ? groupedChannels() : [];
     const treeData = groupView
         ? grouped.map((g: any) => ({ kind: 'group', id: g.id, group: g, children: channelNodes(g.channels) }))
         : channelNodes(channels);

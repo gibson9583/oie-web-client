@@ -44,6 +44,7 @@ import {
 // the wizard has no other reason to reference the classic editor, and that lone
 // import is what would otherwise chain the two into one bundle chunk.
 import { destinationMappingsFor } from '../../core/mappings.js';
+import { connectorMappingTarget, insertionHint } from '../../core/insertion-target.js';
 import { ConnectorMappingProvider } from '../../connectors/react-forms.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
 import { usePaletteContext } from '../palette-context.js';
@@ -236,7 +237,7 @@ function EmbeddedElementEditor({ channel, metaDataId, kind, onChange, viewportOf
 /* ---- Destination Mappings rail (velocity variable insert / drag) -------------- */
 
 // The classic editor's Destination Mappings tokens, presented like the alert
-// wizard's Variables panel: click inserts into the last-focused field of the
+// wizard's Variables panel: activation inserts into the chosen field of the
 // connector settings; drag drops into any text field or Monaco editor. Monaco's
 // native drop is bypassed (it snippet-escapes ${...}), so drops insert the token
 // as plain text at the drop point — same approach as the classic editor.
@@ -259,7 +260,7 @@ function insertableAt(node: any) {
     return null;
 }
 
-function insertIntoTarget(target: any, token: any, position?: any) {
+function insertIntoTarget(target: any, token: any, position?: any, useSelection = false) {
     const node = target.monaco ? target.monaco.getDomNode() : target.el;
     if (!node?.isConnected) return false;
     if (target.monaco) {
@@ -267,7 +268,7 @@ function insertIntoTarget(target: any, token: any, position?: any) {
         const pos = position || inst.getPosition();
         const Range = (window as any).monaco.Range;
         inst.executeEdits('destination-mapping', [{
-            range: new Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column),
+            range: useSelection ? inst.getSelection() : new Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column),
             text: token, forceMoveMarkers: true
         }]);
         inst.focus();
@@ -289,6 +290,7 @@ function insertIntoTarget(target: any, token: any, position?: any) {
 
 function DestinationMappingsRail({ hostRef, channel, connector }: any) {
     const targetRef = useRef<any>(null);   // last focused insertable inside hostRef
+    const [keyboardTarget] = useState(() => connectorMappingTarget(insertableAt));
     const dragTokenRef = useRef<any>(null);
     // Shares its collapse flag with the classic editor's rail (same rail). The
     // early return sits AFTER every hook so the hook order never changes.
@@ -324,16 +326,18 @@ function DestinationMappingsRail({ hostRef, channel, connector }: any) {
         host.addEventListener('focusin', trackFocus);
         host.addEventListener('dragover', onDragOver);
         host.addEventListener('drop', onDrop);
+        const unbindTarget = keyboardTarget.bind(host);
         return () => {
+            unbindTarget();
             host.removeEventListener('focusin', trackFocus);
             host.removeEventListener('dragover', onDragOver);
             host.removeEventListener('drop', onDrop);
         };
-    }, [hostRef]);
+    }, [hostRef, keyboardTarget]);
 
-    const insert = (token: any) => {
-        const target = targetRef.current;
-        if (target && insertIntoTarget(target, token)) return;
+    const insert = (token: any, keyboard: boolean) => {
+        const target = insertableAt(keyboardTarget.resolve()) ?? (keyboard ? null : targetRef.current);
+        if (target && insertIntoTarget(target, token, undefined, keyboard)) return;
         // No known target — fall back to the clipboard, like the classic editor.
         if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(token).then(
@@ -358,7 +362,8 @@ function DestinationMappingsRail({ hostRef, channel, connector }: any) {
                 </div>
             </div>
             <div className="panel-body flex flex-col gap-2">
-                <div ref={el => el ? bindActionList(el) : undefined} role="group" aria-label="Destination mappings" className="border border-line rounded overflow-auto max-h-[324px] min-h-[108px]">
+                <div ref={el => el ? bindActionList(el) : undefined} role="group" aria-label="Destination mappings"
+                    className="border border-line rounded overflow-auto max-h-[324px] min-h-[108px]" onFocus={keyboardTarget.validate}>
                     {destinationMappingsFor(connector.properties, channel, connector).map(([label, token]) => (
                         <button type="button" key={label} draggable title={token}
                             onDragStart={(e: any) => {
@@ -368,13 +373,13 @@ function DestinationMappingsRail({ hostRef, channel, connector }: any) {
                                 e.dataTransfer.setData(MAPPING_FLAVOR, token);
                             }}
                             onDragEnd={() => { dragTokenRef.current = null; }}
-                            onClick={() => insert(token)}
+                            onClick={event => insert(token, event.detail === 0)}
                             className="step-item w-full text-left border-0 cursor-grab">
                             <span className="flex-1 min-w-0"><span className="truncate">{label}</span></span>
                         </button>
                     ))}
                 </div>
-                <div className="hint">Click to insert into the focused field, or drag into a text field.</div>
+                <div className="hint"><strong role="status" ref={keyboardTarget.statusRef} />. {insertionHint}</div>
             </div>
         </div>
     );
