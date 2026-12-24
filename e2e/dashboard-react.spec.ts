@@ -2,6 +2,7 @@ import { test, expect } from './base.js';
 import type { Page } from '@playwright/test';
 import { mockEngine } from './mock.js';
 import { SAMPLE_CHANNELS } from './fixtures.js';
+import { command } from './keyboard-helpers.js';
 
 /*
  * Focused coverage for the React dashboard port (react/views/dashboard.jsx):
@@ -563,6 +564,44 @@ test('highlights Queued, Errored and Rev Δ cells with Swing\'s solid fills on e
         expect(await cell('Busy Channel', '.cell-flag-rev')).toEqual(want.rev);
     }
 });
+
+for (const board of ['table', 'cards']) {
+    test(`${board} keeps pointer modifiers and starts the next keyboard range on the menu target`, async ({ page }) => {
+        const cards = board === 'cards';
+        const statuses = ['Alpha', 'Bravo', 'Cedar', 'Delta'].map(name =>
+            ({ channelId: name.toLowerCase(), name, state: 'STARTED', statistics: {} }));
+        await mockEngine(page, { 'GET /channels/statuses': { list: { dashboardStatus: statuses } } });
+        await page.goto('/');
+        if (cards) await page.getByRole('button', { name: 'Card view', exact: true }).click();
+        const results = page.locator('[data-region=results]');
+        const selected = results.locator('[data-row-key][aria-selected=true]');
+        const id = (name: string) => (cards ? '' : 'chan:') + name;
+        const ids = () => selected.evaluateAll(rows => rows.map(row => row.getAttribute('data-row-key')));
+        await results.getByText('Alpha', { exact: true }).click();
+        await results.getByText('Cedar', { exact: true }).click({ modifiers: ['Shift'] });
+        await expect.poll(ids).toEqual((cards ? ['cedar'] : ['alpha', 'bravo', 'cedar']).map(id));
+        await results.getByText('Bravo', { exact: true }).click({ modifiers: ['ControlOrMeta'] });
+        await expect.poll(ids).toEqual((cards ? ['bravo', 'cedar'] : ['alpha', 'cedar']).map(id));
+
+        await command(page, 'Focus results');
+        await expect(results.locator('[data-row-key][tabindex="0"]')).toBeFocused();
+        await page.keyboard.press('End');
+        const delta = results.locator(`[data-row-key="${id('delta')}"]`);
+        await expect(delta).toBeFocused();
+        await page.keyboard.press('Shift+F10');
+        await expect(page.getByRole('menuitem', { name: 'Stop', exact: true })).toBeVisible();
+        await expect.poll(ids).toEqual([id('delta')]);
+        await page.keyboard.press('Escape');
+        await expect(delta).toBeFocused();
+        await page.keyboard.press('Shift+ArrowUp');
+        await expect.poll(ids).toEqual(['cedar', 'delta'].map(id));
+        const request = page.waitForRequest(req =>
+            req.method() === 'POST' && new URL(req.url()).pathname === '/api/channels/_stop');
+        await page.getByRole('button', { name: 'Stop', exact: true }).click();
+        const body = new URLSearchParams((await request).postData() ?? '');
+        expect(body.getAll('channelId').sort()).toEqual(['cedar', 'delta']);
+    });
+}
 
 for (const surface of ['table menu', 'cards task pane']) {
     test(`${surface} stops only selected channels that still match the filter`, async ({ page }) => {

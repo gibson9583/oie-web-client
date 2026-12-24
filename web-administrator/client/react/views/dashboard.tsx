@@ -1,3 +1,5 @@
+import { splitter } from '../../core/resize.js';
+import { rowKeyAllowed } from '../../core/row-navigation.js';
 import { describeTargets } from '../action-targets.js';
 /*
  * Dashboard — live channel status board with the classic Administrator layout,
@@ -34,7 +36,7 @@ import * as Tabs from '@radix-ui/react-tabs';   // shadcn/Radix dock tabs
 import * as Popover from '@radix-ui/react-popover';
 import {
     lsGet, lsSet, loadViewMode, saveViewMode, loadTagMode, saveTagMode,
-    VIEW_MODE_OPTIONS, TAG_MODE_OPTIONS, tagRgb, tagPillStyle, tagIcon
+    VIEW_MODE_OPTIONS, TAG_MODE_OPTIONS, tagRgb, tagPillStyle, tagIcon, channelSelection, useDashboardActions
 } from './channel-display.jsx';
 import { CardsView } from './cards.jsx';
 import { runLifecycle } from './channel-lifecycle.js';
@@ -68,6 +70,7 @@ async function openSendMessageDialog(platform: any, channelId: any, onSent: any)
    nav item; the remembered `dashboardView` preference picks which renders, and
    each view's rail has a toggle (persisted) to switch. */
 export function DashboardHost() {
+    const control = useDashboardActions();
     const [view, setView] = useState(() => (getPref('dashboardView') === 'cards' ? 'cards' : 'classic'));
     const toggle = () => setView((v: any) => {
         const next = v === 'cards' ? 'classic' : 'cards';
@@ -75,8 +78,8 @@ export function DashboardHost() {
         return next;
     });
     return view === 'cards'
-        ? <CardsView onToggleView={toggle} />
-        : <DashboardView onToggleView={toggle} />;
+        ? <CardsView control={control} onToggleView={toggle} />
+        : <DashboardView control={control} onToggleView={toggle} />;
 }
 
 // Stable empty fallbacks while the queries load (stable identities keep the
@@ -250,7 +253,8 @@ function DashFilterBar({
         inputRef.current?.focus();
     };
 
-    const onKeyDown = (e: any) => {
+    const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+        if (!rowKeyAllowed(e.nativeEvent) || e.shiftKey) return;
         const open = taOpen && taItems.length > 0;
         if (e.key === 'Backspace' && !filterText && chips.length) {
             // Backspace on an empty input removes the last pill.
@@ -263,7 +267,7 @@ function DashFilterBar({
             setTaIndex((i: any) => (i + delta + taItems.length) % taItems.length);
         } else if (e.key === 'Enter' && open) {
             e.preventDefault();
-            pickSuggestion(taItems[taIndex >= 0 ? taIndex : 0]);
+            pickSuggestion(taItems[taIndex] ?? taItems[0]);
         } else if (e.key === 'Escape' && open) {
             e.preventDefault();
             closeTypeahead();
@@ -299,7 +303,7 @@ function DashFilterBar({
     return (
         <div className="filterbar" ref={barRef}>
             <span className="flex items-center gap-2.5 flex-1 min-w-[198px]">
-                <label>Filter:</label>
+                <label htmlFor="dashboard-filter">Filter:</label>
                 {chips.length > 0 && (
                     <span className="filter-chip-host gap-1 flex-wrap" style={{ display: 'inline-flex' }}>
                         {chips.map((chip: any) => {
@@ -311,7 +315,7 @@ function DashFilterBar({
                                     style={{ background: isTag ? (tagRgb(tag, 0.25) || 'var(--bg3)') : 'var(--bg3)' }}>
                                     <Icon name={isTag ? 'tag' : 'server'} size={12} />
                                     <span>{chip.value}</span>
-                                    <button title="Remove"
+                                    <button title="Remove" aria-label={`Remove filter ${chip.value}`}
                                         className="appearance-none border-none cursor-pointer text-inherit text-[12.5px] leading-none py-0 px-px"
                                         style={{ background: 'none', fontFamily: 'inherit' }}
                                         onClick={() => removeChip(chip)}>×</button>
@@ -322,7 +326,7 @@ function DashFilterBar({
                 )}
                 {/* combobox over the suggestion list: the arrow-key cursor was
                     visual only, so a screen reader never heard the active item. */}
-                <input ref={inputRef} type="text" placeholder="Enter channel tag or name" autoComplete="off"
+                <input id="dashboard-filter" ref={inputRef} type="text" placeholder="Enter channel tag or name" autoComplete="off"
                     className="flex-1 min-w-0" value={filterText}
                     role="combobox"
                     aria-expanded={String(taOpen && taItems.length > 0) as any}
@@ -421,10 +425,10 @@ function filterStatuses<T extends { channelId?: string; name?: string }>(members
     });
 }
 
-function DashboardView({ onToggleView }: any) {
+function DashboardView({ onToggleView, control }: { onToggleView: () => void; control: ReturnType<typeof useDashboardActions> }) {
     const [columns] = useState(() => createColumnManager('dashboard', DASH_COL_WIDTHS, DASH_DEFAULT_HIDDEN));
     const [, refreshColumnVisibility] = useReducer((revision: number) => revision + 1, 0);
-    const [sort, setSort] = useState({ key: 'name', dir: 1 });
+    const [sort, setSort] = useListState('dashboard:sort', () => ({ key: 'name', dir: 1 }));
     // Hiding the active sort column keeps the rows ordered by its values.
     const needsTypes = !columns.isHidden('type') || sort.key === 'type';
     const needsPorts = !columns.isHidden('port') || sort.key === 'port';
@@ -453,7 +457,7 @@ function DashboardView({ onToggleView }: any) {
     const [chose, setChose] = useState(false);
     const lastClickedRef = useRef<any>(null);              // anchor for shift-range selection (interaction-only)
     const [expandedChannels, setExpandedChannels] = useListState('dashboard:expanded', () => new Set());   // channels showing connector rows
-    const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());     // groups default to expanded
+    const [collapsedGroups, setCollapsedGroups] = useListState('dashboard:collapsed', () => new Set());     // groups default to expanded
     const [filterText, setFilterText] = useListState('dashboard:filter', () => '');
     const [chips, setChips] = useListState<any[]>('dashboard:chips', () => []);           // explicit picks: [{ value, kind: 'tag' | 'channel' }]
     const [filterEdited, setFilterEdited] = useState(false);
@@ -493,6 +497,7 @@ function DashboardView({ onToggleView }: any) {
         const cachedIds = statusesFresh ? null : new Set(statuses.map(s => s.channelId));
         const ids = new Set(visibleStatuses.map(s => s.channelId));
         const keepChannel = (id: string) => ids.has(id) || (cachedIds !== null && !cachedIds.has(id));
+        if (lastClickedRef.current && !keepChannel(lastClickedRef.current)) lastClickedRef.current = null;
         setSelected(prev => {
             const next = new Set([...prev].filter(keepChannel));
             return next.size === prev.size ? prev : next;
@@ -550,14 +555,23 @@ function DashboardView({ onToggleView }: any) {
     }
 
     async function controlChannels(action: any, label: any, ids: string[]) {
-        ids = currentTargets(ids).map(s => s.channelId);
-        if (!ids.length) { toast('Select a channel first', 'warn'); return; }
-        try {
-            if (await runLifecycle(action, ids)) refresh();
-        } catch (e: any) {
-            toast(`${label} failed: ${e.message}`, 'error');
-            refresh();
-        }
+        // Keep Swing's whole selected batch when the command is still
+        // available. A poll can make the open menu's state obsolete.
+        const rows = currentTargets(ids).filter(s => displayedRows.current?.chosenSelected.has(s.channelId));
+        const valid = action === 'start' ? rows.some(s => s.state === 'STOPPED' || s.state === 'PAUSED')
+            : action === 'pause' ? rows.some(s => s.state === 'STARTED')
+            : action === 'stop' ? rows.some(s => s.state === 'STARTED' || s.state === 'PAUSED')
+            : action === 'halt' ? rows.length === 1 && isHaltable(rows[0].state)
+            : rows.length > 0 && !rows.some(s => isHaltableNonSyncing(s.state));
+        if (!valid) { toast('The selection or status changed. Choose the action again.', 'warn'); return; }
+        const targets = rows.map(s => s.channelId);
+        await control(targets, async () => {
+            try { if (await runLifecycle(action, targets)) await refresh(); }
+            catch (e: any) {
+                toast(`${label} failed: ${e.message}`, 'error');
+                await refresh();
+            }
+        });
     }
 
     // Task handlers, mirroring the Swing context group (Send/View/Remove
@@ -911,33 +925,24 @@ function DashboardView({ onToggleView }: any) {
 
     // Row click: channels keep the multi-select (ctrl/shift) semantics; a group
     // row toggles its collapse; a connector row single-selects that connector.
-    function onSelect(node: any, e: any) {
+    function onSelect(node: any, e: any, _visibleNodes: () => any[], from?: string) {
         if (node.kind === 'group') { onToggleCollapse(`group:${node.group.id}`); return; }
         if (node.kind === 'connector') {
             selectConnector(node.child);
             return;
         }
-        const st = node.st;
-        let next: any;
-        if (e.metaKey || e.ctrlKey) {
-            next = new Set(chosenSelected);
-            next.has(st.channelId) ? next.delete(st.channelId) : next.add(st.channelId);
-        } else if (e.shiftKey && lastClickedRef.current) {
-            const visible = visibleChannelIds();
-            const a = visible.indexOf(lastClickedRef.current), b = visible.indexOf(st.channelId);
-            next = (a !== -1 && b !== -1)
-                ? new Set(visible.slice(Math.min(a, b), Math.max(a, b) + 1))
-                : new Set([st.channelId]);
-        } else {
-            next = new Set([st.channelId]);
-        }
-        lastClickedRef.current = st.channelId;
+        const next = channelSelection(chosenSelected, node.st.channelId, e, lastClickedRef, visibleChannelIds, from);
         applySelection(next, null);
     }
 
     // Double-click: connector → message browser filtered to it; channel → the
     // channel's message browser (Swing parity); group → no-op.
-    function onActivate(node: any) {
+    function onActivate(node: any, event?: React.KeyboardEvent) {
+        if (node.kind === 'group') {
+            if (event) onToggleCollapse(`group:${node.group.id}`);
+            return;
+        }
+        if (!platform.checkTask('dashboard', 'doShowMessages') || !platform.checkTask('view', 'doShowMessages')) return;
         if (node.kind === 'connector') viewConnectorMessages(node.child);
         else if (node.kind === 'channel') navigateIfVisible(node.st.channelId, `/messages/${node.st.channelId}`);
     }
@@ -957,6 +962,7 @@ function DashboardView({ onToggleView }: any) {
         // acting on those ids. Send requires a single channel, like Swing.
         const ids = members.map((m: any) => m.channelId);
         const initialMemberIds = new Set(ids);
+        lastClickedRef.current = null;
         applySelection(initialMemberIds, null);
         const anyState = (fn: any) => members.some(fn);
         const clearStats = () => {
@@ -1016,7 +1022,10 @@ function DashboardView({ onToggleView }: any) {
         // Right-click keeps a multi-selection that includes the row; otherwise it
         // becomes the selection — and the menu acts on exactly those ids.
         const ids = chosenSelected.has(st.channelId) ? [...chosenSelected] : [st.channelId];
-        if (!chosenSelected.has(st.channelId)) applySelection(new Set([st.channelId]), null);
+        if (!chosenSelected.has(st.channelId)) {
+            lastClickedRef.current = st.channelId;
+            applySelection(new Set([st.channelId]), null);
+        }
         const sel = visibleStatuses.filter(x => ids.includes(x.channelId));
         const anyState = (fn: any) => sel.some(fn);
         const clearStats = () => openClearStatisticsDialog(currentTargets(ids), refresh);
@@ -1058,10 +1067,14 @@ function DashboardView({ onToggleView }: any) {
         };
         const runConnector = (method: any) => async () => {
             const { connector } = currentConnector();
-            if (!connector) return;
-            try { await (api.status as any)[method](connector.channelId, connector.metaDataId); }
-            catch (err: any) { toast(err.message, 'error'); }
-            refresh();
+            const picked = displayedRows.current?.chosenConnector;
+            if (!connector || picked?.channelId !== connector.channelId || picked?.metaDataId !== connector.metaDataId
+                || !(connector.state === 'PAUSED' || connector.state === (method === 'startConnector' ? 'STOPPED' : 'STARTED'))) return;
+            await control([connector.channelId], async () => {
+                try { await (api.status as any)[method](connector.channelId, connector.metaDataId); }
+                catch (err: any) { toast(err.message, 'error'); }
+                await refresh();
+            });
         };
         // Swing Frame.doStopConnector: a destination connector (metaDataId != 0)
         // can only be stopped individually when queueing is enabled; otherwise the
@@ -1173,8 +1186,13 @@ function DashboardView({ onToggleView }: any) {
     const treeData = loaded ? buildTreeData() : [];
     // Context menus outlive a render. Check their captured IDs against the
     // latest set of rows matching the filter when a menu item is invoked.
-    const displayedRows = useRef<{ statuses: typeof statuses; visibleStatuses: typeof visibleStatuses; treeData: typeof treeData } | null>(null);
-    useLayoutEffect(() => { displayedRows.current = { statuses, visibleStatuses, treeData }; });
+    const displayedRows = useRef<{
+        statuses: typeof statuses; visibleStatuses: typeof visibleStatuses; treeData: typeof treeData;
+        chosenSelected: ReadonlySet<string>; chosenConnector: typeof rememberedConnector;
+    } | null>(null);
+    useLayoutEffect(() => {
+        displayedRows.current = { statuses, visibleStatuses, treeData, chosenSelected, chosenConnector: rememberedConnector };
+    });
     useLayoutEffect(() => () => {
         // Leaving the dashboard ends the one-time "just deployed" cue.
         for (const st of displayedRows.current?.statuses ?? []) if (isJustDeployed(st)) seenDeploys.add(deployKey(st));
@@ -1251,7 +1269,7 @@ function DashboardView({ onToggleView }: any) {
                         </div>
                     );
                 })()}
-                <div className="dash-content flex-1 min-h-0 grid grid-rows-[minmax(0,1fr)]"
+                <div data-region="results" className="dash-content flex-1 min-h-0 grid grid-rows-[minmax(0,1fr)]"
                     onClick={onEmptyClick}
                     onContextMenu={(e: any) => { if (!e.target.closest('tr') && !e.target.closest('thead')) onEmptyContextMenu(e); }}>
                     <TreeTable
@@ -1264,6 +1282,7 @@ function DashboardView({ onToggleView }: any) {
                         rowClassName={(n: any) => (n.kind === 'group' ? 'group-row' : '')}
                         autoGroupRow={false}
                         selectedKeys={selectedKeys}
+                        rangeId={(n: any) => n.kind === 'channel' ? n.st.channelId : null}
                         onSelect={onSelect}
                         onActivate={onActivate}
                         onRowContextMenu={onRowContextMenu}
@@ -1278,7 +1297,7 @@ function DashboardView({ onToggleView }: any) {
                         pinnedKeys={['state', 'name']}
                         emptyText={emptyText} />
                 </div>
-                <div className="dash-filterbar flex-none">
+                <div data-region="filter" className="dash-filterbar flex-none">
                     <DashFilterBar
                         statuses={statuses} tags={tags} countsText={countsText}
                         filterText={filterText} onFilterText={updateFilterText}
@@ -1290,9 +1309,9 @@ function DashboardView({ onToggleView }: any) {
                 </div>
                 {tabDefs.length > 0 && (
                     <>
-                        <div className="split-handle dash-split" data-orient="v" data-resize="next" />
+                        <div {...splitter('Dashboard details', 'horizontal')} className="split-handle dash-split" data-orient="v" data-resize="next" />
                         {/* Dock tabs via Radix (headless a11y: arrow-key nav, roving focus). */}
-                        <Tabs.Root
+                        <Tabs.Root data-region="detail"
                             value={activeTab ? (activeTab.id || activeTab.label) : undefined}
                             onValueChange={setActiveTabId}
                             className="dash-dock flex-none h-[clamp(140px,32vh,230px)] overflow-hidden flex flex-col">

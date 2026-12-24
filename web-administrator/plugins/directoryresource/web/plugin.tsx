@@ -81,7 +81,7 @@ export function register(platform: Platform) {
             <div className="form-grid">
                 <div className="field">
                     <label>Name</label>
-                    <input type="text" value={name} disabled={locked}
+                    <input type="text" aria-label="Name" value={name} disabled={locked}
                         onInput={(e: any) => { obj.name = e.target.value; setName(e.target.value); }}
                         onChange={(e: any) => { obj.name = e.target.value; setName(e.target.value); }}
                         onBlur={() => { if (refreshTable) refreshTable(); }} />
@@ -89,7 +89,7 @@ export function register(platform: Platform) {
                 </div>
                 <div className="field">
                     <label>Directory</label>
-                    <input type="text" value={directory} disabled={locked}
+                    <input type="text" aria-label="Directory" value={directory} disabled={locked}
                         onInput={(e: any) => { obj.directory = e.target.value; setDirectory(e.target.value); }}
                         onChange={(e: any) => { obj.directory = e.target.value; setDirectory(e.target.value); }} />
                     {locked ? <div className="hint">The Default Resource directory cannot be changed</div> : null}
@@ -104,7 +104,7 @@ export function register(platform: Platform) {
                 </div>
                 <div className="field span-2">
                     <label>Description</label>
-                    <textarea value={description}
+                    <textarea aria-label="Description" value={description}
                         onInput={(e: any) => { obj.description = e.target.value; setDescription(e.target.value); }}
                         onChange={(e: any) => { obj.description = e.target.value; setDescription(e.target.value); }} />
                 </div>

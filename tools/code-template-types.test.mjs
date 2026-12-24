@@ -146,7 +146,7 @@ function harness(template = sampleTemplate(), registry = new Map(providers), imp
                 return [state[index], next => { state[index] = typeof next === 'function' ? next(state[index]) : next; }]; },
             useEffect: effect => { if (first) effects.push(effect); }, useLayoutEffect() {}, useMemo: callback => callback() },
         '@oie/web-ui': ui, '@oie/web-shell': { platform }, '@oie/web-api': { __esModule: true, default: api, parseBody, uuid: () => 'new-id' },
-        '../../core/store.js': store,
+        '../../core/store.js': store, '../../core/resize.js': { splitter: () => ({}) },
         '../../core/router.js': { navigationToken: () => navigation },
         '../../core/engine-fetch.js': { captureEngineSession: () => () => { if (!sessionActive) throw new Error('Expired session'); } },
         '../../core/serialize.js': { validateScript: async () => { calls.validateJs++; return { ok: true }; } },

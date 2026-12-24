@@ -230,9 +230,9 @@ export function CompareOverlay({ pair, onClose }: any) {
         return (
             <div className={'compare-pane-overlay ' + side}>
                 {state.status === 'loading'
-                    ? <div className="loading-block"><div className="spinner" />Loading content…</div>
+                    ? <div role="status" className="loading-block"><div className="spinner" />Loading {side} content…</div>
                     : (
-                        <div className="compare-pane-error">
+                        <div role="alert" className="compare-pane-error">
                             <Icon name="warning" size={16} />
                             <span>{state.error}</span>
                             {state.status === 'error' &&
@@ -248,6 +248,17 @@ export function CompareOverlay({ pair, onClose }: any) {
             <Dialog.Portal>
                 <Dialog.Overlay className="compare-scrim">
                     <Dialog.Content className="compare-overlay" aria-describedby={undefined}
+                        onCloseAutoFocus={event => {
+                            event.preventDefault();
+                            pair.restoreFocus?.();
+                        }}
+                        onEscapeKeyDown={event => {
+                            // Radix observes Escape before Monaco can dismiss Find.
+                            const target = event.target;
+                            if (event.repeat || event.isComposing || event.keyCode === 229 ||
+                                (target instanceof Element && target.closest('.monaco-editor')?.querySelector('.find-widget.visible')))
+                                event.preventDefault();
+                        }}
                         /* Radix would focus the first tabbable, which is a stage
                            dropdown — changing a pane by accident on a stray
                            keystroke. Close is the safe landing spot. */

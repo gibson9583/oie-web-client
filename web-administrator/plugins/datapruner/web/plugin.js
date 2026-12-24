@@ -1,4 +1,5 @@
 // plugins/datapruner/web/plugin.tsx
+import { actionList } from "/core/action-list.js";
 import { platform } from "@oie/web-shell";
 var React = platform.React;
 var TASK_GROUP = "settings_Data Pruner";
@@ -153,7 +154,13 @@ function register(platform2) {
     ), " No"));
   }
   function Field({ label, hint, children }) {
-    return /* @__PURE__ */ React.createElement("div", { className: "field" }, /* @__PURE__ */ React.createElement("label", null, label), children, hint ? /* @__PURE__ */ React.createElement("div", { className: "hint" }, hint) : null);
+    const id = React.useId();
+    return /* @__PURE__ */ React.createElement("div", { className: "field", ref: (host) => {
+      const input = host?.querySelector("input,textarea,select");
+      if (input && !input.closest("label") && !input.matches("[aria-label],[aria-labelledby]")) {
+        input.setAttribute("aria-labelledby", id);
+      }
+    } }, /* @__PURE__ */ React.createElement("label", { id }, label), children, hint ? /* @__PURE__ */ React.createElement("div", { className: "hint" }, hint) : null);
   }
   function Loading({ text = "Loading\u2026" }) {
     return /* @__PURE__ */ React.createElement("div", { className: "loading-block" }, /* @__PURE__ */ React.createElement("div", { className: "spinner" }), text);
@@ -883,14 +890,19 @@ function register(platform2) {
       {
         className: "border border-line rounded-[4px] py-1 min-w-[162px] max-w-[207px] bg-bg1 overflow-auto self-stretch",
         style: { opacity: archiveEnabled ? 1 : 0.5 },
-        title: "Drag a variable into Root Path / File Pattern, or click to insert it at the last-focused one"
+        ref: (node) => node ? actionList(node) : void 0,
+        role: "group",
+        "aria-label": "Insert a variable in the last focused path or pattern",
+        title: "Drag a variable, or press Enter to insert it in the last focused Root Path or File Pattern"
       },
       ARCHIVE_VARS.map((v) => /* @__PURE__ */ React.createElement(
-        "div",
+        "button",
         {
+          type: "button",
           key: v.label,
+          disabled: !archiveEnabled || !canSave,
           draggable: archiveEnabled && canSave,
-          className: "py-[3px] px-3 text-[11px] select-none cursor-grab hover:bg-bg2",
+          className: "block w-full text-left py-[3px] px-3 text-[11px] select-none cursor-grab hover:bg-bg2",
           onClick: () => archiveEnabled && canSave && insertArchiveVar(lastVarTargetRef.current || rootInputRef.current, v.token),
           onDragStart: (ev) => {
             ev.dataTransfer.clearData();

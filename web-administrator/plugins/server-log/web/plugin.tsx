@@ -1,3 +1,4 @@
+import { editorRows, sortableHeader } from '/core/editor-rows.js';
 /*
  * Server Log — web admin plugin (React).
  *
@@ -159,7 +160,7 @@ function showDetail(item: any) {
    line, truncated with an ellipsis). */
 function LogRow({ item }: any) {
     return (
-        <tr className="cursor-pointer" title="Double-click for the full entry"
+        <tr className="cursor-pointer" title="Enter or double-click for the full entry"
             onDoubleClick={() => showDetail(item)}>
             <td className="mono text-text-faint whitespace-nowrap text-[11px] w-[160px]">{formatLogDate(item.date)}</td>
             <td className="whitespace-nowrap w-[76px]"><LevelTag level={item.level} style={{ verticalAlign: 'middle' }} /></td>
@@ -202,10 +203,18 @@ function ServerLogTab() {
         });
     }, [items, sort]);
 
+    const tableBody = React.useRef(null);
+    const [attach] = React.useState(editorRows);
+    React.useLayoutEffect(() => {
+        const host = tableBody.current;
+        if (host) return attach(host, sortedItems.map((item: any, i: number) => ({
+            key: String(item.id), element: host.rows[i + (error ? 1 : 0)], inspect: () => showDetail(item)
+        })));
+    });
     const headerTh = (key: any, label: any, extra = '') => (
-        <th className={'sortable sticky top-0 z-[1] bg-bg2 text-left ' + extra} onClick={() => handleSort(key)}>
+        <th className={'sortable sticky top-0 z-[1] bg-bg2 text-left ' + extra} {...sortableHeader(key, sort, handleSort)}>
             {label}
-            {sort.key === key ? <span className="sort-arrow">{sort.dir > 0 ? '▲' : '▼'}</span> : null}
+            {sort.key === key ? <span className="sort-arrow" aria-hidden="true">{sort.dir > 0 ? '▲' : '▼'}</span> : null}
         </th>
     );
 
@@ -221,7 +230,7 @@ function ServerLogTab() {
                             {headerTh('message', 'Message')}
                         </tr>
                     </thead>
-                    <tbody>
+                    <tbody ref={tableBody}>
                         {error && (
                             <tr><td colSpan={3} className="text-text-faint p-3">{`Server Log unavailable: ${error}`}</td></tr>
                         )}
@@ -234,10 +243,10 @@ function ServerLogTab() {
             </div>
             {/* thin sticky bottom toolbar: pause | clear | reset | … | Log Size */}
             <div className="taskbar flex items-center gap-1.5 py-[3px] px-2 flex-none text-[11px] z-[2] bg-bg2 border-t border-[var(--bg3)]">
-                <button className={"icon-btn " + btnClass} title="Pause or resume the live log" onClick={() => session.togglePause()}>
+                <button className={"icon-btn " + btnClass} title="Pause or resume the live log" aria-label="Pause or resume the live log" onClick={() => session.togglePause()}>
                     <span className="text-[11.5px] leading-none">{paused ? '⏵' : '⏸'}</span>
                 </button>
-                <button className={"icon-btn " + btnClass} title="Clear the displayed log" onClick={() => session.clear()}>
+                <button className={"icon-btn " + btnClass} title="Clear the displayed log" aria-label="Clear the displayed log" onClick={() => session.clear()}>
                     <span className="text-err font-bold">✕</span>
                 </button>
                 <button className={"icon-btn " + btnClass + " disabled:opacity-40 disabled:cursor-wait"}
@@ -250,12 +259,12 @@ function ServerLogTab() {
                 </button>
                 <span className="flex-1" />
                 <label className="text-text-faint mr-0.5">Log Size:</label>
-                <input type="number" min="1" max="99999" value={sizeText}
+                <input type="number" aria-label="Log Size" min="1" max="99999" value={sizeText}
                     className="w-[54px] h-[20px] py-0 px-1 text-[11px]"
                     onChange={(e: any) => setSizeText(e.target.value)}
                     onBlur={applySize}
                     onKeyDown={(e: any) => { if (e.key === 'Enter') applySize(); }} />
-                <button className={"icon-btn " + btnClass} title="Apply log size" onClick={applySize}>
+                <button className={"icon-btn " + btnClass} title="Apply log size" aria-label="Apply log size" onClick={applySize}>
                     <span className="text-ok font-bold">✓</span>
                 </button>
             </div>

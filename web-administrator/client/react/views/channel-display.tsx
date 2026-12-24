@@ -7,6 +7,8 @@
  * survive.
  */
 
+import { useRef } from 'react';
+import { rangeKeys } from '../../core/row-navigation.js';
 import { iconPath } from '../../core/icons.js';
 
 export type ViewMode = 'group' | 'channel';
@@ -86,4 +88,41 @@ export function tagIcon(tag: any, key: any) {
             </svg>
         </span>
     );
+}
+
+// Shift extends a keyboard range from a fixed anchor, even as the moving
+// end crosses it. Pointer modifiers continue to use the last clicked row.
+export function channelSelection(
+    selected: ReadonlySet<string>, id: string,
+    event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; key?: string },
+    anchor: { current: string | null }, visible: () => string[],
+    from?: string, toggleSingle = false
+) {
+    if (event.ctrlKey || event.metaKey || event.key === ' ') {
+        anchor.current = id;
+        const next = new Set(selected);
+        next.has(id) ? next.delete(id) : next.add(id);
+        return next;
+    }
+    if (event.shiftKey) {
+        const order = visible();
+        const start = anchor.current && order.includes(anchor.current) ? anchor.current : from || id;
+        anchor.current = event.key ? start : id;
+        return new Set(rangeKeys(order, start, id));
+    }
+    anchor.current = id;
+    return new Set(toggleSingle && selected.size === 1 && selected.has(id) ? [] : [id]);
+}
+
+// Both presentations of the dashboard and their menus share the same
+// in-flight channel IDs. A second activation cannot overlap a dependency
+// lookup, confirmation, connector request or bulk lifecycle request.
+export function useDashboardActions() {
+    const busy = useRef(new Set<string>());
+    return async (ids: string[], run: () => Promise<void>) => {
+        if (!ids.length || ids.some(id => busy.current.has(id))) return;
+        ids.forEach(id => busy.current.add(id));
+        try { await run(); }
+        finally { ids.forEach(id => busy.current.delete(id)); }
+    };
 }

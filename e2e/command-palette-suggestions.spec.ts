@@ -149,7 +149,7 @@ for (const surface of ['dashboard', 'cards', 'channels'] as const) {
         await open(page);
         await expect(suggested(page).locator('.cmdk-label')).toHaveText(['Demo Stopped', 'Demo Stopped']);
         await close(page);
-        const blank = page.locator(surface === 'cards' ? '.view > .overflow-auto'
+        const blank = page.locator(surface === 'cards' ? '[role=grid][aria-label="Deployed channels"]'
             : surface === 'dashboard' ? '.dash-content .dt-wrap' : '.oie-tablecard .dt-wrap');
         const box = await blank.boundingBox();
         // Stay above the native horizontal scrollbar, which consumes clicks in WebKit.

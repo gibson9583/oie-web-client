@@ -4,6 +4,7 @@
  * plugins can swap in a richer editor through the platform registry.
  */
 
+import { actionList } from './action-list.js';
 import { h } from './ui.js';
 import { icon } from './icons.js';
 import type * as MonacoNs from 'monaco-editor';
@@ -39,6 +40,10 @@ export interface CodeEditorOptions {
     [extra: string]: any;
 }
 
+function tabModeShortcut(): string {
+    return navigator.userAgent.includes('Macintosh') ? 'Ctrl+Shift+M' : 'Ctrl+M';
+}
+
 export class CodeEditor {
     opts: CodeEditorOptions;
     gutter: HTMLElement;
@@ -55,7 +60,8 @@ export class CodeEditor {
         this.area = h('textarea.ce-area', {
             spellcheck: 'false',
             readOnly: !!opts.readOnly,
-            'aria-label': opts.ariaLabel,
+            'aria-label': opts.ariaLabel || opts.popoutTitle || 'Code editor',
+            'aria-description': opts.readOnly ? undefined : 'Toggle Tab navigation with ' + tabModeShortcut(),
             placeholder: opts.placeholder || '',
             style: opts.tabSize === undefined ? null : {
                 tabSize: String(Number.isInteger(opts.tabSize) && opts.tabSize > 0 ? opts.tabSize : 4)
@@ -77,10 +83,13 @@ export class CodeEditor {
     }
 
     handleKey(e: KeyboardEvent): void {
-        if (this.opts.literalInput && e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'm') {
+        if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.altKey || e.metaKey || e.getModifierState('AltGraph')) return;
+        if (e.ctrlKey && e.key.toLowerCase() === 'm' && (!e.shiftKey || navigator.userAgent.includes('Macintosh'))) {
             e.preventDefault();
+            if (e.repeat) return;
             this._tabFocus = !this._tabFocus;
-        } else if (e.key === 'Tab' && !this.opts.readOnly && !this._tabFocus) {
+        } else if (e.ctrlKey) return;
+        else if (e.key === 'Tab' && !this.opts.readOnly && !this._tabFocus) {
             e.preventDefault();
             const { selectionStart: start, selectionEnd: end, selectionDirection: direction, value } = this.area;
             const tabSize = Number.isInteger(this.opts.tabSize) && this.opts.tabSize! > 0 ? this.opts.tabSize! : 4;
@@ -197,7 +206,22 @@ function attachCodeView(editor: CodeEditor, opts: CodeEditorOptions): void {
     let overlay: HTMLElement | null = null;
     let placeholder: Comment | null = null;
     let dragToken: string | null = null;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && open) { e.preventDefault(); e.stopPropagation(); set(false); } };
+    // Bubble inside this overlay. Monaco and nested menus get first claim.
+    const onKey = (e: KeyboardEvent) => {
+        if (!overlay || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return;
+        if (e.key === 'Escape' && !e.shiftKey) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!e.repeat) set(false);
+        } else if (e.key === 'Tab') {
+            const stops = [...overlay.querySelectorAll<HTMLElement>('a[href],button,input,textarea,select,[tabindex]')]
+                .filter(node => node.tabIndex >= 0 && !node.matches(':disabled') && !node.closest('[inert]') && node.getClientRects().length);
+            if (stops.length && document.activeElement === (e.shiftKey ? stops[0] : stops.at(-1))) {
+                e.preventDefault();
+                (e.shiftKey ? stops.at(-1)! : stops[0]).focus();
+            }
+        }
+    };
 
     const popBtn = h('button.ce-max-btn.ce-pop-btn', { type: 'button', title: 'Open code view' }, icon('popout'));
 
@@ -225,7 +249,7 @@ function attachCodeView(editor: CodeEditor, opts: CodeEditorOptions): void {
         if (!Array.isArray(vars) || vars.length === 0 || opts.readOnly) return null;
         const list = h('div.ce-popout-vars-list');
         for (const [label, token] of vars) {
-            list.appendChild(h('div.ce-popout-var', {
+            list.appendChild(h('button.ce-popout-var', { type: 'button', class: 'block w-full text-left border-0 bg-transparent',
                 title: token,
                 draggable: 'true',
                 onClick: () => insertAtCursor(editor, token),
@@ -237,10 +261,11 @@ function attachCodeView(editor: CodeEditor, opts: CodeEditorOptions): void {
                 onDragend: () => { dragToken = null; }
             }, label));
         }
+        actionList(list);
         return h('div.ce-popout-vars',
             h('div.ce-popout-vars-head', 'Variables'),
             list,
-            h('div.ce-popout-vars-hint', 'Click or drag to insert.'));
+            h('div.ce-popout-vars-hint', 'Use arrows to browse, Enter to insert, or drag.'));
     }
 
     // Drag insertion. Monaco swallows/escapes native text drops, so the overlay
@@ -270,11 +295,12 @@ function attachCodeView(editor: CodeEditor, opts: CodeEditorOptions): void {
         const body = h('div.ce-popout-body', slot);
         const rail = buildVarsRail();
         if (rail) body.appendChild(rail);
-        overlay = h('div.ce-popout-overlay',
+        overlay = h('div.ce-popout-overlay', { role: 'dialog', 'aria-modal': 'true', 'data-state': 'open',
+            'aria-label': String(opts.popoutTitle || 'Code editor'), onKeydown: onKey },
             h('div.ce-popout-head',
                 h('button.btn', { type: 'button', onClick: () => set(false) }, icon('chevL'), 'Back'),
                 h('div.ce-popout-title', String(opts.popoutTitle || 'Code editor')),
-                h('div.ce-popout-esc', 'Esc closes')),
+                h('div.ce-popout-esc', opts.readOnly ? 'Esc closes' : tabModeShortcut() + ' toggles Tab navigation · Esc closes')),
             body);
         // A host supplying its own panel can resolve the dragged text at release.
         const detail = { open: true, overlay, body, editorEl: el, origin,
@@ -290,10 +316,13 @@ function attachCodeView(editor: CodeEditor, opts: CodeEditorOptions): void {
         // `origin` is where the editor came from, since el itself has moved.
         document.dispatchEvent(new CustomEvent('oie:code-view', { detail }));
         if (editor.monaco) editor.monaco.layout();
-        editor.focus && editor.focus();
+        // Read-only Monaco can consume Escape even without an active edit.
+        // Start at Back, with Tab entering the preview for reading/selection.
+        if (opts.readOnly) overlay.querySelector<HTMLButtonElement>('.ce-popout-head button')?.focus();
+        else editor.focus && editor.focus();
     }
 
-    function closeCodeView(): void {
+    function closeCodeView(restoreFocus = true): void {
         document.dispatchEvent(new CustomEvent('oie:code-view', { detail: { open: false, editorEl: el } }));
         el.classList.remove('ce-popout');
         if (placeholder && placeholder.parentNode) {
@@ -304,6 +333,7 @@ function attachCodeView(editor: CodeEditor, opts: CodeEditorOptions): void {
         if (overlay) overlay.remove();
         overlay = null;
         if (editor.monaco) editor.monaco.layout();
+        if (restoreFocus && popBtn.isConnected) popBtn.focus();
     }
 
     function set(next: boolean): void {
@@ -313,18 +343,15 @@ function attachCodeView(editor: CodeEditor, opts: CodeEditorOptions): void {
         popBtn.title = open ? 'Close code view (Esc)' : 'Open code view';
         if (open) {
             openCodeView();
-            document.addEventListener('keydown', onKey, true);
         } else {
             closeCodeView();
-            document.removeEventListener('keydown', onKey, true);
         }
         if (editor.monaco) editor.monaco.layout();   // automaticLayout also catches it
     }
     popBtn.addEventListener('click', () => set(!open));
     el.appendChild(popBtn);
     editor.__maxCleanup = () => {
-        document.removeEventListener('keydown', onKey, true);
-        if (open) { open = false; closeCodeView(); }
+        if (open) { open = false; closeCodeView(false); }
     };
     // Cover the air-gapped (no-Monaco) path; the Monaco path cleans up in its own
     // dispose record (which replaces editor.dispose on upgrade).
@@ -350,7 +377,7 @@ let factory: (opts?: CodeEditorOptions) => CodeEditor = (opts = {}) => {
     const dispose = editor.dispose.bind(editor);
     editor.dispose = () => { disposed = true; dispose(); };
     ensureMonaco(opts.language).then((monaco) => {
-        if (!monaco || disposed || edited || (opts.literalInput && editor._tabFocus !== undefined)) return;
+        if (!monaco || disposed || edited || editor._tabFocus !== undefined) return;
         try { mountMonaco(monaco, editor, opts); }
         catch (e) { console.warn('[codeeditor] Monaco upgrade failed:', e); }
     });

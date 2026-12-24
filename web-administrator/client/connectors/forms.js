@@ -8,6 +8,7 @@
  *   pollSettingsPanel    PollConnectorProperties editor (File/Database/JS readers)
  *   default*Properties   nested default sub-objects mirroring the Java constructors
  */
+import { actionList } from '../core/action-list.js';
 import { h, clear, field, textInput, numberInput, select, checkbox, icon, toast, taskButton, modal } from '../core/ui.js';
 import { createCodeEditor } from '../core/codeeditor.js';
 import * as api from '../core/api.js';
@@ -322,8 +323,19 @@ function renderRow(grid, properties, f, onChange, repaint, displays) {
             control.style.width = width;
         }
     }
-    // `tooltip` shows on hover — the only form of help text (no inline hints).
-    const labelEl = h('label.cform-label', { title: f.tooltip || null }, f.label ? `${String(f.label)}:` : '');
+    const label = typeof f.label === 'function' ? f.label(properties) : f.label;
+    const labelEl = h('label.cform-label', { title: f.tooltip || null }, label ? `${label}:` : '');
+    if (label && control.matches('input,select,textarea')) {
+        control.id ||= `cform-control-${++cformUid}`;
+        labelEl.setAttribute('for', control.id);
+    }
+    else if (label && f.type === 'checkbox' && !f.checkLabel) {
+        control.querySelector('input')?.setAttribute('aria-label', label);
+    }
+    else if (label && f.type === 'radio') {
+        control.setAttribute('role', 'group');
+        control.setAttribute('aria-label', label);
+    }
     if (wide)
         labelEl.classList.add('top');
     const cell = h('div.cform-control', { title: f.tooltip || null }, control, f.append ? f.append(properties, { onChange, repaint: repaint || (() => { }) }) : null);
@@ -662,20 +674,21 @@ function abbrevFor(hex) {
 }
 export function frameModeSettingsDialog(tm, onChange, opts = {}) {
     const mllp = !!opts.mllp;
-    const hexInput = (val) => textInput(String(val || ''), { class: 'w-[108px] font-mono' });
-    const startInput = hexInput(tm.startOfMessageBytes);
-    const endInput = hexInput(tm.endOfMessageBytes);
+    const hexInput = (val, label) => textInput(String(val || ''), { 'aria-label': label, class: 'w-[108px] font-mono' });
+    const startInput = hexInput(tm.startOfMessageBytes, 'Start of Message Bytes');
+    const endInput = hexInput(tm.endOfMessageBytes, 'End of Message Bytes');
     let lastFocused = startInput;
     startInput.addEventListener('focus', () => { lastFocused = startInput; });
     endInput.addEventListener('focus', () => { lastFocused = endInput; });
     const abbrevList = h('div', {
         class: 'max-h-[252px] overflow-auto border border-[var(--bg3)] rounded-[4px] p-1 min-w-[99px]'
-    }, Object.entries(CONTROL_ABBR).map(([hex, abbr]) => h('div.tree-node', {
+    }, Object.entries(CONTROL_ABBR).map(([hex, abbr]) => h('button.tree-node', { type: 'button',
         title: `Insert 0x${hex}`,
-        class: 'cursor-pointer font-mono text-[11px]',
+        class: 'block w-full text-left border-0 bg-transparent cursor-pointer font-mono text-[11px]',
         onClick: () => { lastFocused.value = (lastFocused.value || '') + hex; lastFocused.focus(); if (lastFocused.oninput)
             lastFocused.oninput(); }
     }, `<${abbr}>`)));
+    actionList(abbrevList);
     const hexRow = (label, input, abbrevEl) => h('div.flex', { class: 'items-center gap-1.5 mb-2' }, h('label', { class: 'min-w-[144px]' }, label), h('span.mono.text-text-faint', '0x'), input, abbrevEl || null);
     const leftRows = [
         h('div', { class: 'font-[650] mb-2' }, mllp ? 'MLLP Settings' : 'Basic Settings'),
@@ -687,9 +700,9 @@ export function frameModeSettingsDialog(tm, onChange, opts = {}) {
     // useMLLPv2Yes/NoRadioActionPerformed).
     let writeMllp = () => { };
     if (mllp) {
-        const ackInput = hexInput(tm.ackBytes != null ? tm.ackBytes : '06');
-        const nackInput = hexInput(tm.nackBytes != null ? tm.nackBytes : '15');
-        const retryInput = textInput(String(tm.maxRetries != null ? tm.maxRetries : '2'), { class: 'w-[72px]' });
+        const ackInput = hexInput(tm.ackBytes != null ? tm.ackBytes : '06', 'ACK bytes');
+        const nackInput = hexInput(tm.nackBytes != null ? tm.nackBytes : '15', 'NACK bytes');
+        const retryInput = textInput(String(tm.maxRetries != null ? tm.maxRetries : '2'), { 'aria-label': 'Max Retry Count', class: 'w-[72px]' });
         const ackAbbrev = h('span.mono.text-text-faint', abbrevFor(ackInput.value));
         const nackAbbrev = h('span.mono.text-text-faint', abbrevFor(nackInput.value));
         ackInput.addEventListener('focus', () => { lastFocused = ackInput; });

@@ -82,10 +82,14 @@ async function dismissError(page: Page) {
 }
 
 async function selectRow(page: Page, text: string) {
-    // A second pointer click can activate the row. Space deliberately selects
-    // after revalidation without depending on the browser's double-click clock.
+    // Space now toggles. Exercise deselection too if revalidation kept this
+    // channel selected, then select without invoking pointer activation.
     const row = page.getByRole('row').filter({ has: page.getByText(text, { exact: true }) });
     await row.focus();
+    if (await row.getAttribute('aria-selected') === 'true') {
+        await row.press('Space');
+        await expect(row).toHaveAttribute('aria-selected', 'false');
+    }
     await row.press('Space');
 }
 

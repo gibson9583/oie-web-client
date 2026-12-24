@@ -91,15 +91,18 @@ export function createDiffEditor(opts: DiffEditorOptions = {}): DiffEditorHandle
             fallbackEl.style.cssText = 'display:flex; gap:1px; width:100%; height:100%; background:var(--line)';
             el.appendChild(fallbackEl);
         }
-        const pane = (text: string) => {
+        const pane = (text: string, label: string) => {
             const pre = document.createElement('pre');
             pre.className = 'mono';
+            pre.tabIndex = 0;
+            pre.setAttribute('role', 'region');
+            pre.setAttribute('aria-label', label);
             pre.style.cssText = 'flex:1 1 50%; min-width:0; margin:0; padding:8px; overflow:auto; '
                 + 'white-space:pre; background:var(--bg); font-size:12px; line-height:1.4';
             pre.textContent = text;
             return pre;
         };
-        fallbackEl.replaceChildren(pane(current.original), pane(current.modified));
+        fallbackEl.replaceChildren(pane(current.original, 'Original'), pane(current.modified, 'Modified'));
     }
 
     ensureMonaco().then((monaco) => {
@@ -109,6 +112,9 @@ export function createDiffEditor(opts: DiffEditorOptions = {}): DiffEditorHandle
         editor = monaco.editor.createDiffEditor(el, {
             readOnly: true,
             originalEditable: false,
+            tabFocusMode: true,
+            originalAriaLabel: 'Original',
+            modifiedAriaLabel: 'Modified',
             automaticLayout: true,
             renderSideBySide,
             // Keep the two panes side-by-side even in a narrow container — Monaco

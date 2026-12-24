@@ -294,7 +294,7 @@ export function GlobalScriptsView() {
                     </div>
                 </RailPane>
             </ViewTasks>
-            <div className="view-body flush flex flex-col">
+            <div data-region="detail" className="view-body flush flex flex-col">
                 {loadStatus === 'loaded'
                     ? <Tabs tabs={tabs} active={active} onActiveChange={setActive} label="Global scripts" />
                     : <div className="p-4" role="status">{loadStatus === 'loading' ? 'Loading global scripts…' : <>

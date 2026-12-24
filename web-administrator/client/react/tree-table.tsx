@@ -15,6 +15,8 @@
  *   rowKey       (node) => stable string key.
  *   rowClassName (node, depth) => extra <tr> classes (optional).
  *   selectedKey  currently-selected rowKey (or null).
+ *   rangeId      maps range-eligible rows to their selection ID, others to null.
+ *   rowActions   false if a cell already provides a row action button.
  *   onSelect / onActivate / onRowContextMenu(node, e) / onEmptyContextMenu(e)
  *   rowDraggable (node) => bool; onRowDrop(draggedKey, node) — row reorder.
  *   onRowDragStart(node, e) / onRowDragEnd(node) — replace the reorder payload
@@ -33,14 +35,17 @@
  *                parents kept if they or a descendant match.
  */
 
-import { useLayoutEffect, useReducer, useRef, useState } from 'react';
+import { useLayoutEffect, useReducer, useRef } from 'react';
 import { createColumnManager, contextMenu } from '@oie/web-ui';
 import { Icon } from './bridges.jsx';
-import { scrollMemory as savedScroll } from './list-state.js';
+import { columnActions } from '../core/columns.js';
+import { focusRow, menuKey, movementIndex, recoverKey, rowKeyAllowed, rowPoint } from '../core/row-navigation.js';
+import { scrollMemory as savedScroll, useListFocus, useListState } from './list-state.js';
 
 export function TreeTable({
     columns, data, getChildren, rowKey, rowClassName,
-    selectedKey, selectedKeys, onSelect, onActivate, onRowContextMenu, onEmptyContextMenu,
+    selectedKey, selectedKeys, onSelect, onActivate, onRowContextMenu, onEmptyContextMenu, rangeId,
+    rowActions = !!onRowContextMenu,
     rowDraggable, onRowDrop, onRowDragStart, onRowDragEnd,
     columnManager, onColumnVisibilityChange,
     columnsKey, columnWidths = {}, defaultHidden = [], pinnedKeys = [],
@@ -86,8 +91,13 @@ export function TreeTable({
     // Opt-in sort: clicking a header whose column has sortValue() sorts siblings
     // at every level (nulls last). Default (sort.key null) keeps the data order.
     const controlled = typeof onSort === 'function';
-    const [internalSort, setInternalSort] = useState<any>({ key: null, dir: 1 });
+    const [internalSort, setInternalSort] = useListState<{ key: string | null; dir: number }>(
+        scrollKey && !controlled ? scrollKey + ':sort' : undefined, () => ({ key: null, dir: 1 }));
     const sort = controlled ? (controlledSort || { key: null, dir: 1 }) : internalSort;
+    const sortBy = (key: string) => {
+        if (controlled) onSort(key);
+        else setInternalSort(s => ({ key, dir: s.key === key ? -s.dir : 1 }));
+    };
     const sortCol = sort.key ? columns.find((c: any) => c.key === sort.key && c.sortValue) : null;
     const sortNodes = (nodes: any) => {
         if (controlled || !sortCol) return nodes;   // parent pre-sorts in controlled mode
@@ -102,16 +112,16 @@ export function TreeTable({
 
     // Flatten visible rows (respecting collapse + filter) into {node, depth, expandable}.
     const rows: any[] = [];
-    const walk = (nodes: any, depth: any) => {
+    const walk = (nodes: any, depth: number, parent: string | null = null) => {
         for (const node of sortNodes(nodes)) {
             if (!keep(node)) continue;
             const key = rowKey(node);
             const expandable = hasKids(node);
-            rows.push({ node, key, depth, expandable });
+            rows.push({ node, key, depth, expandable, parent });
             if (expandable && !collapsed.has(key)) {
                 // Under a filter, show only matching descendants (parent already kept).
                 const kids = matches ? childrenOf(node).filter(keep) : childrenOf(node);
-                walk(kids, depth + 1);
+                walk(kids, depth + 1, key);
             }
         }
     };
@@ -134,67 +144,95 @@ export function TreeTable({
         const s = internalCollapsed.current; if (s.has(key)) s.delete(key); else s.add(key); force();
     };
 
-    /* ---- keyboard: treegrid with ROW-level focus -----------------------------
-       The table is the app's primary surface and used to be mouse-only: no row
-       was focusable and no key did anything. Row focus (rather than cell focus)
-       is the variant that fits a Swing-parity table — one tab stop for the whole
-       grid, arrows walk rows, Right/Left open and close a branch.
-       Focus MOVES without selecting; Space selects, Enter activates (what a
-       double-click does). Keeping the two apart avoids firing a view's selection
-       side effects — task panes, dashboard:selection — on every arrow press. */
-    const bodyRef = useRef<any>(null);
-    const [focusKey, setFocusKey] = useState<any>(null);
+    /* Keep the roving tab stop in the DOM. Moving it must not re-render
+       thousands of cells, trigger task changes or notify dashboard plugins. */
+    const bodyRef = useRef<HTMLTableSectionElement>(null);
+    const wrapRef = useRef<HTMLDivElement>(null);
+    const { initial, remember } = useListFocus(scrollKey);
+    const active = useRef<string | null>(initial?.id ?? null);
+    const restoring = useRef(initial?.keyboard);
+    const tabStop = useRef<HTMLElement | null>(null);
+    const previous = useRef<{ keys: string[]; parents: Map<string, string> }>({ keys: [], parents: new Map() });
+    const ownsFocus = useRef(false);
     const selectable = !!(onSelect || selectedKeys || selectedKey != null);
-
-    // The single tab stop: the focused row, else the first selected row, else the
-    // first row — so tabbing in lands somewhere meaningful.
-    const focusedRow = rows.some((r: any) => r.key === focusKey) ? focusKey : null;
-    const tabKey = focusedRow
-        ?? (rows.find((r: any) => (selectedKeys ? selectedKeys.has(r.key) : r.key === selectedKey)) || rows[0] || {}).key;
-
-    const focusIndex = (i: any) => {
-        if (!rows.length) return;
-        const n = Math.max(0, Math.min(i, rows.length - 1));
-        setFocusKey(rows[n].key);
-        const tr = bodyRef.current && bodyRef.current.children[n];
-        if (tr && tr.focus) tr.focus();
-    };
-
-    // Range selection must follow the rendered order, including sibling sorts.
     const visibleNodes = () => rows.map(row => row.node);
+    const selected = (key: string) => selectedKeys ? selectedKeys.has(key) : selectedKey === key;
+    const controlSelector = 'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)';
 
-    const onBodyKeyDown = (e: any) => {
-        const idx = rows.findIndex((r: any) => r.key === (focusedRow ?? tabKey));
-        if (idx < 0) return;
+    function setStop(row: HTMLElement | null) {
+        if (tabStop.current && tabStop.current !== row) tabStop.current.tabIndex = -1;
+        tabStop.current = row;
+        if (row) row.tabIndex = 0;
+    }
+
+    function enterRow(row: HTMLTableRowElement, key: string, target: HTMLElement) {
+        ownsFocus.current = true;
+        restoring.current = false;
+        active.current = key;
+        remember(key, target.matches(':focus-visible'));
+        setStop(row);
+        for (const control of row.querySelectorAll<HTMLElement>(controlSelector)) {
+            control.tabIndex = target === row ? -1 : 0;
+        }
+    }
+
+    function invokeMenu(target: HTMLElement, show: (event: any) => void) {
+        show({ ...rowPoint(target), target, currentTarget: target, preventDefault() {}, stopPropagation() {} });
+    }
+
+    const onBodyKeyDown = (e: React.KeyboardEvent<HTMLTableSectionElement>) => {
+        if (e.defaultPrevented || !rowKeyAllowed(e.nativeEvent)) return;
+        const tr = (e.target as Element).closest('tr');
+        if (!tr || tr.parentElement !== bodyRef.current) return;
+        // Native controls own editing, activation and arrow keys.
+        if (e.target !== tr) {
+            if (e.key === 'Escape' && !e.shiftKey) {
+                e.preventDefault();
+                focusRow(tr);
+            }
+            return;
+        }
+        const idx = tr.sectionRowIndex;
         const row = rows[idx];
+        if (!row) return;
         const expanded = row.expandable && !collapsed.has(row.key);
-        switch (e.key) {
-            case 'ArrowDown': focusIndex(idx + 1); break;
-            case 'ArrowUp': focusIndex(idx - 1); break;
-            case 'Home': focusIndex(0); break;
-            case 'End': focusIndex(rows.length - 1); break;
+        const focusIndex = (i: number) => focusRow(bodyRef.current?.rows[i] ?? null);
+        const next = movementIndex(e.key, idx, rows.length, tr);
+        if (menuKey(e.nativeEvent) && onRowContextMenu) {
+            invokeMenu(tr, event => onRowContextMenu(row.node, event));
+        } else if (next != null) {
+            if (e.shiftKey) {
+                if (!rangeId || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+                const step = e.key === 'ArrowDown' ? 1 : -1;
+                let i = idx + step;
+                while (rows[i] && !rangeId(rows[i].node)) i += step;
+                if (rows[i]) {
+                    focusIndex(i);
+                    onSelect(rows[i].node, e, visibleNodes, rangeId(row.node));
+                }
+            } else focusIndex(next);
+        } else if (e.shiftKey) return;
+        else switch (e.key) {
             case 'ArrowRight':
-                // Closed branch opens; open branch steps into its first child.
                 if (row.expandable && !expanded) toggle(row.key);
-                else if (expanded) focusIndex(idx + 1);
+                else if (expanded && rows[idx + 1]?.parent === row.key) focusIndex(idx + 1);
                 else return;
                 break;
             case 'ArrowLeft':
-                // Open branch closes; anything else walks out to its parent row.
                 if (expanded) toggle(row.key);
-                else {
-                    for (let j = idx - 1; j >= 0; j--) {
-                        if (rows[j].depth < row.depth) { focusIndex(j); break; }
-                    }
-                }
+                else if (row.parent != null) focusIndex(rows.findIndex(r => r.key === row.parent));
+                else return;
                 break;
+            case 'F2': {
+                const first = Array.from(tr.querySelectorAll<HTMLElement>(controlSelector)).find(el => el.getClientRects().length);
+                if (!first) return;
+                first.focus();
+                break;
+            }
             case ' ':
-                if (!selectable) return;
-                onSelect && onSelect(row.node, e, visibleNodes);
-                break;
             case 'Enter':
-                if (onActivate) onActivate(row.node);
-                else if (selectable) onSelect && onSelect(row.node, e, visibleNodes);
+                if (e.key === 'Enter' && onActivate) onActivate(row.node, e);
+                else if (onSelect) onSelect(row.node, e, visibleNodes);
                 else return;
                 break;
             default: return;
@@ -203,11 +241,18 @@ export function TreeTable({
     };
 
     /* ---- column menu (right-click header): show/hide + Restore Default ---- */
+    const headerRestore = useRef<string | null>(null);
     const visibilityChanged = () => {
+        // A hide or move can detach the header that opened the menu.
+        const opener = document.activeElement?.closest('th');
+        if (opener && wrapRef.current?.contains(opener)) {
+            const order = visibleCols.map((column: any) => column.key);
+            headerRestore.current = recoverKey(order.filter((key: string) => !mgr.isHidden(key)), order, order[opener.cellIndex]);
+        }
         force();
         onColumnVisibilityChange?.();
     };
-    const headerMenu = (e: any) => {
+    const headerMenu = (e: any, key: string) => {
         e.preventDefault();
         e.stopPropagation();
         const toggleable = columns.filter((c: any) => !pinnedKeys.includes(c.key));
@@ -220,6 +265,7 @@ export function TreeTable({
             };
         });
         items.push('-', { label: 'Restore Default', onClick: () => { mgr.reset(); visibilityChanged(); } });
+        items.unshift(...columnActions(mgr, visibleCols.map((col: any) => col.key), key, pinnedKeys, visibilityChanged));
         contextMenu(e.clientX, e.clientY, items);
     };
 
@@ -257,7 +303,6 @@ export function TreeTable({
        Views that render placeholder rows while loading must pass scrollReady.
        Saving waits for that restore so the initial 0 offset never overwrites
        the remembered one. */
-    const wrapRef = useRef<HTMLDivElement>(null);
     const scrollRestored = useRef(!scrollKey);
     useLayoutEffect(() => {
         const el = wrapRef.current;
@@ -280,18 +325,88 @@ export function TreeTable({
         }
         : undefined;
 
+    // Recover by key on data changes. Only move focus if this grid owned
+    // it, or once on keyboard return from an editor or inspection route.
+    useLayoutEffect(() => {
+        const wrap = wrapRef.current;
+        if (!wrap) return;
+        if (headerRestore.current) {
+            const index = visibleCols.findIndex((column: any) => column.key === headerRestore.current);
+            const header = wrap.querySelectorAll('thead th')[index] as HTMLElement | undefined;
+            headerRestore.current = null;
+            if (header && document.activeElement === document.body) header.focus();
+        }
+        const keys = rows.map(r => r.key);
+        const old = previous.current;
+        let parent = active.current ? old.parents.get(active.current) : null;
+        while (parent && !keys.includes(parent)) parent = old.parents.get(parent);
+        const key = active.current
+            ? recoverKey(keys, old.keys, active.current, parent)
+            : rows.find(r => selected(r.key))?.key ?? keys[0];
+        const row = bodyRef.current?.rows[keys.indexOf(key)] ?? null;
+        setStop(row);
+        if (scrollReady) {
+            if (key && active.current) active.current = key;
+            previous.current = { keys, parents: new Map(rows.map(r => [r.key, r.parent])) };
+        }
+        for (const control of bodyRef.current?.querySelectorAll<HTMLElement>(`:is(${controlSelector}):not([tabindex="-1"])`) ?? []) {
+            if (!control.closest('tr')?.contains(document.activeElement) || document.activeElement?.matches('tr')) control.tabIndex = -1;
+        }
+        const restore = () => {
+            if (!wrap.isConnected) return;
+            const current = document.activeElement;
+            const returning = restoring.current && scrollReady;
+            if (returning) restoring.current = false;
+            if ((returning && (current === document.body || current?.matches('main')))
+                || (ownsFocus.current && current === document.body)) {
+                if (!document.querySelector('[role="dialog"][data-state="open"],[role="menu"][data-state="open"]')) {
+                    focusRow(row || wrap);
+                }
+            } else if (current === wrap && row) focusRow(row);
+            else if (current === row && row && !old.keys.every((key, i) => keys[i] === key)) focusRow(row);
+        };
+        // React views are first rendered in a detached router outlet.
+        if (!wrap.isConnected && restoring.current) {
+            const frame = requestAnimationFrame(restore);
+            return () => cancelAnimationFrame(frame);
+        }
+        restore();
+        return undefined;
+    });
+
+    function onBlur(e: React.FocusEvent<HTMLDivElement>) {
+        const row = (e.target as Element).closest('tbody tr');
+        if (row && !row.contains(e.relatedTarget)) {
+            for (const control of row.querySelectorAll<HTMLElement>(controlSelector)) control.tabIndex = -1;
+        }
+        if (e.relatedTarget || !row) ownsFocus.current = false;
+        else queueMicrotask(() => { if (!wrapRef.current?.contains(document.activeElement)) ownsFocus.current = false; });
+    }
+    function openBackground(e: React.MouseEvent<HTMLDivElement>) {
+        if (!onEmptyContextMenu || (e.target as Element).closest('tr')) return;
+        e.stopPropagation();
+        onEmptyContextMenu(e);
+    }
+
     if (!rows.length) {
         return (
-            <div ref={wrapRef} className="dt-wrap" onContextMenu={onEmptyContextMenu}>
-                <div className="dt-empty">{emptyText}</div>
+            <div ref={wrapRef} className="dt-wrap" tabIndex={0} onContextMenu={openBackground} onBlur={onBlur}
+                onKeyDown={e => {
+                    if (onEmptyContextMenu && menuKey(e.nativeEvent) && rowKeyAllowed(e.nativeEvent)) {
+                        e.preventDefault();
+                        invokeMenu(e.currentTarget, onEmptyContextMenu);
+                    }
+                }}>
+                <div className="dt-empty" aria-live="polite">{emptyText}</div>
             </div>
         );
     }
 
     return (
-        <div ref={wrapRef} className="dt-wrap" onScroll={onWrapScroll} onContextMenu={(e: any) => { if (!e.target.closest('tr') && onEmptyContextMenu) onEmptyContextMenu(e); }}>
+        <div ref={wrapRef} className="dt-wrap" onBlur={onBlur} onScroll={onWrapScroll} onContextMenu={openBackground}>
             {/* treegrid, not table: the rows are a selectable, expandable hierarchy,
                 and each <td> is a gridcell rather than a static cell. */}
+            {selectedKeys && <span className="sr-only" aria-live="polite" aria-atomic="true">{selectedKeys.size} selected</span>}
             <table className="dt dt-resizable" role="treegrid"
                 aria-multiselectable={selectedKeys ? 'true' : undefined}
                 style={{ tableLayout: 'fixed', width: '100%', minWidth: minTableWidth + 'px' }}>
@@ -303,9 +418,10 @@ export function TreeTable({
                     ))}
                 </colgroup>
                 <thead>
-                    <tr onContextMenu={headerMenu}>
+                    <tr>
                         {visibleCols.map((c: any) => (
-                            <th key={c.key} scope="col"
+                            <th key={c.key} scope="col" aria-label={c.label || c.key}
+                                onContextMenu={e => headerMenu(e, c.key)}
                                 style={c.align === 'right' ? { textAlign: 'right' } : undefined}
                                 className={c.sortValue ? 'sortable' : undefined}
                                 // Which way a column is sorted, and that it can be
@@ -315,19 +431,26 @@ export function TreeTable({
                                     : undefined}
                                 // A sortable header is an activatable control, so it
                                 // needs to be reachable and operable by keyboard.
-                                tabIndex={c.sortValue ? 0 : undefined}
+                                tabIndex={0}
                                 draggable={!pinnedKeys.includes(c.key)}
                                 onDragStart={(e: any) => e.dataTransfer.setData('text/plain', c.key)}
                                 onDragOver={(e: any) => e.preventDefault()}
                                 onDrop={(e: any) => { e.preventDefault(); onColDrop(e.dataTransfer.getData('text/plain'), c.key); }}
-                                onKeyDown={c.sortValue ? (e: any) => {
-                                    if (e.key !== 'Enter' && e.key !== ' ') return;
-                                    e.preventDefault();
-                                    if (controlled) onSort(c.key);
-                                    else setInternalSort((s: any) => (s.key === c.key ? { key: c.key, dir: -s.dir } : { key: c.key, dir: 1 }));
-                                } : undefined}
-                                onClick={c.sortValue ? () => (controlled ? onSort(c.key) : setInternalSort((s: any) => (s.key === c.key ? { key: c.key, dir: -s.dir } : { key: c.key, dir: 1 }))) : undefined}>
+                                onKeyDown={e => {
+                                    if (e.target !== e.currentTarget || !rowKeyAllowed(e.nativeEvent)) return;
+                                    if (menuKey(e.nativeEvent) || e.key === 'F2') {
+                                        e.preventDefault();
+                                        invokeMenu(e.currentTarget, event => headerMenu(event, c.key));
+                                    } else if (c.sortValue && (e.key === 'Enter' || e.key === ' ')) {
+                                        e.preventDefault();
+                                        sortBy(c.key);
+                                    }
+                                }}
+                                onClick={c.sortValue ? () => sortBy(c.key) : undefined}>
                                 {c.label}
+                                <button type="button" className="tree-column-actions" tabIndex={-1}
+                                    aria-label={`Column actions for ${c.label || c.key}`} aria-haspopup="menu"
+                                    onClick={e => { e.stopPropagation(); invokeMenu(e.currentTarget, event => headerMenu(event, c.key)); }} />
                                 {/* Decorative: aria-sort carries the state, and leaving the
                                     glyph exposed would append "▲" to the header's name. */}
                                 {sort.key === c.key ? <span className="sort-arrow" aria-hidden="true">{sort.dir > 0 ? '▲' : '▼'}</span> : null}
@@ -341,8 +464,8 @@ export function TreeTable({
                 </thead>
                 <tbody ref={bodyRef} onKeyDown={onBodyKeyDown}>
                     {rows.map(({ node, key, depth, expandable }) => {
-                        const selected = selectedKeys ? selectedKeys.has(key) : (selectedKey != null && key === selectedKey);
-                        const cls = ['', (expandable && autoGroupRow) ? 'group-row' : '', selected ? 'selected' : '',
+                        const isSelected = selected(key);
+                        const cls = ['', (expandable && autoGroupRow) ? 'group-row' : '', isSelected ? 'selected' : '',
                             rowClassName ? rowClassName(node, depth) : ''].filter(Boolean).join(' ');
                         const drag = rowDraggable && rowDraggable(node);
                         return (
@@ -350,10 +473,11 @@ export function TreeTable({
                                 role="row"
                                 aria-level={depth + 1}
                                 aria-expanded={(expandable ? String(!collapsed.has(key)) : undefined) as any}
-                                aria-selected={(selectable ? String(selected) : undefined) as any}
+                                aria-selected={(selectable ? String(isSelected) : undefined) as any}
                                 // Roving: one row in the tab order at a time.
-                                tabIndex={key === tabKey ? 0 : -1}
-                                onFocus={() => { if (key !== focusKey) setFocusKey(key); }}
+                                tabIndex={-1}
+                                data-row-key={key}
+                                onFocus={e => enterRow(e.currentTarget, key, e.target as HTMLElement)}
                                 draggable={drag || undefined}
                                 onDragStart={drag ? (e: any) => {
                                     if (onRowDragStart) { onRowDragStart(node, e); return; }
@@ -363,6 +487,8 @@ export function TreeTable({
                                 onDragOver={onRowDrop ? (e: any) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; } : undefined}
                                 onDrop={onRowDrop ? (e: any) => { e.preventDefault(); onRowDrop(e.dataTransfer.getData('text/plain'), node); } : undefined}
                                 onClick={(e: any) => {
+                                    if ((e.target as Element).closest(controlSelector)) return;
+                                    remember(key, false);
                                     onSelect && onSelect(node, e, visibleNodes);
                                     if (!onActivate) return;
                                     const now = Date.now();
@@ -376,10 +502,18 @@ export function TreeTable({
                                 }}
                                 onContextMenu={(e: any) => onRowContextMenu && onRowContextMenu(node, e)}>
                                 {visibleCols.map((c: any) => {
+                                    const actions = rowActions && onRowContextMenu && c === visibleCols[0] ? (
+                                        <button type="button" className="tree-row-actions" tabIndex={-1} aria-label="Row actions"
+                                            aria-haspopup="menu" onClick={e => {
+                                                e.stopPropagation();
+                                                const tr = e.currentTarget.closest('tr')!;
+                                                invokeMenu(tr, event => onRowContextMenu(node, event));
+                                            }} />
+                                    ) : null;
                                     const content = c.render ? c.render(node) : '';
                                     if (c.tree) {
                                         return (
-                                            <td key={c.key}>
+                                            <td key={c.key}>{actions}
                                                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, paddingLeft: depth * 18 }}>
                                                     {expandable
                                                         // aria-hidden: the row's aria-expanded already
@@ -395,7 +529,7 @@ export function TreeTable({
                                         );
                                     }
                                     return <td key={c.key} className={c.mono ? 'mono' : undefined}
-                                        style={c.align === 'right' ? { textAlign: 'right' } : undefined}>{content}</td>;
+                                        style={c.align === 'right' ? { textAlign: 'right' } : undefined}>{actions}{content}</td>;
                                 })}
                             </tr>
                         );

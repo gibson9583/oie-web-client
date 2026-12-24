@@ -9,6 +9,7 @@
  * the imperative render which called it before buildForm.
  */
 
+import { actionList } from '../core/action-list.js';
 import { React } from './react-platform.js';
 import { h, clear, checkbox, select, textInput } from '@oie/web-ui';
 // h is used for the FTP initial-commands textarea and the File Writer
@@ -478,7 +479,7 @@ function afterProcessingBlock(properties: any, onChange: any): any {
 
             const insertVar = (v: any) => {
                 const input = lastInput;
-                if (!input || input.disabled) return;
+                if (!input?.isConnected || input.disabled) return;
                 const token = '${' + v + '}';
                 const s = input.selectionStart ?? input.value.length;
                 const e = input.selectionEnd ?? input.value.length;
@@ -548,6 +549,11 @@ function afterProcessingBlock(properties: any, onChange: any): any {
                 ];
                 rows.forEach(([lab, ctrl], i) => {
                     lab.style.gridColumn = '1'; lab.style.gridRow = String(i + 1);
+                    const title = lab.textContent?.replace(/:$/, '');
+                    if (title) {
+                        if (ctrl.matches('.radio-group')) ctrl.setAttribute('role', 'group');
+                        ctrl.setAttribute('aria-label', title);
+                    }
                     grid.appendChild(lab);
                     grid.appendChild(h('div.cform-control', { class: 'col-[2]', style: { gridRow: String(i + 1) } }, ctrl));
                 });
@@ -557,8 +563,8 @@ function afterProcessingBlock(properties: any, onChange: any): any {
                     class: 'col-[3] self-stretch border border-line rounded-[4px] py-1 px-0 min-w-[135px] bg-bg1 overflow-auto',
                     style: { gridRow: `1 / ${rows.length + 1}` }
                 }, FILE_NAME_VARS.map((v: any) => {
-                    const item = h('div', {
-                        class: 'py-[3px] px-3 cursor-grab font-mono text-[11px] select-none',
+                    const item = h('button', {
+                        type: 'button', class: 'block w-full text-left border-0 bg-transparent py-[3px] px-3 cursor-grab font-mono text-[11px] select-none',
                         title: `Drag into a Move-to / Error field, or click to insert into the last-focused one`,
                         onClick: () => insertVar(v)
                     }, v);
@@ -584,6 +590,7 @@ function afterProcessingBlock(properties: any, onChange: any): any {
                     item.addEventListener('mouseleave', () => { item.style.background = ''; });
                     return item;
                 }));
+                actionList(listBox);
                 grid.appendChild(listBox);
             }
 

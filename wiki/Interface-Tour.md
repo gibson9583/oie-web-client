@@ -41,6 +41,72 @@ Most list screens show only safe, always-available tasks until you select a row.
 Selection reveals actions such as Edit, Export, Enable, Deploy, or Delete. Right
 clicking a row opens the same action family in a context menu.
 
+## Using the keyboard
+
+Use **Tab** and **Shift+Tab** to move between controls. At the start of the
+page, **Skip to main content** moves past the navigation. If Safari skips
+buttons or links on macOS, try **Option+Tab** or enable full keyboard
+navigation in the browser. Compact windows have a navigation toggle.
+
+Choose **Keyboard shortcuts** in the title bar to review the keys at any
+time. Clear **Use ? to open keyboard shortcuts** there to disable the
+single-character shortcut. You can still type a question mark in a text field.
+
+| To do this | Use |
+| --- | --- |
+| Jump between visible regions | **F6** or **Shift+F6**. If the browser takes F6, open the command palette and type **Focus** to find navigation, tasks, filters, results and details. |
+| Open the palette | **Ctrl+K** or **⌘K** outside code editors, or use the account menu. |
+| Run a Messages or Events search | **Ctrl+Enter** or **⌘Enter** in the filters, or the Search button. |
+| Save changes in an editor | **Ctrl+S** or **⌘S** when the ordinary Save action is available. This keeps validation and confirmation steps. Use the separate controls for creating or deploying a channel. |
+| Change tabs | Focus the tab strip and use **Left** or **Right**. Use **Tab** to enter the panel. |
+| Resize adjacent panes | Tab to the divider. Use the arrows perpendicular to the divider, or **Home** and **End** for the limits. |
+| Leave a menu, picker or dismissible dialog | **Escape** closes one layer. Use the choices in a required prompt. |
+
+Browser and operating system shortcuts can take precedence. Use the visible
+buttons, menu entries and ordinary Tab navigation when a key is unavailable.
+Browser Back and Forward keep their usual meaning.
+
+### Lists and trees
+
+Tab into a list once. The focus outline shows where the next key will act.
+The selection highlight shows which records the task pane will use. In
+Dashboard and Channels, moving the outline leaves the selection alone.
+
+- **Up** and **Down** move one visible row. **Home** and **End** go to the
+  first and last rows. **Page Up** and **Page Down** move about one screen.
+  Use the pager to load another page.
+- **Right** opens a branch or enters its first child. **Left** closes it
+  or returns to its parent.
+- **Space** selects or toggles a row. In lists supporting multiple selection,
+  **Shift+Up** and **Shift+Down** extend a range. Check the selection before
+  using a batch command.
+- **Enter** opens the row's normal editor or details, or selects the row.
+  In Messages and Events it returns to single-record inspection.
+- **F2** enters controls inside a row. **Tab** moves through them and out of
+  the list. **Escape** returns to the row.
+- Use **Shift+F10**, the **Menu** key or an actions button to open a menu.
+  Use the arrows to move, **Right** and **Left** for submenus, and **Enter**
+  to choose. Tab to a sortable heading to change the sort. Where the table
+  supports it, use column actions to choose visible columns, move a column
+  left or right, or adjust its width.
+
+### Editing without dragging
+
+- In **Customize** navigation, use **Alt+Up** or **Alt+Down** on an item
+  or group. Items can cross group boundaries.
+- In **Channels**, use the channel menu to move a channel to another group.
+  In the editor, use **Move Dest. Up** and **Move Dest. Down**. For rules
+  and transformer steps, use the move commands in the row menu.
+- Position the caret in the target field, then use the reference controls
+  or the message tree's **Insert Accessor** command. Check the resulting
+  value and any iterator prompts before saving.
+- Code editors use Tab for indentation. To leave an editable code pane,
+  press **Ctrl+M** (**Ctrl+Shift+M** on macOS), then **Tab** or
+  **Shift+Tab**. Repeat the toggle to restore indentation. Read-only and
+  comparison panes allow Tab directly. Dismiss suggestions before leaving.
+- In the DICOM attachment viewer, use the toolbar and sliders for zoom,
+  window and level. Use **Shift+Arrow** on the viewer to pan.
+
 ## Theme, fonts, density, and timezone
 
 - Use the sun/moon title-bar button for the saved light/dark theme.

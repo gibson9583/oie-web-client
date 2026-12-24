@@ -14,6 +14,7 @@
 
 import { h, contextMenu } from './ui.js';
 import type { MenuEntry } from './ui.js';
+import { menuKey, rowKeyAllowed, rowPoint } from './row-navigation.js';
 import { scopedKey } from './store.js';
 
 const PREFIX = 'webadmin-cols-';
@@ -97,32 +98,76 @@ export function createColumnManager(storageKey: string, defaults: Record<string,
     };
 }
 
-/**
- * Wire a Swing MirthTable-style "show/hide columns + Restore Default" menu onto a
- * header element's right-click. `columns` is the full canonical [{key,label}] set;
- * `pinnedKeys` names columns that can never be hidden. Toggling a column (or
- * Restore Default) updates the manager and calls onChange so the view re-renders.
- */
+// Same persisted manager as the pointer handles. The last column fills the
+// remaining space and pinned keys never participate in a move.
+export function columnActions(manager: ColumnManager, visibleKeys: string[], key: string,
+    pinned: string[], changed: () => void): MenuEntry[] {
+    const at = visibleKeys.indexOf(key);
+    if (at < 0) return [];
+    const movable = visibleKeys.filter(k => !pinned.includes(k));
+    const pos = movable.indexOf(key);
+    const move = (step: number) => {
+        const order = visibleKeys.slice();
+        const other = visibleKeys.indexOf(movable[pos + step]);
+        [order[at], order[other]] = [order[other], order[at]];
+        manager.setOrder(order);
+        changed();
+    };
+    const resize = (step: number) => { manager.setWidth(key, manager.width(key) + step); changed(); };
+    const actions: MenuEntry[] = [];
+    if (pos > 0) actions.push({ label: 'Move column left', onClick: () => move(-1) });
+    if (pos >= 0 && pos < movable.length - 1) actions.push({ label: 'Move column right', onClick: () => move(1) });
+    if (at < visibleKeys.length - 1) {
+        actions.push({ label: 'Widen column', onClick: () => resize(16) },
+            { label: 'Narrow column', disabled: manager.width(key) <= 40, onClick: () => resize(-16) });
+    }
+    return actions;
+}
+
+const fitColumn = new WeakMap<HTMLElement, () => void>();
+
 export function attachColumnMenu(headerEl: HTMLElement, { manager, columns, onChange, pinnedKeys = [] }: ColumnMenuOptions): void {
-    headerEl.addEventListener('contextmenu', (e: MouseEvent) => {
-        e.preventDefault();
-        e.stopPropagation();   // don't fall through to a table-level context menu
+    const open = (th: HTMLElement, point: { clientX: number; clientY: number }) => {
         const toggleable = columns.filter(c => !pinnedKeys.includes(c.key));
-        const visibleCount = toggleable.filter(c => !manager.isHidden(c.key)).length;
+        const visible = manager.order(toggleable.filter(c => !manager.isHidden(c.key)).map(c => c.key));
         const items: MenuEntry[] = toggleable.map(c => {
             const shown = !manager.isHidden(c.key);
             return {
-                label: `${shown ? '✓  ' : '     '}${c.label || c.key}`,
+                label: (shown ? '✓  ' : '     ') + (c.label || c.key),
                 onClick: () => {
-                    if (shown && visibleCount <= 1) return;   // keep at least one column visible
+                    if (shown && visible.length <= 1) return;
                     manager.setHidden(c.key, shown);
-                    onChange && onChange();
+                    onChange?.();
                 }
             };
         });
-        items.push('-', { label: 'Restore Default', onClick: () => { manager.reset(); onChange && onChange(); } });
-        contextMenu(e.clientX, e.clientY, items);
+        const actions = columnActions(manager, visible, th.dataset.colKey ?? '', pinnedKeys, () => onChange?.());
+        const fit = fitColumn.get(th);
+        if (fit) actions.push({ label: 'Fit column to contents', onClick: fit });
+        if (actions.length) items.push('-', ...actions);
+        items.push('-', { label: 'Restore Default', onClick: () => { manager.reset(); onChange?.(); } });
+        contextMenu(point.clientX, point.clientY, items);
+    };
+    headerEl.addEventListener('contextmenu', (e: MouseEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        open((e.target as Element).closest('th') || headerEl, e);
     });
+    for (const th of headerEl.querySelectorAll('th')) {
+        th.tabIndex = 0;
+        th.addEventListener('keydown', e => {
+            if (!menuKey(e) && !(e.key === 'F2' && rowKeyAllowed(e))) return;
+            e.preventDefault();
+            open(th, rowPoint(th));
+        });
+        th.append(h('button.tree-column-actions', {
+            type: 'button', tabindex: -1, 'aria-label': 'Column actions for ' + (th.textContent || th.dataset.colKey),
+            'aria-haspopup': 'menu', onClick: (e: MouseEvent) => {
+                e.stopPropagation();
+                open(th, rowPoint(th));
+            }
+        }));
+    }
 }
 
 /**
@@ -218,8 +263,7 @@ export function decorateColumns(table: HTMLTableElement, opts: DecorateColumnsOp
         handle.addEventListener('click', (e: MouseEvent) => e.stopPropagation());      // don't trigger sort
         handle.addEventListener('dragstart', (e: DragEvent) => { e.preventDefault(); e.stopPropagation(); });
         // Double-click the edge → auto-fit the column to its widest content.
-        handle.addEventListener('dblclick', (e: MouseEvent) => {
-            e.preventDefault(); e.stopPropagation();
+        const fit = () => {
             const cellIndex = pinned + i;
             let max = th.scrollWidth;
             for (const tr of table.querySelectorAll('tbody > tr')) {
@@ -231,6 +275,11 @@ export function decorateColumns(table: HTMLTableElement, opts: DecorateColumnsOp
             colByKey.get(key)!.style.width = w + 'px';
             syncMinWidth();
             manager.setWidth(key, w);
+        };
+        fitColumn.set(th, fit);
+        handle.addEventListener('dblclick', (e: MouseEvent) => {
+            e.preventDefault(); e.stopPropagation();
+            fit();
         });
         handle.addEventListener('mousedown', (e: MouseEvent) => {
             e.preventDefault(); e.stopPropagation();

@@ -7,7 +7,7 @@
  * directly from React handlers; no rewrite needed.
  */
 
-import { useState, useEffect, useRef, forwardRef, useImperativeHandle, createContext, useContext } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, forwardRef, useImperativeHandle, createContext, useContext } from 'react';
 import * as Collapsible from '@radix-ui/react-collapsible';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
 import * as RadioGroup from '@radix-ui/react-radio-group';
@@ -15,6 +15,7 @@ import { Icon, useStoreKey } from './bridges.jsx';
 import { DataTable } from '@oie/web-ui';
 import { createCodeEditor } from '../core/codeeditor.js';
 import { checkTask } from '../core/authorization.js';
+import { useShortcut } from './shortcuts.js';
 import { scopedKey } from '../core/store.js';
 
 // Rail-pane collapse state, shared across the shell's nav panes and view task
@@ -54,17 +55,19 @@ export function RailPane({
        Flat headers are a <div>: a button that does nothing would still be announced
        as actionable, and the column's hide control (headerExtra) can't nest inside
        another button. */
-    const HeaderEl: any = flat ? 'div' : 'button';
+    const HeaderEl: any = flat || headerDraggable ? 'div' : 'button';
     const header = (
-        <HeaderEl {...(flat ? {} : { type: 'button' })} className="rail-pane-header"
-            aria-label={disclosure || flat ? undefined : `Rename group ${title}`}
-            onClick={disclosure || flat ? undefined : onHeaderClick}
+        <HeaderEl {...(HeaderEl === 'button' ? { type: 'button' } : {})} className="rail-pane-header"
+            data-nav-group={headerDraggable ? k : undefined}
+            onClick={disclosure || flat || headerDraggable ? undefined : onHeaderClick}
             draggable={headerDraggable || undefined}
             onDragStart={onHeaderDragStart}
             onDragEnd={onHeaderDragEnd}
             onContextMenu={onHeaderContextMenu}>
             {headerDraggable ? <span className="rail-grip" aria-hidden="true">⠿</span> : null}
-            {headerTitle !== undefined ? headerTitle : <span className="pane-title">{title}</span>}
+            {headerTitle !== undefined ? headerTitle : headerDraggable ? (
+                <button type="button" className="pane-title" aria-label={`Rename group ${title}`} onClick={onHeaderClick}>{title}</button>
+            ) : <span className="pane-title">{title}</span>}
             {headerExtra}
             {disclosure ? <span className="pane-chevron" aria-hidden="true">▲</span> : null}
         </HeaderEl>
@@ -93,14 +96,19 @@ export function RailPane({
 export function TaskButton({ label, icon, onClick, primary, danger, task, group, disabled, title }: any) {
     useStoreKey('webPlugins');
     const ctxGroup = useContext(TaskGroupContext);
+    const button = useRef<HTMLButtonElement>(null);
+    const permitted = () => !disabled && (!task || checkTask(group || ctxGroup, task));
+    useShortcut('save', () => onClick?.(), primary && icon === 'save' && task?.startsWith('doSave')
+        ? () => !!button.current?.isConnected && !!button.current.getClientRects().length && !button.current.disabled && permitted()
+        : false);
     if (task && !checkTask(group || ctxGroup, task)) return null;
     const cls = 'btn' + (primary ? ' btn-primary' : '') + (danger ? ' btn-danger' : '');
     // `disabled` is for a task that exists but has nothing to act on yet (Swing's
     // greyed task), as opposed to one the user may not run at all — that is RBAC's
     // job above, and it hides the button outright.
     return (
-        <button className={cls} onClick={(event) => {
-            if (!disabled && (!task || checkTask(group || ctxGroup, task))) onClick?.(event);
+        <button ref={button} className={cls} onClick={(event) => {
+            if (permitted()) onClick?.(event);
         }} disabled={disabled} title={title}>
             {icon ? <Icon name={icon} /> : null}{label}
         </button>
@@ -144,7 +152,21 @@ export function useSideCollapse(key: any): [boolean, (v: any) => void] {
     const [collapsed, setCollapsedState] = useState(() => {
         try { return localStorage.getItem(storageKey) === '1'; } catch { return false; }
     });
+    // Both rail states replace their trigger. Recover within this rail only
+    // when the previous trigger held focus and unmounting it dropped focus.
+    const transfer = useRef<HTMLElement | null>(null);
+    useLayoutEffect(() => {
+        const root = transfer.current;
+        transfer.current = null;
+        if (root?.isConnected && document.activeElement === document.body) {
+            root.querySelector<HTMLElement>(collapsed ? '.side-strip' : '.tasks-collapse-btn,.side-collapse-btn')?.focus();
+        }
+    }, [collapsed]);
     const setCollapsed = (v: any) => {
+        const trigger = document.activeElement;
+        if (trigger instanceof HTMLElement && trigger.matches('.side-strip,.side-collapse-btn,.tasks-collapse-btn')) {
+            transfer.current = trigger.closest('.view-tasks,main');
+        }
         setCollapsedState(!!v);
         try { localStorage.setItem(storageKey, v ? '1' : '0'); } catch { /* private mode */ }
     };

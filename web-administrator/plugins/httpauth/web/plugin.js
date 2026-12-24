@@ -143,6 +143,7 @@ function register(platform2) {
       "input",
       {
         type: "text",
+        "aria-label": `Name ${i + 1}`,
         placeholder: "Name",
         className: "flex-1",
         value: row[0],
@@ -162,6 +163,7 @@ function register(platform2) {
       {
         type: secretValues ? "password" : "text",
         autoComplete: secretValues ? "off" : void 0,
+        "aria-label": `Value ${i + 1}`,
         placeholder: "Value",
         className: "flex-[2]",
         value: row[1],
@@ -246,6 +248,7 @@ function register(platform2) {
       "input",
       {
         type: "text",
+        "aria-label": label,
         placeholder,
         style: { width: width || "320px" },
         value: entry[fieldKey] == null ? "" : String(entry[fieldKey]),
@@ -333,6 +336,7 @@ function register(platform2) {
         return /* @__PURE__ */ React.createElement("div", { className: "cform" }, /* @__PURE__ */ React.createElement("div", { className: "cform-section" }, /* @__PURE__ */ React.createElement("div", { className: "cform-grid" }, /* @__PURE__ */ React.createElement(CformRow, { label: "Token Location" }, /* @__PURE__ */ React.createElement(
           "select",
           {
+            "aria-label": "Token Location",
             className: "w-[144px]",
             value: entry.tokenLocation == null ? "" : String(entry.tokenLocation),
             onChange: (e) => {
@@ -356,6 +360,7 @@ function register(platform2) {
     return /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { className: "field" }, /* @__PURE__ */ React.createElement("label", null, "Authentication Type"), /* @__PURE__ */ React.createElement(
       "select",
       {
+        "aria-label": "Authentication Type",
         className: "w-[198px]",
         value: type,
         onChange: (e) => {

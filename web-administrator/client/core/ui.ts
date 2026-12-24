@@ -6,6 +6,7 @@
  *   Tabs, Modal, confirm, prompt, toast, contextMenu, field helpers
  */
 
+import { focusRow, menuKey, movementIndex, rangeKeys, recoverKey, rowKeyAllowed, rowPoint } from './row-navigation.js';
 import { icon } from './icons.js';
 import { formatInZone } from './timezone.js';
 import { checkTask } from './authorization.js';
@@ -99,6 +100,9 @@ export interface Column<T = any> {
     defaultHidden?: boolean;
 }
 export interface DataTableOptions<T = any> {
+    /** Single-record inspection (Events). Operational tables move focus only. */
+    inspectOnMove?: boolean;
+    label?: string;
     selectable?: 'single' | 'multi' | false;
     onSelect?(rows: T[]): void;
     onActivate?(row: T): void;
@@ -578,7 +582,11 @@ function visibleMenuItems(items: MenuEntry[], group?: string): MenuEntry[] {
             out.push({ ...item, items: children });
             continue;
         }
-        out.push(item);
+        // Permission snapshots can change while an already-rendered menu is open.
+        const task = item.task;
+        out.push(task ? { ...item, onClick: () => {
+            if (!item.disabled && !item.hidden && checkTask(item.group || group, task)) item.onClick?.();
+        } } : item);
     }
     return out;
 }
@@ -771,6 +779,10 @@ export class DataTable<T = any> {
     manager: ColumnManager | null;
     el: HTMLElement;
     lastKey?: string;
+    active: string | null = null;
+    order: string[] = [];
+    status = h('span.sr-only', { 'aria-live': 'polite', 'aria-atomic': 'true' });
+    menu: HTMLElement | null = null;
     constructor(columns: Column<T>[], options: DataTableOptions<T> = {}) {
         this.columns = columns;
         this.options = options;
@@ -833,15 +845,82 @@ export class DataTable<T = any> {
     setRows(rows: T[] | null | undefined): void {
         this.rows = rows || [];
         const keys = new Set(this.rows.map(r => this.key(r)));
+        const before = this.selected.size;
         for (const k of [...this.selected]) if (!keys.has(k)) this.selected.delete(k);
+        if (this.lastKey != null && !keys.has(this.lastKey)) this.lastKey = undefined;
         this.render();
+        if (before !== this.selected.size) this.options.onSelect?.(this.selectedRows());
     }
 
     key(row: T): string { return this.options.rowKey ? this.options.rowKey(row) : JSON.stringify(row); }
 
     selectedRows(): T[] { return this.rows.filter(r => this.selected.has(this.key(r))); }
 
-    clearSelection(): void { this.selected.clear(); this.render(); }
+    clearSelection(): void {
+        this.selected.clear();
+        this.lastKey = undefined;
+        this.paintSelection();
+    }
+
+    paintSelection(): void {
+        if (this.menu?.isConnected) closeContextMenu();
+        const rows = this.el.querySelectorAll('tbody > tr');
+        rows.forEach((tr, index) => {
+            const selected = this.selected.has(this.order[index]);
+            tr.classList.toggle('selected', selected);
+            tr.setAttribute('aria-selected', String(selected));
+        });
+        const count = this.selected.size + ' selected';
+        if (this.status.textContent !== count) this.status.textContent = count;
+    }
+
+    rowMenu(row: T, tr: HTMLElement, event?: MouseEvent): void {
+        if (!this.options.onContextMenu || !tr.isConnected) return;
+        const key = this.key(row);
+        if (!this.selected.has(key)) {
+            this.lastKey = key;
+            this.selected = new Set([key]);
+            this.paintSelection();
+        }
+        // Preserve the plugin callback signature. The coordinate object is
+        // passed directly to the handler, never dispatched to the document.
+        this.options.onContextMenu(row, event ?? new MouseEvent('contextmenu', rowPoint(tr)));
+        this.menu = openRendered?.el ?? openMenu;
+    }
+
+    onRowKey(e: KeyboardEvent, body: HTMLElement, rows: T[]): void {
+        if (!rowKeyAllowed(e)) return;
+        const tr = (e.target as Element).closest('tr');
+        if (!tr || tr.parentElement !== body) return;
+        if (e.target !== tr) {
+            if (e.key === 'Escape') { e.preventDefault(); focusRow(tr); }
+            return;
+        }
+        const i = tr.sectionRowIndex;
+        const to = movementIndex(e.key, i, rows.length, tr);
+        if (to !== null) {
+            e.preventDefault();
+            if (to === i) return;
+            const multi = this.options.selectable === 'multi';
+            if (multi && e.shiftKey) this.lastKey ??= this.order[i];
+            focusRow(body.children[to] as HTMLElement);
+            if ((multi && e.shiftKey) || (this.options.inspectOnMove && this.selected.size <= 1)) {
+                this.handleSelect(rows[to], e);
+            }
+        } else if (menuKey(e) && this.options.onContextMenu) {
+            e.preventDefault();
+            this.rowMenu(rows[i], tr);
+        } else if (e.key === 'F2') {
+            const first = tr.querySelector<HTMLElement>('[data-row-control]:not(:disabled)');
+            if (first) { e.preventDefault(); first.focus(); }
+        } else if (e.key === 'Enter' && this.options.onActivate) {
+            e.preventDefault();
+            this.options.onActivate(rows[i]);
+        } else if ((e.key === 'Enter' || e.key === ' ') && this.options.selectable) {
+            e.preventDefault();
+            this.handleSelect(rows[i], e);
+        }
+    }
 
     sortedRows(): T[] {
         if (!this.sortKey) return this.rows;
@@ -859,13 +938,22 @@ export class DataTable<T = any> {
     }
 
     render(): void {
-        clear(this.el);
         const { options } = this;
-
+        const interactive = !!(options.selectable || options.onActivate || options.onContextMenu);
+        if (this.menu?.isConnected) closeContextMenu();
+        const focused = document.activeElement;
+        const restore = !!focused && this.el.contains(focused);
+        const column = restore ? focused.closest('th')?.dataset.colKey : undefined;
+        const sorted = this.sortedRows();
+        const keys = sorted.map(row => this.key(row));
+        this.active = interactive ? recoverKey(keys, this.order, this.active) : null;
+        this.order = keys;
+        clear(this.el);
         if (!this.rows.length) {
-            this.el.appendChild(h('div.dt-empty',
+            this.el.appendChild(h('div.dt-empty', { tabindex: interactive ? '0' : null },
                 h('div.empty-icon', icon('search', 30)),
                 h('div', options.emptyText || 'Nothing to display')));
+            if (restore) this.el.querySelector<HTMLElement>('.dt-empty')?.focus();
             return;
         }
 
@@ -878,19 +966,24 @@ export class DataTable<T = any> {
                 this.render();
             };
             return h('th' + (sortable ? '.sortable' : ''), {
-                scope: 'col',
+                scope: 'col', 'data-col-key': col.key, 'aria-label': col.label || col.key,
                 style: col.width ? { width: col.width } : null,
                 // Sort state was visual only; and a sortable header is a control, so
                 // it needs to be reachable and operable from the keyboard.
                 'aria-sort': sortable
                     ? (this.sortKey === col.key ? (this.sortDir > 0 ? 'ascending' : 'descending') : 'none')
                     : null,
-                tabindex: sortable ? '0' : null,
-                onKeydown: sortable ? (e: KeyboardEvent) => {
-                    if (e.key !== 'Enter' && e.key !== ' ') return;
-                    e.preventDefault();
-                    sortNow();
-                } : null,
+                tabindex: sortable || options.columnsMenu ? '0' : null,
+                onKeydown: (e: KeyboardEvent) => {
+                    if (!rowKeyAllowed(e) || e.target !== e.currentTarget) return;
+                    if (options.columnsMenu && !this.manager && (menuKey(e) || e.key === 'F2')) {
+                        e.preventDefault();
+                        this.openColumnsMenu(new MouseEvent('contextmenu', rowPoint(e.target as HTMLElement)));
+                    } else if (sortable && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault();
+                        sortNow();
+                    }
+                },
                 onClick: sortable ? sortNow : null
             },
             col.label,
@@ -900,11 +993,41 @@ export class DataTable<T = any> {
                 ? h('span.sort-arrow', { 'aria-hidden': 'true' }, this.sortDir > 0 ? '▲' : '▼')
                 : null);
         }));
-        if (options.columnsMenu && !this.manager) headRow.addEventListener('contextmenu', (e: MouseEvent) => this.openColumnsMenu(e));
+        if (options.columnsMenu && !this.manager) {
+            headRow.addEventListener('contextmenu', (e: MouseEvent) => this.openColumnsMenu(e));
+            for (const th of headRow.querySelectorAll('th')) {
+                th.append(h('button.tree-column-actions', { type: 'button', tabindex: -1, 'aria-haspopup': 'menu',
+                    'aria-label': 'Column actions for ' + th.textContent, onClick: (e: MouseEvent) => {
+                        e.stopPropagation();
+                        this.openColumnsMenu(new MouseEvent('contextmenu', rowPoint(th)));
+                    } }));
+            }
+        }
         const thead = h('thead', headRow);
 
         const tbody = h('tbody');
-        for (const row of this.sortedRows()) {
+        const controls = (tr: Element, editing: boolean) => {
+            tr.querySelectorAll<HTMLElement>('[data-row-control]').forEach(control => {
+                control.tabIndex = editing ? 0 : -1;
+            });
+        };
+        if (interactive) {
+            tbody.addEventListener('keydown', e => this.onRowKey(e, tbody, sorted));
+            tbody.addEventListener('focusin', e => {
+                const tr = (e.target as Element).closest('tr');
+                if (!tr || tr.parentElement !== tbody) return;
+                const previous = tbody.querySelector<HTMLElement>('tr[tabindex="0"]');
+                if (previous) previous.tabIndex = -1;
+                this.active = keys[tr.sectionRowIndex];
+                tr.tabIndex = 0;
+                controls(tr, tr !== e.target);
+            });
+            tbody.addEventListener('focusout', e => {
+                const tr = (e.target as Element).closest('tr');
+                if (tr && !tr.contains(e.relatedTarget as Node | null)) controls(tr, false);
+            });
+        }
+        for (const row of sorted) {
             const k = this.key(row);
             const tr = h('tr', { class: this.selected.has(k) ? 'selected' : null });
             for (const col of cols) {
@@ -914,24 +1037,40 @@ export class DataTable<T = any> {
                 else if (content !== null && content !== undefined) td.textContent = String(content);
                 tr.appendChild(td);
             }
-            if (options.selectable) {
-                tr.style.cursor = 'pointer';
-                tr.addEventListener('click', (e: MouseEvent) => this.handleSelect(row, e));
-            }
-            if (options.onActivate) {
-                tr.addEventListener('dblclick', () => options.onActivate!(row));
-            }
             if (options.onContextMenu) {
+                const cell = tr.firstElementChild;
+                // Keep the cell's data name independent of its action control.
+                if (cell?.textContent?.trim() && !cell.hasAttribute('aria-label')) cell.setAttribute('aria-label', cell.textContent.trim());
+                cell?.append(h('button.tree-row-actions', {
+                    type: 'button', 'aria-haspopup': 'menu', 'aria-label': 'Row actions',
+                    onClick: (e: MouseEvent) => { e.stopPropagation(); this.rowMenu(row, tr); }
+                }));
                 tr.addEventListener('contextmenu', (e: MouseEvent) => {
                     e.preventDefault();
-                    if (!this.selected.has(k)) { this.selected = new Set([k]); this.render(); }
-                    options.onContextMenu!(row, e);
+                    this.rowMenu(row, tr, e);
                 });
+            }
+            if (interactive) {
+                tr.tabIndex = k === this.active ? 0 : -1;
+                if (options.selectable) tr.setAttribute('aria-selected', String(this.selected.has(k)));
+                for (const child of tr.querySelectorAll<HTMLElement>('button,input,select,textarea,a[href],[tabindex]')) {
+                    if (child.tabIndex >= 0) { child.dataset.rowControl = ''; child.tabIndex = -1; }
+                }
+                const nested = (e: MouseEvent) => (e.target as Element).closest('[data-row-control]');
+                if (options.selectable) {
+                    tr.style.cursor = 'pointer';
+                    tr.addEventListener('click', e => { if (!nested(e)) this.handleSelect(row, e); });
+                }
+                if (options.onActivate) tr.addEventListener('dblclick', e => { if (!nested(e)) options.onActivate!(row); });
             }
             tbody.appendChild(tr);
         }
 
-        const table = h('table.dt', thead, tbody);
+        const table = h('table.dt', { 'aria-label': options.label }, thead, tbody);
+        if (interactive && options.selectable === 'multi') {
+            this.status.textContent = this.selected.size + ' selected';
+            this.el.append(this.status);
+        }
         this.el.appendChild(table);
 
         // Resizable + reorderable columns (+ a show/hide menu) when a columnsKey
@@ -949,23 +1088,27 @@ export class DataTable<T = any> {
                 onChange: () => this.render()
             });
         }
+        if (restore) {
+            const header = column && [...thead.querySelectorAll('th')].find(th => th.dataset.colKey === column);
+            if (header) header.focus();
+            else focusRow(tbody.querySelector('tr[tabindex="0"]'));
+        }
     }
 
-    handleSelect(row: T, e: MouseEvent): void {
+    handleSelect(row: T, e: MouseEvent | KeyboardEvent): void {
         const k = this.key(row);
         const multi = this.options.selectable === 'multi';
-        if (multi && (e.metaKey || e.ctrlKey)) {
+        const range = multi && e.shiftKey && this.lastKey != null && !e.metaKey && !e.ctrlKey;
+        if (range) {
+            this.selected = new Set(rangeKeys(this.order, this.lastKey!, k));
+        } else if (multi && (e.metaKey || e.ctrlKey || ('key' in e && e.key === ' '))) {
             this.selected.has(k) ? this.selected.delete(k) : this.selected.add(k);
-        } else if (multi && e.shiftKey && this.lastKey) {
-            const sorted = this.sortedRows().map(r => this.key(r));
-            const a = sorted.indexOf(this.lastKey), b = sorted.indexOf(k);
-            this.selected = new Set(sorted.slice(Math.min(a, b), Math.max(a, b) + 1));
         } else {
             this.selected = new Set([k]);
         }
-        this.lastKey = k;
-        this.render();
-        this.options.onSelect && this.options.onSelect(this.selectedRows());
+        if (!range || !('key' in e)) this.lastKey = k;
+        this.paintSelection();
+        this.options.onSelect?.(this.selectedRows());
     }
 }
 
@@ -1004,8 +1147,14 @@ export function initTruncationTitles(): void {
 
 /* ---- form field helpers ------------------------------------------------------------------------------ */
 
+let fieldId = 0;
 export function field(label: string | Node, control: Node, hint?: string): HTMLElement {
-    return h('div.field', h('label', label), control, hint ? h('div.hint', hint) : null);
+    const caption = h('label', label);
+    if (control instanceof HTMLElement && control.matches('input,select,textarea')) {
+        if (!control.id) control.id = 'oie-field-' + ++fieldId;
+        caption.setAttribute('for', control.id);
+    }
+    return h('div.field', caption, control, hint ? h('div.hint', hint) : null);
 }
 
 export function textInput(value: string = '', attrs: ElementAttrs = {}): HTMLInputElement {
@@ -1035,7 +1184,7 @@ export function taskButton(label: string, iconName?: string | null, onClick?: (e
     // null, which the rail's taskbar host skips.
     if (opts.task && !checkTask(opts.group, opts.task)) return null;
     return h(`button.btn${opts.primary ? '.btn-primary' : ''}${opts.danger ? '.btn-danger' : ''}`,
-        { onClick: (event: MouseEvent) => {
+        { 'data-task': opts.task || null, onClick: (event: MouseEvent) => {
             // Plugins and built-in helpers toggle the returned button directly.
             if (!(event.currentTarget as HTMLButtonElement).disabled && (!opts.task || checkTask(opts.group, opts.task))) onClick?.call(event.currentTarget, event);
         }, disabled: opts.disabled, title: opts.title || null },

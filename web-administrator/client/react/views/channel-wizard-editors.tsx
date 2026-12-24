@@ -298,7 +298,7 @@ export function DependenciesStep({ channel, libState, depState, onChange, onLoad
                     {ids.map((id: any) => (
                         <div key={id} className="step-item flex items-center gap-2 min-w-0" title={nameOf(id)}>
                             <span className="flex-1 min-w-0 truncate">{nameOf(id)}</span>
-                            <button type="button" className="btn btn-sm btn-danger flex-none" onClick={() => removeDep(kind, id)}><Icon name="trash" size={12} /></button>
+                            <button type="button" className="btn btn-sm btn-danger flex-none" aria-label={`Remove ${nameOf(id)}`} onClick={() => removeDep(kind, id)}><Icon name="trash" size={12} /></button>
                         </div>
                     ))}
                 </div>
@@ -353,7 +353,7 @@ export function DependenciesStep({ channel, libState, depState, onChange, onLoad
                             return (
                                 <div key={lib.id}>
                                     <label className="flex items-center gap-2 px-2.5 py-2 hover:bg-bg1 cursor-pointer">
-                                        <button type="button" disabled={!templates.length}
+                                        <button type="button" disabled={!templates.length} aria-expanded={open} aria-label={`Templates for ${lib.name}`}
                                             className="flex-none w-4 h-4 inline-flex items-center justify-center border-0 bg-transparent p-0 text-text-faint hover:text-accent cursor-pointer disabled:opacity-0"
                                             onClick={(e: any) => { e.preventDefault(); e.stopPropagation(); const n = new Set(expanded); if (n.has(lib.id)) n.delete(lib.id); else n.add(lib.id); setExpanded(n); }}>
                                             <Icon name={open ? 'chevD' : 'chevR'} size={13} />
@@ -680,7 +680,7 @@ function AttachmentHandler({ channel, version }: any) {
                             <div key={i} className="flex items-center gap-2">
                                 <input type="text" className="flex-1 min-w-0" value={r.pattern} onChange={(e: any) => setRegexRows(arr.map((x: any, idx: any) => idx === i ? { ...x, pattern: e.target.value } : x))} />
                                 <input type="text" className="flex-1 min-w-0" value={r.mimetype} onChange={(e: any) => setRegexRows(arr.map((x: any, idx: any) => idx === i ? { ...x, mimetype: e.target.value } : x))} />
-                                <button type="button" className="btn btn-sm btn-danger w-[27px] flex-none justify-center" onClick={() => setRegexRows(arr.length > 1 ? arr.filter((_: any, idx: any) => idx !== i) : [{ pattern: '', mimetype: '' }])}><Icon name="trash" size={12} /></button>
+                                <button type="button" className="btn btn-sm btn-danger w-[27px] flex-none justify-center" aria-label={`Remove pattern ${i + 1}`} onClick={() => setRegexRows(arr.length > 1 ? arr.filter((_: any, idx: any) => idx !== i) : [{ pattern: '', mimetype: '' }])}><Icon name="trash" size={12} /></button>
                             </div>
                         ))}
                         <div><button type="button" className="btn btn-sm" onClick={() => setRegexRows([...regexRows(), { pattern: '', mimetype: '' }])}><Icon name="plus" size={12} />Add pattern</button></div>
@@ -776,12 +776,12 @@ function ChannelTags({ channel, version }: any) {
                             return (
                                 <span key={name} className="tag" style={{ background: tagChipBg(tag && (tag as any).backgroundColor) }}>
                                     {name}
-                                    <button type="button" className="appearance-none border-0 bg-transparent p-0 text-text-dim hover:text-[var(--text)] leading-none cursor-pointer" style={{ font: 'inherit' }} title="Remove tag" onClick={() => removeTag(name)}>✕</button>
+                                    <button type="button" className="appearance-none border-0 bg-transparent p-0 text-text-dim hover:text-[var(--text)] leading-none cursor-pointer" style={{ font: 'inherit' }} title="Remove tag" aria-label={`Remove tag ${name}`} onClick={() => removeTag(name)}>✕</button>
                                 </span>
                             );
                         })}
                         <input type="text" list="wiz-tag-list" placeholder="Add tag…" className="w-[126px]"
-                            onKeyDown={(e: any) => { if (e.key === 'Enter') { e.preventDefault(); addTag(e.target.value); e.target.value = ''; } }}
+                            onKeyDown={(e: any) => { if (e.key === 'Enter' && !e.defaultPrevented && !e.repeat && !e.nativeEvent.isComposing && e.keyCode !== 229 && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); addTag(e.target.value); e.target.value = ''; } }}
                             onChange={(e: any) => { if (e.target.value && suggestions.includes(e.target.value)) { addTag(e.target.value); e.target.value = ''; } }} />
                         <datalist id="wiz-tag-list">{suggestions.map((n: any) => <option key={n} value={n} />)}</datalist>
                     </div>
@@ -916,14 +916,14 @@ export function ChannelSettings({ channel, version, onChange }: any) {
                     )}
                     {columns.map((c: any, i: any) => (
                         <div key={i} className="flex items-center gap-2">
-                            <input type="text" className="flex-1 min-w-0" placeholder="e.g. patientId" value={c.name || ''}
+                            <input type="text" className="flex-1 min-w-0" aria-label={`Column ${i+1} name`} placeholder="e.g. patientId" value={c.name || ''}
                                 onChange={(e: any) => { columns[i] = { ...c, name: e.target.value }; setCols([...columns]); }} />
-                            <select className="w-[117px] flex-none" value={c.type || 'STRING'} onChange={(e: any) => { columns[i] = { ...c, type: e.target.value }; setCols([...columns]); }}>
+                            <select className="w-[117px] flex-none" aria-label={`Column ${i+1} type`} value={c.type || 'STRING'} onChange={(e: any) => { columns[i] = { ...c, type: e.target.value }; setCols([...columns]); }}>
                                 {META_TYPES.map((t: any) => <option key={t} value={t}>{t}</option>)}
                             </select>
-                            <input type="text" className="flex-1 min-w-0" placeholder="e.g. mirth_patientId" value={c.mappingName || ''}
+                            <input type="text" className="flex-1 min-w-0" aria-label={`Column ${i+1} mapping`} placeholder="e.g. mirth_patientId" value={c.mappingName || ''}
                                 onChange={(e: any) => { columns[i] = { ...c, mappingName: e.target.value }; setCols([...columns]); }} />
-                            <button type="button" className="btn btn-sm btn-danger w-[27px] flex-none justify-center" onClick={() => setCols(columns.filter((_: any, idx: any) => idx !== i))}><Icon name="trash" size={13} /></button>
+                            <button type="button" className="btn btn-sm btn-danger w-[27px] flex-none justify-center" aria-label={`Remove column ${i + 1}`} onClick={() => setCols(columns.filter((_: any, idx: any) => idx !== i))}><Icon name="trash" size={13} /></button>
                         </div>
                     ))}
                     <div><button type="button" className="btn btn-sm" onClick={() => setCols([...columns, { name: '', type: 'STRING', mappingName: '' }])}><Icon name="plus" size={13} />Add column</button></div>
