@@ -38,7 +38,7 @@ import { channelDependencyState, copyLibrarySelection, copyDependencySelection, 
  */
 
 import { withEditorSave } from '../save-lock.js';
-import { parseConnectorImport, normalizeImportTypes, appendImportedDestination, alignDestinationTypes, updateImportedAttachmentHandler, remapImportedResources, hasImportedResources, normalizeImportedElementTypes } from './editor-import.js';
+import { parseConnectorImport, normalizeImportTypes, appendImportedDestination, alignDestinationTypes, updateImportedAttachmentHandler, remapImportedResources, hasImportedResources, normalizeImportedElementTypes, META_COLUMN_TYPES, metaDataColumnsXml, parseMetaDataColumnsImport, appendMetaDataColumns } from './editor-import.js';
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { h, clear, field, textInput, numberInput, select, checkbox, taskButton, toast, confirmDialog, promptDialog, modal, errorModal, DataTable, saveFile, pickFile, fmtDate, contextMenu } from '@oie/web-ui';
 import api from '@oie/web-api';
@@ -93,8 +93,6 @@ const ATTACHMENT_TYPES = [
     { value: 'DICOM', label: 'DICOM', className: 'com.mirth.connect.server.attachments.dicom.DICOMAttachmentHandlerProvider' },
     { value: 'JavaScript', label: 'JavaScript', className: 'com.mirth.connect.server.attachments.javascript.JavaScriptAttachmentHandlerProvider' }
 ];
-
-const META_COLUMN_TYPES = ['STRING', 'NUMBER', 'BOOLEAN', 'TIMESTAMP'];
 
 const DEFAULT_ATTACHMENT_SCRIPT = '// Modify the message variable below to create attachments\nreturn message;';
 
@@ -1576,12 +1574,69 @@ function MetaDataColumnsPanel({ channel, markDirty }: any) {
     const columnsRef = useRef<any[] | null>(null);
     if (!columnsRef.current) columnsRef.current = metaDataColumns(channel);
     const columns = columnsRef.current;
+    const mountedRef = useRef(false);
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => { mountedRef.current = false; };
+    }, []);
 
     const commit = () => {
         props.metaDataColumns = columns.length ? { metaDataColumn: columns } : null;
         markDirty();
         bump();
     };
+
+    async function importColumns() {
+        const isCurrent = channelSessionActive(() => mountedRef.current);
+        if (!isCurrent()) return;
+        try {
+            const file = await pickFile('.xml');
+            if (!file || !isCurrent()) return;
+            const imported = parseMetaDataColumnsImport(file.content);
+            let choice: 'append' | 'replace' | null = 'replace';
+            if (columns.length) {
+                choice = await new Promise<'append' | 'replace' | null>(resolve => modal({
+                    title: 'Import Custom Metadata',
+                    body: h('p', 'This channel already has custom metadata columns. Append adds the columns that are not in the table. Replace removes the current columns first.'),
+                    onClose: () => resolve(null),
+                    buttons: [
+                        { label: 'Cancel', onClick: () => resolve(null) },
+                        { label: 'Replace', onClick: () => resolve('replace') },
+                        { label: 'Append', primary: true, onClick: () => resolve('append') }
+                    ]
+                }));
+            }
+            if (!choice || !isCurrent()) return;
+            if (store.getState('editorSave')) {
+                toast('Wait for the save to finish, then import again.', 'warn');
+                return;
+            }
+            const { added, different } = appendMetaDataColumns(choice === 'append' ? columns : [], imported);
+            if (choice === 'replace') columns.length = 0;
+            if (added.length) {
+                columns.push(...added);
+                commit();
+            }
+            if (different.length) {
+                toast(`These columns are already in the table with a different type or variable mapping, and were not changed:\n${different.join('\n')}`, 'warn');
+            } else {
+                toast(added.length ? `Imported ${added.length} column${added.length === 1 ? '' : 's'}` : 'All columns in the file are already in the table.');
+            }
+        } catch (error: any) {
+            if (isCurrent()) toast(`Import failed: ${error.message}`, 'error');
+        }
+    }
+
+    async function exportColumns() {
+        const isCurrent = channelSessionActive();
+        if (!isCurrent()) return;
+        try {
+            const xml = metaDataColumnsXml(columns);
+            await saveFile(`${channel.name || channel.id} Custom Metadata.xml`, 'application/xml', xml);
+        } catch (error: any) {
+            if (isCurrent()) toast(`Export failed: ${error.message}`, 'error');
+        }
+    }
 
     return (
         <div className="panel" style={{ marginTop: 0 }}>
@@ -1590,6 +1645,12 @@ function MetaDataColumnsPanel({ channel, markDirty }: any) {
                 <div className="panel-tools">
                     <button className="btn btn-sm" onClick={() => { columns.push({ name: '', type: 'STRING', mappingName: '' }); commit(); }}>
                         <Icon name="plus" />Add
+                    </button>
+                    <button className="btn btn-sm" title="Import custom metadata columns from an XML file." onClick={importColumns}>
+                        <Icon name="import" />Import
+                    </button>
+                    <button className="btn btn-sm" title="Export the custom metadata columns in this table to an XML file." onClick={exportColumns}>
+                        <Icon name="export" />Export
                     </button>
                     <button className="btn btn-sm" title="Revert the custom metadata settings to the last save."
                         onClick={async () => {

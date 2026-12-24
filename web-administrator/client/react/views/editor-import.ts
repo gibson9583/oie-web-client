@@ -1,4 +1,5 @@
 import * as oie from '@oie/web-api';
+import { toXStreamXml } from '../../core/xstream-xml.js';
 
 type Model = Record<string, any>;
 
@@ -120,6 +121,57 @@ export function parseConnectorImport(text: string, mode: 'SOURCE' | 'DESTINATION
         decodeImportedTemplates(connector.responseTransformer);
     }
     return connector;
+}
+
+export const META_COLUMN_TYPES = ['STRING', 'NUMBER', 'BOOLEAN', 'TIMESTAMP'];
+
+type MetaColumn = { name: string; type: string; mappingName: string };
+
+/** The name becomes a database column name. These are the limits of Swing's table, which the web inputs do not have. */
+function checkMetaDataColumns(columns: any[]): MetaColumn[] {
+    if (!columns.length) throw new Error('There are no custom metadata columns.');
+    const names = new Set<string>();
+    return columns.map(column => {
+        const text = String(column?.name ?? '');
+        if (!text) throw new Error('A custom metadata column has no name.');
+        // Checked before upper-casing, which turns letters such as ß into ASCII.
+        if (!/^[A-Za-z0-9_]{1,30}$/.test(text)) {
+            throw new Error(`The column name "${text}" is not valid. Use only letters, numbers and underscores, up to 30 characters.`);
+        }
+        const name = text.toUpperCase();
+        const reserved = oie.reservedColumnProblem(name);
+        if (reserved) throw new Error(reserved);
+        if (!META_COLUMN_TYPES.includes(column.type)) throw new Error(`The type of column ${name} must be one of: ${META_COLUMN_TYPES.join(', ')}.`);
+        if (column.mappingName && typeof column.mappingName === 'object') throw new Error(`The variable mapping of column ${name} is not valid.`);
+        if (names.has(name)) throw new Error(`The column name ${name} is used more than once.`);
+        names.add(name);
+        return { name, type: column.type, mappingName: String(column.mappingName ?? '') };
+    });
+}
+
+/** Swing's file: a list of metaDataColumn elements. */
+export function metaDataColumnsXml(columns: any[]): string {
+    return toXStreamXml('list', { metaDataColumn: checkMetaDataColumns(columns) }, 'custom metadata export');
+}
+
+export function parseMetaDataColumnsImport(text: string): MetaColumn[] {
+    const list = new DOMParser().parseFromString(text, 'text/xml').documentElement;
+    if (list.tagName !== 'list' || [...list.children].some(child => child.tagName !== 'metaDataColumn')) {
+        throw new Error('The file is not a valid custom metadata file.');
+    }
+    return checkMetaDataColumns([...list.children].map(xmlObject));
+}
+
+/** Existing columns always stay as they are. Mappings are case-sensitive. */
+export function appendMetaDataColumns(existing: any[], imported: MetaColumn[]): { added: MetaColumn[]; different: string[] } {
+    const byName = new Map(existing.map(column => [String(column.name ?? '').toUpperCase(), column]));
+    return {
+        added: imported.filter(column => !byName.has(column.name)),
+        different: imported.filter(({ name, type, mappingName }) => {
+            const current = byName.get(name);
+            return current && (current.type !== type || String(current.mappingName ?? '') !== mappingName);
+        }).map(column => column.name)
+    };
 }
 
 export function alignDestinationTypes(channel: Model, type: string, defaults: (type: string) => Model): void {

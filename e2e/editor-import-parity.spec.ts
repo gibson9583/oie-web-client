@@ -1,5 +1,6 @@
 import { test, expect } from './base.js';
 import type { Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 import { mockEngine } from './mock.js';
 import { fixtureDestinations, makeChannel } from './connector-fixtures.js';
 
@@ -290,4 +291,135 @@ test('replacing a transformer refreshes the open message tree even if its old te
     await page.getByRole('dialog', { name: 'Select An Option' }).getByRole('button', { name: 'No', exact: true }).click();
     const saved = await save(page, writes);
     expect(saved.sourceConnector.transformer.elements['com.mirth.connect.plugins.mapper.MapperStep'][0].mapping).toBe(mapping);
+});
+
+const columnsFile = (...columns: string[][]) => `<list>${columns.map(([name, type, mappingName]) => xml('metaDataColumn', { name, type, mappingName })).join('')}</list>`;
+const source = { name: 'SOURCE', type: 'STRING', mappingName: 'mirth_source' };
+const status = { name: 'STATUS', type: 'STRING', mappingName: 'status' };
+
+async function metadataSetup(page: Page, id: string, columns: any[]) {
+    const channel = makeChannel(id);
+    channel.properties.metaDataColumns = columns.length ? { metaDataColumn: columns } : null;
+    const writes = await setup(page, channel);
+    const panel = page.locator('.panel').filter({ has: page.getByRole('button', { name: 'Revert', exact: true }) });
+    await expect(panel).toBeVisible({ timeout: 15_000 });
+    const rows = () => panel.evaluate(element => {
+        const values = [...element.querySelectorAll<HTMLInputElement | HTMLSelectElement>('input, select')].map(input => input.value);
+        return Array.from({ length: values.length / 3 }, (_, index) => values.slice(index * 3, index * 3 + 3).join('/'));
+    });
+    return { writes, panel, rows };
+}
+const dialog = (page: Page, name: string) => page.getByRole('dialog', { name });
+
+test('custom metadata imports into an empty channel in file order, saves and reverts', async ({ page }) => {
+    const { writes, panel, rows } = await metadataSetup(page, 'metadata-empty', []);
+    // Indented, as Swing writes it.
+    await upload(page, 'Import', `<list>
+  <metaDataColumn>
+    <name>VISIT_NO</name>
+    <type>NUMBER</type>
+    <mappingName>visitNo</mappingName>
+  </metaDataColumn>
+  <metaDataColumn>
+    <name>patient_id</name>
+    <type>STRING</type>
+    <mappingName>patient.id</mappingName>
+  </metaDataColumn>
+</list>`);
+    await expect.poll(rows).toEqual(['VISIT_NO/NUMBER/visitNo', 'PATIENT_ID/STRING/patient.id']);
+    const sent = await save(page, writes);
+    expect(sent.properties.metaDataColumns.metaDataColumn).toEqual([{ name: 'VISIT_NO', type: 'NUMBER', mappingName: 'visitNo' }, { name: 'PATIENT_ID', type: 'STRING', mappingName: 'patient.id' }]);
+    await upload(page, 'Import', columnsFile(['OTHER', 'STRING', '']));
+    await dialog(page, 'Import Custom Metadata').getByRole('button', { name: 'Append' }).click();
+    await expect.poll(rows).toHaveLength(3);
+    await panel.getByRole('button', { name: 'Revert', exact: true }).click();
+    await dialog(page, 'Revert Custom Metadata').getByRole('button', { name: 'Revert' }).click();
+    await expect.poll(rows).toEqual(['VISIT_NO/NUMBER/visitNo', 'PATIENT_ID/STRING/patient.id']);
+});
+
+test('custom metadata append keeps existing columns first and unchanged; replace takes the file; cancel does nothing', async ({ page }) => {
+    const { rows } = await metadataSetup(page, 'metadata-existing', [source, status]);
+    const content = columnsFile(['NEW', 'TIMESTAMP', 'eventTime'], ['STATUS', 'NUMBER', 'status'], ['SOURCE', 'STRING', 'mirth_source']);
+    const existing = ['SOURCE/STRING/mirth_source', 'STATUS/STRING/status'];
+    await upload(page, 'Import', content);
+    await dialog(page, 'Import Custom Metadata').getByRole('button', { name: 'Cancel' }).click();
+    await expect.poll(rows).toEqual(existing);
+    await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toHaveCount(0);
+    await upload(page, 'Import', content);
+    await dialog(page, 'Import Custom Metadata').getByRole('button', { name: 'Append' }).click();
+    await expect(dialog(page, 'Warning')).toContainText('were not changed:\nSTATUS');
+    await dialog(page, 'Warning').getByRole('button', { name: 'Close' }).last().click();
+    await expect.poll(rows).toEqual([...existing, 'NEW/TIMESTAMP/eventTime']);
+    await upload(page, 'Import', content);
+    await dialog(page, 'Import Custom Metadata').getByRole('button', { name: 'Replace' }).click();
+    await expect.poll(rows).toEqual(['NEW/TIMESTAMP/eventTime', 'STATUS/NUMBER/status', 'SOURCE/STRING/mirth_source']);
+});
+
+test('custom metadata import refuses other files and invalid columns without changing the channel', async ({ page }) => {
+    const { rows } = await metadataSetup(page, 'metadata-invalid', [source]);
+    for (const [content, problem] of [
+        ['not xml', 'not a valid custom metadata file'],
+        ['<list><metaDataColumn></list>', 'not a valid custom metadata file'],
+        ['<list><string>A</string></list>', 'not a valid custom metadata file'],
+        [xml('channel', { name: 'A' }), 'not a valid custom metadata file'],
+        ['<list/>', 'There are no custom metadata columns'],
+        [columnsFile(['GOOD', 'STRING', ''], ['A B', 'STRING', '']), 'The column name "A B" is not valid'],
+        [columnsFile(['METADATA_ID', 'STRING', '']), 'METADATA_ID is a reserved keyword'],
+        [columnsFile(['A', 'DATE', '']), 'must be one of: STRING, NUMBER, BOOLEAN, TIMESTAMP']
+    ]) {
+        await upload(page, 'Import', content);
+        await expect(dialog(page, 'Error')).toContainText(problem);
+        await dialog(page, 'Error').getByRole('button', { name: 'Close' }).last().click();
+        expect(await rows()).toEqual(['SOURCE/STRING/mirth_source']);
+    }
+    await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toHaveCount(0);
+});
+
+test('custom metadata import stops during a save and after the user leaves the tab', async ({ page }) => {
+    const { writes, panel, rows } = await metadataSetup(page, 'metadata-busy', [source]);
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route(url => url.pathname === '/api/channels/metadata-busy', async request => {
+        if (request.request().method() === 'PUT') await held;
+        return request.fallback();
+    });
+    const file = { name: 'import.xml', mimeType: 'text/xml', buffer: Buffer.from(columnsFile(['NEW', 'STRING', ''])) };
+    const openPicker = async () => {
+        const chooser = page.waitForEvent('filechooser');
+        await panel.getByRole('button', { name: 'Import', exact: true }).click();
+        return chooser;
+    };
+    await panel.locator('input').nth(1).fill('edited');
+    const duringSave = await openPicker();
+    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    await expect(page.getByText('Saving changes…')).toBeVisible();
+    await duringSave.setFiles(file);
+    await dialog(page, 'Import Custom Metadata').getByRole('button', { name: 'Append' }).click();
+    await expect(dialog(page, 'Warning')).toContainText('Wait for the save to finish, then import again.');
+    await dialog(page, 'Warning').getByRole('button', { name: 'Close' }).last().click();
+    release();
+    await expect.poll(() => writes.length).toBe(1);
+    await expect.poll(rows).toEqual(['SOURCE/STRING/edited']);
+
+    const afterLeaving = await openPicker();
+    await page.getByText('Scripts', { exact: true }).click();
+    await expect(panel).toHaveCount(0);
+    await afterLeaving.setFiles(file);
+    await page.getByText('Summary', { exact: true }).click();
+    await expect.poll(rows).toEqual(['SOURCE/STRING/edited']);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('custom metadata export writes unsaved edits and refuses an unnamed column', async ({ page }) => {
+    await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
+    const { panel } = await metadataSetup(page, 'metadata-export', [source]);
+    await panel.locator('input').nth(1).fill('patient.id');
+    const download = page.waitForEvent('download');
+    await panel.getByRole('button', { name: 'Export', exact: true }).click();
+    const file = await download;
+    expect(file.suggestedFilename()).toMatch(/[ _]Custom[ _]Metadata\.xml$/);
+    expect(readFileSync(await file.path(), 'utf8')).toBe(columnsFile(['SOURCE', 'STRING', 'patient.id']));
+    await panel.getByRole('button', { name: 'Add', exact: true }).click();
+    await panel.getByRole('button', { name: 'Export', exact: true }).click();
+    await expect(dialog(page, 'Error')).toContainText('A custom metadata column has no name');
 });

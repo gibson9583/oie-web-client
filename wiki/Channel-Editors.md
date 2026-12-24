@@ -134,3 +134,9 @@ Filter, transformer, and response-transformer imports offer **Append** or
 Replace loads the complete imported model, including transformer data types,
 properties, and message templates. Imported changes remain drafts until the
 channel is saved.
+
+**Import** and **Export** on the Custom Metadata panel read and write its columns
+as an XML file. If the channel already has columns, Import asks whether to append
+or replace. Append adds the columns whose names are new to the channel and leaves
+existing columns unchanged. Replace removes the current columns and uses the ones
+in the file. Nothing is saved until you save the channel.
