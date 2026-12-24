@@ -78,7 +78,7 @@ export function DashboardHost() {
         return next;
     });
     return view === 'cards'
-        ? <CardsView control={control} onToggleView={toggle} />
+        ? <CardsView control={control.channels} onToggleView={toggle} />
         : <DashboardView control={control} onToggleView={toggle} />;
 }
 
@@ -453,8 +453,9 @@ function DashboardView({ onToggleView, control }: { onToggleView: () => void; co
     /* ---- UI state ---- */
     const [rememberedSelected, setSelected] = useListState('dashboard:selected', () => new Set<string>());          // channelIds
     const [rememberedConnector, setSelectedConnector] = useListState<any>('dashboard:connector', () => null);   // { channelId, metaDataId }
-    // Clicks build on choices made in this mount; the first one replaces the remembered selection.
-    const [chose, setChose] = useState(false);
+    // Cached pointer clicks are staged until the first poll. Keyboard selection
+    // needs immediate feedback and must never extend an invisible selection.
+    const [choice, setChoice] = useState<'pending' | 'keyboard' | null>(null);
     const lastClickedRef = useRef<any>(null);              // anchor for shift-range selection (interaction-only)
     const [expandedChannels, setExpandedChannels] = useListState('dashboard:expanded', () => new Set());   // channels showing connector rows
     const [collapsedGroups, setCollapsedGroups] = useListState('dashboard:collapsed', () => new Set());     // groups default to expanded
@@ -507,9 +508,10 @@ function DashboardView({ onToggleView, control }: { onToggleView: () => void; co
     }, [filteredStatuses, grouped, collapsedGroups, viewMode]);
     const visibleIds = new Set(visibleStatuses.map(s => s.channelId));
     const matchingSelection = new Set([...rememberedSelected].filter(id => visibleIds.has(id)));
-    const selected = statusesFresh ? matchingSelection : EMPTY_SET;
-    const chosenSelected = statusesFresh || chose ? matchingSelection : EMPTY_SET;
-    const connectorChannel = statusesFresh && rememberedConnector
+    const showSelection = statusesFresh || choice === 'keyboard';
+    const selected = showSelection ? matchingSelection : EMPTY_SET;
+    const chosenSelected = choice === 'pending' ? matchingSelection : selected;
+    const connectorChannel = showSelection && rememberedConnector
         ? visibleStatuses.find(s => s.channelId === rememberedConnector.channelId) : undefined;
     const selectedChild = connectorChannel && childrenOf(connectorChannel)
         .find((child: any) => child.metaDataId === rememberedConnector.metaDataId);
@@ -557,8 +559,8 @@ function DashboardView({ onToggleView, control }: { onToggleView: () => void; co
     /* The single choke point for USER selection changes: set both halves and
        re-emit for outside listeners (plugins). Rendering (task pane, tabs)
        follows from the state change itself. */
-    function applySelection(nextSelected: any, nextConnector: any, rows = visibleStatuses) {
-        setChose(true);
+    function applySelection(nextSelected: any, nextConnector: any, rows = visibleStatuses, keyboard = false) {
+        setChoice(keyboard ? 'keyboard' : 'pending');
         setSelected(nextSelected);
         setSelectedConnector(nextConnector);
         store.emit('dashboard:selection', nextConnector
@@ -596,7 +598,7 @@ function DashboardView({ onToggleView, control }: { onToggleView: () => void; co
             : rows.length > 0 && !rows.some(s => isHaltableNonSyncing(s.state));
         if (!valid) { toast('The selection or status changed. Choose the action again.', 'warn'); return; }
         const targets = rows.map(s => s.channelId);
-        await control(action, targets, async () => {
+        await control.channels(action, targets, async () => {
             if (action === 'halt') {
                 if (!await confirmDialog('Halt channels', `Halting forcibly kills processing threads. Halt ${describeTargets('channel', rows)}?`, { danger: true, okLabel: 'Halt' })) return;
                 const [target] = currentTargets(targets);
@@ -931,21 +933,23 @@ function DashboardView({ onToggleView, control }: { onToggleView: () => void; co
         return set;
     }
 
-    function selectConnector(child: any) {
+    function selectConnector(child: any, keyboard = false) {
         lastClickedRef.current = null;
-        applySelection(new Set(), { channelId: child.channelId, metaDataId: child.metaDataId });
+        applySelection(new Set(), { channelId: child.channelId, metaDataId: child.metaDataId }, visibleStatuses, keyboard);
     }
 
     // Row click: channels keep the multi-select (ctrl/shift) semantics; a group
     // row toggles its collapse; a connector row single-selects that connector.
     function onSelect(node: any, e: any, _visibleNodes: () => any[], from?: string) {
         if (node.kind === 'group') { onToggleCollapse(`group:${node.group.id}`); return; }
+        const keyboard = !!e.key;
         if (node.kind === 'connector') {
-            selectConnector(node.child);
+            selectConnector(node.child, keyboard);
             return;
         }
-        const next = channelSelection(chosenSelected, node.st.channelId, e, lastClickedRef, visibleChannelIds, from);
-        applySelection(next, null);
+        if (keyboard && !showSelection) lastClickedRef.current = null;
+        const next = channelSelection(keyboard ? selected : chosenSelected, node.st.channelId, e, lastClickedRef, visibleChannelIds, from);
+        applySelection(next, null, visibleStatuses, keyboard);
     }
 
     // Double-click: connector → message browser filtered to it; channel → the
@@ -1034,10 +1038,10 @@ function DashboardView({ onToggleView, control }: { onToggleView: () => void; co
 
     function channelMenu(st: any, e: any) {
         e.preventDefault();
-        // Right-click keeps a multi-selection that includes the row; otherwise it
-        // becomes the selection — and the menu acts on exactly those ids.
-        const ids = chosenSelected.has(st.channelId) ? [...chosenSelected] : [st.channelId];
-        if (!chosenSelected.has(st.channelId)) {
+        // Only a highlighted row can bring a batch into its menu. A cached
+        // row with no visible selection acts on itself, even after other clicks.
+        const ids = selected.has(st.channelId) ? [...selected] : [st.channelId];
+        if (!selected.has(st.channelId)) {
             lastClickedRef.current = st.channelId;
             applySelection(new Set([st.channelId]), null);
         }
@@ -1085,7 +1089,7 @@ function DashboardView({ onToggleView, control }: { onToggleView: () => void; co
             const picked = displayedRows.current?.chosenConnector;
             if (!connector || picked?.channelId !== connector.channelId || picked?.metaDataId !== connector.metaDataId
                 || !(connector.state === 'PAUSED' || connector.state === (method === 'startConnector' ? 'STOPPED' : 'STARTED'))) return;
-            await control('connector', [connector.channelId], async () => {
+            await control.connector(connector.channelId, connector.metaDataId, async () => {
                 try { await (api.status as any)[method](connector.channelId, connector.metaDataId); }
                 catch (err: any) { toast(err.message, 'error'); }
                 await refresh();

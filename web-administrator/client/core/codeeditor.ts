@@ -208,7 +208,9 @@ function attachCodeView(editor: CodeEditor, opts: CodeEditorOptions): void {
     let dragToken: string | null = null;
     // Bubble inside this overlay. Monaco and nested menus get first claim.
     const onKey = (e: KeyboardEvent) => {
-        if (!overlay || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return;
+        // Safari uses Option+Tab to include controls skipped by plain Tab.
+        if (!overlay || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey
+            || (e.altKey && e.key !== 'Tab')) return;
         if (e.key === 'Escape' && !e.shiftKey) {
             e.preventDefault();
             e.stopPropagation();

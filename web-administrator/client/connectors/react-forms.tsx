@@ -313,7 +313,16 @@ function CodeField({ value, language, minHeight, placeholder, onChange, disabled
             ariaLabel: label || fkey,
             popoutVars: () => destinationMappingsFor(propertiesRef.current, mappingRef.current?.channel, mappingRef.current?.connector),
             completionScope,
-            onChange: (v: string) => { latestRef.current = v; if (onChangeRef.current) onChangeRef.current(v); }
+            onChange: (v: string) => {
+                // Monaco commands and auto-indent can edit the model without
+                // a DOM input event. A programmatic refresh isn't a choice.
+                const active = document.activeElement;
+                if (v !== latestRef.current && active && host.contains(active)) {
+                    active.dispatchEvent(new Event('oie:connector-code-edit', { bubbles: true }));
+                }
+                latestRef.current = v;
+                onChangeRef.current?.(v);
+            }
         });
         edRef.current = editor;
         host.appendChild(editor.el);

@@ -350,12 +350,15 @@ function ServerLogTab() {
   const [attach] = React.useState(editorRows);
   React.useLayoutEffect(() => {
     const host = tableBody.current;
-    if (host) return attach(host, sortedItems.map((item, i) => ({
+    if (!host) return;
+    const detach = attach(host, sortedItems.map((item, i) => ({
       key: String(item.id),
       element: host.rows[i + (error ? 1 : 0)],
       inspect: () => showDetail(item)
     })));
-  });
+    host.querySelector("tr:focus")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    return detach;
+  }, [attach, sortedItems, error]);
   const headerTh = (key, label, extra = "") => /* @__PURE__ */ React.createElement("th", { className: "sortable sticky top-0 z-[1] bg-bg2 text-left " + extra, ...sortableHeader(key, sort, handleSort) }, label, sort.key === key ? /* @__PURE__ */ React.createElement("span", { className: "sort-arrow", "aria-hidden": "true" }, sort.dir > 0 ? "\u25B2" : "\u25BC") : null);
   return /* @__PURE__ */ React.createElement("div", { className: "flex flex-col h-full min-h-0" }, /* @__PURE__ */ React.createElement("div", { className: "flex-1 min-h-0 overflow-y-auto overflow-x-hidden" }, /* @__PURE__ */ React.createElement("table", { className: "dt server-log w-full", "aria-busy": resetting }, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, headerTh("timestamp", "Timestamp", "w-[160px]"), headerTh("level", "Level", "w-[76px]"), headerTh("message", "Message"))), /* @__PURE__ */ React.createElement("tbody", { ref: tableBody }, error && /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("td", { colSpan: 3, className: "text-text-faint p-3" }, `Server Log unavailable: ${error}`)), items.length ? sortedItems.map((item) => /* @__PURE__ */ React.createElement(LogRow, { key: item.id, item })) : !error && /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("td", { colSpan: 3, className: "text-text-faint p-3" }, resetting ? "Loading recent server log entries\u2026" : "No server log entries yet."))))), /* @__PURE__ */ React.createElement("div", { className: "taskbar flex items-center gap-1.5 py-[3px] px-2 flex-none text-[11px] z-[2] bg-bg2 border-t border-[var(--bg3)]" }, /* @__PURE__ */ React.createElement("button", { className: "icon-btn " + btnClass, title: "Pause or resume the live log", "aria-label": "Pause or resume the live log", onClick: () => session.togglePause() }, /* @__PURE__ */ React.createElement("span", { className: "text-[11.5px] leading-none" }, paused ? "\u23F5" : "\u23F8")), /* @__PURE__ */ React.createElement("button", { className: "icon-btn " + btnClass, title: "Clear the displayed log", "aria-label": "Clear the displayed log", onClick: () => session.clear() }, /* @__PURE__ */ React.createElement("span", { className: "text-err font-bold" }, "\u2715")), /* @__PURE__ */ React.createElement(
     "button",

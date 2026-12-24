@@ -1137,7 +1137,7 @@ function register(platform2) {
       wasExpanded.current = expanded;
     }, [expanded]);
     const onKeyDown = (e) => {
-      if (e.defaultPrevented || e.nativeEvent.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.defaultPrevented || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey && e.key !== "Tab") return;
       if (expanded && e.key === "Escape" && !e.repeat) {
         e.preventDefault();
         setExpanded(false);
@@ -1325,7 +1325,7 @@ function register(platform2) {
         tabIndex: 0,
         onKeyDown,
         style: expanded ? { width: "calc(100vw - 40px)", height: "calc(100vh - 40px)", maxHeight: "none" } : void 0,
-        ...expanded ? { role: "dialog", "aria-modal": true, "aria-label": title } : null
+        ...expanded ? { role: "dialog", "aria-modal": true, "data-state": "open" } : null
       },
       /* @__PURE__ */ React.createElement("div", { className: expanded ? "modal-header" : "hidden" }, /* @__PURE__ */ React.createElement("span", null, title), expanded && /* @__PURE__ */ React.createElement(
         "button",
