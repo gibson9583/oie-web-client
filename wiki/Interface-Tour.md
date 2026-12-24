@@ -81,7 +81,7 @@ Dashboard and Channels, moving the outline leaves the selection alone.
   **Shift+Up** and **Shift+Down** extend a range. Check the selection before
   using a batch command.
 - **Enter** opens the row's normal editor or details, or selects the row.
-  In Messages and Events it returns to single-record inspection.
+  In Messages and Events it shows details for the focused record.
 - **F2** enters controls inside a row. **Tab** moves through them and out of
   the list. **Escape** returns to the row.
 - Use **Shift+F10**, the **Menu** key or an actions button to open a menu.
@@ -97,9 +97,11 @@ Dashboard and Channels, moving the outline leaves the selection alone.
 - In **Channels**, use the channel menu to move a channel to another group.
   In the editor, use **Move Dest. Up** and **Move Dest. Down**. For rules
   and transformer steps, use the move commands in the row menu.
-- Position the caret in the target field, then use the reference controls
-  or the message tree's **Insert Accessor** command. Check the resulting
-  value and any iterator prompts before saving.
+- In a filter, transformer, alert or Data Pruner, choose the insertion field
+  by moving the caret with an arrow key or typing. Check **Insert into** beside
+  the reference or variable list. Tab through other fields without changing
+  that destination. Press **Enter** on the variable or reference, or use
+  **Insert Accessor** in a message tree. Check the value before saving.
 - Code editors use Tab for indentation. To leave an editable code pane,
   press **Ctrl+M** (**Ctrl+Shift+M** on macOS), then **Tab** or
   **Shift+Tab**. Repeat the toggle to restore indentation. Read-only and

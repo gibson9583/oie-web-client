@@ -1,4 +1,5 @@
 import { actionList as bindActionList } from '../../core/action-list.js';
+import { insertionHint, insertionTarget } from '../../core/insertion-target.js';
 import { withEditorSave } from '../save-lock.js';
 /*
  * Alert editor — fully declarative React. The form body (name/enabled, the
@@ -234,6 +235,34 @@ function RecipientControl({ row, index, tree, patchAction }: any) {
 }
 
 /* ---- editor view ------------------------------------------------------------------ */
+
+// Both alert editors use the chosen field's range. With no destination
+// chosen yet, keep the existing default of appending to the template.
+export function useAlertInsertion(update: (field: 'subject' | 'template', value: string) => void) {
+    const subjectRef = useRef<HTMLInputElement>(null);
+    const templateRef = useRef<HTMLTextAreaElement>(null);
+    const [destination] = useState(() => insertionTarget(
+        field => field === subjectRef.current ? 'Subject' : field === templateRef.current ? 'Template' : null, 'Template'));
+    function insert(name: string) {
+        const chosen = destination.resolve();
+        const target = chosen && chosen === subjectRef.current ? subjectRef.current : templateRef.current;
+        if (!target || target.disabled || target.readOnly) return;
+        const start = chosen ? (target.selectionStart ?? target.value.length) : target.value.length;
+        const end = chosen ? (target.selectionEnd ?? start) : start;
+        const token = '${' + name + '}';
+        const pos = start + token.length;
+        update(target === subjectRef.current ? 'subject' : 'template',
+            target.value.slice(0, start) + token + target.value.slice(end));
+        requestAnimationFrame(() => {
+            if (!target.isConnected) return;
+            target.focus();
+            target.setSelectionRange(pos, pos);
+            destination.choose(target);
+        });
+    }
+    const hint = <div className="hint"><strong role="status" ref={destination.statusRef} />. {insertionHint}</div>;
+    return { subjectRef, templateRef, events: destination.events, insert, hint };
+}
 
 export function AlertEditor({ params, query = {} }: any) {
     const alertId = params.alertId;
@@ -662,26 +691,7 @@ export function AlertEditor({ params, query = {} }: any) {
         }
     }, [isNew, form]);
 
-    // Variables insert into whichever of subject/template was last focused
-    // (default: append to the template).
-    const subjectRef = useRef<any>(null);
-    const templateRef = useRef<any>(null);
-    const lastFocusedRef = useRef<any>(null);   // 'subject' | 'template' | null
-    function insertVariable(name: any) {
-        const key = lastFocusedRef.current;
-        const fieldKey = key === 'subject' ? 'subject' : 'template';
-        const target = key === 'subject' ? subjectRef.current : templateRef.current;
-        const text = '${' + name + '}';
-        const value = form[fieldKey] || '';
-        let start = key && target ? (target.selectionStart ?? value.length) : value.length;
-        let end = key && target ? (target.selectionEnd ?? start) : start;
-        patchForm({ [fieldKey]: value.slice(0, start) + text + value.slice(end) });
-        const pos = start + text.length;
-        requestAnimationFrame(() => {
-            target?.focus();
-            target?.setSelectionRange(pos, pos);
-        });
-    }
+    const variables = useAlertInsertion((key, value) => patchForm({ [key]: value }));
 
     const loadError = tree && tree.loadError;
     const ready = !!form && !!tree && !loadError;
@@ -907,15 +917,14 @@ export function AlertEditor({ params, query = {} }: any) {
                                         <div className="panel-body flex-1 flex flex-col min-h-0">
                                             <div className="field">
                                                 <label>Subject (only used for email messages)</label>
-                                                <input aria-label="Subject" ref={subjectRef} type="text" value={form.subject}
-                                                    onFocus={() => { lastFocusedRef.current = 'subject'; }}
+                                                <input aria-label="Subject" ref={variables.subjectRef} type="text" value={form.subject}
+                                                    {...variables.events}
                                                     onChange={(e: any) => patchForm({ subject: e.target.value })} />
                                             </div>
                                             <div className="field flex-1 flex min-h-0 mb-0">
                                                 <label>Template</label>
-                                                <textarea aria-label="Template" ref={templateRef} rows={8} className="flex-1 resize-none min-h-[126px]"
-                                                    value={form.template}
-                                                    onFocus={() => { lastFocusedRef.current = 'template'; }}
+                                                <textarea aria-label="Template" ref={variables.templateRef} rows={8} className="flex-1 resize-none min-h-[126px]"
+                                                    value={form.template} {...variables.events}
                                                     onChange={(e: any) => patchForm({ template: e.target.value })} />
                                             </div>
                                         </div>
@@ -923,11 +932,12 @@ export function AlertEditor({ params, query = {} }: any) {
                                     <div className="panel m-0 flex flex-col min-h-0">
                                         <div className="panel-header">Alert Variables</div>
                                         <div className="panel-body flush flex-1 overflow-auto min-h-0 p-1.5">
+                                            {variables.hint}
                                             <div ref={el => el ? bindActionList(el) : undefined} role="group" aria-label="Alert variables" className="tree">
                                                 {ALERT_VARIABLES.map((name: any) => (
                                                     <button type="button" key={name} className="tree-node cursor-grab w-full border-0 bg-transparent text-left" draggable
                                                         title={'Insert ${' + name + '} (drag onto the subject/template or click)'}
-                                                        onClick={() => insertVariable(name)}
+                                                        onClick={() => variables.insert(name)}
                                                         onDragStart={(e: any) => {
                                                             e.dataTransfer.setData('text/plain', '${' + name + '}');
                                                             e.dataTransfer.effectAllowed = 'copy';

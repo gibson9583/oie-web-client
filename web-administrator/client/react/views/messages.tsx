@@ -399,7 +399,7 @@ interface SendMessageDraft {
 }
 
 async function discoverSendMessage(platform: any, channelId: any, onSent: any, assertSession: () => void, draft?: SendMessageDraft,
-    isSelected?: () => boolean) {
+    isSelected?: () => boolean): Promise<void> {
     let closed = false;
     const current = () => {
         if (closed) return false;
@@ -432,13 +432,18 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
         if (!canOpen()) return;
     } catch (e: any) {
         if (!canOpen()) return;
-        modal({
-            title: 'Unable to Load Destinations',
-            onClose: () => { closed = true; },
-            body: h('div', `No message has been sent. Retry destination discovery before processing. ${e.message || e}`),
-            buttons: [{ label: 'Close' }, { label: 'Retry', primary: true,
-                onClick: () => { if (current()) void discoverSendMessage(platform, channelId, onSent, assertSession, draft); } }]
+        // Retry owns the same draft even if a background refresh replaced its row.
+        const retry = await new Promise<boolean>(resolve => {
+            let requested = false;
+            modal({
+                title: 'Unable to Load Destinations',
+                onClose: () => { closed = true; resolve(requested); },
+                body: h('div', `No message has been sent. Retry destination discovery before processing. ${e.message || e}`),
+                buttons: [{ label: 'Close' }, { label: 'Retry', primary: true,
+                    onClick: () => { requested = current(); } }]
+            });
         });
+        if (retry) return discoverSendMessage(platform, channelId, onSent, assertSession, draft);
         return;
     }
 
@@ -567,10 +572,12 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
 
     let sending = false;
     let outcomeUnknown = false;
+    let dismissDraft: (() => void) | undefined;
+    const dismissed = draft && new Promise<void>(resolve => { dismissDraft = resolve; });
     const dialog = modal({
         title: 'Message',
         size: 'wide',
-        onClose: () => { closed = true; editor.dispose && editor.dispose(); },
+        onClose: () => { closed = true; dismissDraft?.(); editor.dispose && editor.dispose(); },
         body: h('div',
             editor.el,
             fileButtons,
@@ -669,6 +676,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
         ]
     });
     setTimeout(() => { if (current()) editor.focus(); }, 30);
+    return dismissed;
 }
 
 /* ---- results table (bespoke declarative tree-grid) -------------------------------- */
@@ -865,7 +873,7 @@ function ResultsTable({
         } else if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
             // Double-click opens a Send dialog. Enter is always inspection.
-            onSelect(row.message, row.metaDataId, 'keyboard');
+            onSelect(row.message, row.metaDataId, 'keyboard', event.key === 'Enter');
             return;
         }
         if (next == null || !visible[next]) return;
@@ -1699,11 +1707,11 @@ function AttachmentBlock({ platform, channelId, message, group, choices }: {
    pane's Attachments tab and the View Attachment modal — React owns the viewer
    lifecycles in both. */
 function AttachmentList({ platform, channelId, message }: any) {
-    const [state, setState] = useState<any>(() => message.__attachmentsError
-        ? { status: 'error', error: message.__attachmentsError }
-        : message.__attachments
-            ? { status: 'ready', attachments: message.__attachments }
-            : { status: 'loading' });
+    const [fetched, setState] = useState<any>({ status: 'loading' });
+    // A retry can replace the attachment metadata while this tab stays mounted.
+    const state = message.__attachmentsLoading ? { status: 'loading' }
+        : message.__attachmentsError ? { status: 'error', error: message.__attachmentsError }
+        : message.__attachments ? { status: 'ready', attachments: message.__attachments } : fetched;
     useEffect(() => {
         if (message.__attachmentsError || message.__attachments) return undefined;
         let stale = false;
@@ -1911,9 +1919,9 @@ function ConnectorTabs({ message, cm, channelId, channelName, platform, anchor, 
     }
 
     defs.push({ label: 'Mappings', node: <MappingsTable cm={cm} /> });
-    // Keep the tab visible on a failed attachment request so the failure cannot
-    // masquerade as a message with no attachments.
-    if (message.__attachmentsError || (message.__attachments && message.__attachments.length)) {
+    // Keep the tab through a failure and retry, including an empty response.
+    // Removing the active tab would leave its index without a matching trigger.
+    if (message.__attachmentsError || message.__attachmentsRetried || message.__attachments?.length) {
         defs.push({
             label: 'Attachments',
             node: (
@@ -2058,36 +2066,53 @@ function openAdvancedSearch({ channelId, connectors, metaDataColumns, adv, onApp
     const attachmentCheck = checkbox('Has Attachment', adv.attachment);
     const errorCheck = checkbox('Has Error', adv.error);
 
-    /* ---- selectable search tables with right-side New/Delete ---- */
-    function makeSelectableTable(head: any) {
+    /* ---- selectable search tables ---- */
+    function makeSelectableTable(head: string[], label: string) {
         const tbody = h('tbody');
         const rows: any[] = [];
         let selected: any = null;
-        const delBtn = h('button.btn', { disabled: true });
+        const newBtn = h('button.btn', { type: 'button' }, 'New');
+        const delBtn = h('button.btn.btn-sm', { type: 'button', disabled: true }, 'Delete') as HTMLButtonElement;
+        const actions = h('div', { class: 'flex flex-col gap-1.5' }, newBtn, delBtn);
+        // Put Delete immediately after the selected condition's fields. Tabbing
+        // to it must never require crossing (and selecting) another condition.
         const sel = (row: any) => {
+            if (row === selected) return;
+            selected?.tr.classList.remove('selected');
             selected = row;
-            tbody.querySelectorAll('tr').forEach(tr => tr.classList.remove('selected'));
-            if (row) row.tr.classList.add('selected');
-            (delBtn as any).disabled = !row;
+            row?.tr.classList.add('selected');
+            delBtn.disabled = !row;
+            delBtn.setAttribute('aria-description', row ? `Delete ${label} condition ${rows.indexOf(row) + 1}` : 'No condition selected');
+            (row?.action ?? actions).appendChild(delBtn);
         };
         delBtn.addEventListener('click', () => {
-            if (!selected) return;
             const i = rows.indexOf(selected);
+            if (i < 0) return;
+            const restore = selected.tr.contains(document.activeElement);
             selected.tr.remove();
             rows.splice(i, 1);
             sel(rows[Math.min(i, rows.length - 1)] ?? null);
+            if (restore) (selected?.tr.querySelector('select,input') ?? newBtn).focus();
         });
-        const el = (onNew: any) => h('div', { class: 'flex gap-2 items-start' },
-            h('div.dt-wrap', { class: 'flex-1 max-h-[135px] overflow-auto' },
-                h('table.dt', h('thead', h('tr', head.map((l: any) => h('th', l)))), tbody)),
-            h('div', { class: 'flex flex-col gap-1.5' },
-                h('button.btn', { onClick: onNew }, 'New'), delBtn));
-        delBtn.textContent = 'Delete';
-        return { tbody, rows, sel, el };
+        function append(row: any, ...cells: HTMLElement[]) {
+            row.action = h('td');
+            row.tr = h('tr', { onMousedown: () => sel(row), onFocusin: () => sel(row) }, ...cells, row.action);
+            rows.push(row);
+            tbody.appendChild(row.tr);
+            sel(row);
+        }
+        const el = (onNew: () => void) => {
+            newBtn.addEventListener('click', onNew);
+            return h('div', { class: 'flex gap-2 items-start' },
+                h('div.dt-wrap', { class: 'flex-1 max-h-[135px] overflow-auto' },
+                    h('table.dt', h('thead', h('tr', head.map(l => h('th', l)), h('th', { class: 'w-[81px]' }, 'Action'))), tbody)),
+                actions);
+        };
+        return { rows, append, el };
     }
 
     /* Content Searches — one repeatable query param per content type. */
-    const cs = makeSelectableTable(['Content Type', 'Contains']);
+    const cs = makeSelectableTable(['Content Type', 'Contains'], 'content search');
     function addContentSearchRow(type = 'rawContentSearch', text = '') {
         const row = {
             type: select(CONTENT_SEARCH_TYPES, type),
@@ -2095,16 +2120,13 @@ function openAdvancedSearch({ channelId, connectors, metaDataColumns, adv, onApp
         };
         row.type.setAttribute('aria-label', 'Content type');
         row.text.setAttribute('aria-label', 'Contains');
-        (row as any).tr = h('tr', { onMousedown: () => cs.sel(row), onFocusin: () => cs.sel(row) }, h('td', row.type), h('td', row.text));
-        cs.rows.push(row);
-        cs.tbody.appendChild((row as any).tr);
-        cs.sel(row);
+        cs.append(row, h('td', row.type), h('td', row.text));
         return row;
     }
     adv.contentSearches.forEach((c: any) => addContentSearchRow(c.type, c.text));
 
     /* Custom Metadata searches — "COLUMN OPERATOR value" strings. */
-    const ms = makeSelectableTable(['Metadata', 'Operator', 'Value', 'Ignore Case']);
+    const ms = makeSelectableTable(['Metadata', 'Operator', 'Value', 'Ignore Case'], 'metadata search');
     function addMetaSearchRow(column?: any, operator = 'CONTAINS', value = '', ignoreCase = false, remembered = false) {
         const row = {
             remembered,
@@ -2118,12 +2140,9 @@ function openAdvancedSearch({ channelId, connectors, metaDataColumns, adv, onApp
         row.column.setAttribute('aria-label', 'Metadata column');
         row.operator.setAttribute('aria-label', 'Metadata operator');
         row.value.setAttribute('aria-label', 'Metadata value');
-        (row as any).tr = h('tr', { onMousedown: () => ms.sel(row), onFocusin: () => ms.sel(row) },
+        ms.append(row,
             h('td', row.column), h('td', row.operator), h('td', row.value),
             h('td', { class: 'text-center w-[81px]' }, row.ignoreCase));
-        ms.rows.push(row);
-        ms.tbody.appendChild((row as any).tr);
-        ms.sel(row);
         return row;
     }
     if (adv.metaDataSearchRows !== null) {
@@ -2816,6 +2835,7 @@ export function MessagesView({ params, query }: any) {
     const selectionMenu = useRef<HTMLElement | null>(null);
     const cancelPendingDetail = useRef<(() => void) | null>(null);
     const reprocessGenRef = useRef(0);
+    const pendingEdits = useRef(new Set<string>());
     const pendingRemovals = useRef(new Set<string>());
     const [removingMessages, setRemovingMessages] = useState(0);
     const textSearchColumnsRef = useRef<string[]>([]);
@@ -3333,10 +3353,17 @@ export function MessagesView({ params, query }: any) {
         onActiveStage(null);
     }
 
-    function selectMessage(m: any, metaDataId: number, source: 'pointer' | 'move' | 'keyboard' = 'pointer') {
+    function selectMessage(m: any, metaDataId: number, source: 'pointer' | 'move' | 'keyboard' = 'pointer', retry = false) {
         const previous = selectedRef.current;
-        if (source !== 'pointer' && previous?.m === m && previous.metaDataId === metaDataId
-            && detailRef.current.status !== 'error') return;
+        // Reopening the same row's pointer menu must not invalidate a pending
+        // Edit and Send while its duplicate invocation is suppressed.
+        if (previous?.m === m && previous.metaDataId === metaDataId && detailRef.current.status !== 'error'
+            && (source !== 'pointer' || pendingEdits.current.has(`${m.messageId}:${metaDataId}`))) {
+            if (retry && detailRef.current.message?.__attachmentsError && !previous.retryingAttachments) {
+                void retryAttachments(previous, detailRef.current);
+            }
+            return;
+        }
         invalidateSelection();
         selectedRef.current = { m, metaDataId };
         setSelected({ m, metaDataId });
@@ -3349,6 +3376,26 @@ export function MessagesView({ params, query }: any) {
         // the full message and rendering its source — matching the Swing browser.
         if (Number(metaDataId) === 0 && !sourceOf(m)) setDetail({ status: 'empty' });
         else selectedRef.current.detail = showDetail(m, metaDataId, source);
+    }
+
+    // Keep loaded content and its PHI audit intact. Only the attachment list failed.
+    async function retryAttachments(selection: any, previous: any) {
+        let assertSession: () => void;
+        try { assertSession = captureEngineSession(); } catch { return; }
+        selection.retryingAttachments = true;
+        const message = { ...previous.message };
+        setDetail({ ...previous, message: { ...message, __attachmentsLoading: true } });
+        try {
+            message.__attachments = await api.messages.attachments(channelId, selection.m.messageId);
+            message.__attachmentsRetried = true;
+            delete message.__attachmentsError;
+        } catch (e: any) {
+            message.__attachmentsError = String(e.message || e);
+        } finally {
+            selection.retryingAttachments = false;
+        }
+        try { assertSession(); } catch { return; }
+        if (selectedRef.current === selection) setDetail({ ...previous, message });
     }
 
     async function showDetail(row: any, metaDataId: number, source: 'pointer' | 'move' | 'keyboard') {
@@ -3646,7 +3693,8 @@ export function MessagesView({ params, query }: any) {
             { label: 'Refresh', icon: 'refresh', task: 'doRefreshMessages', group: 'message', onClick: () => searchRef.current(true, { refresh: true }) },
             { label: 'Send Message', icon: 'send', task: 'doSendMessage', group: 'message', onClick: () => sendMessageTask() },
             ...(connectorMessageOf(m, metaDataId) ? [
-                { label: 'Edit and Send Message…', icon: 'edit', task: 'doSendMessage', group: 'message', onClick: () => openMessageRow(m, metaDataId) }
+                { label: 'Edit and Send Message…', icon: 'edit', task: 'doSendMessage', group: 'message',
+                    disabled: pendingEdits.current.has(`${m.messageId}:${metaDataId}`), onClick: () => openMessageRow(m, metaDataId) }
             ] : []),
             '-',
             { label: 'Import Messages', icon: 'import', task: 'doImportMessages', group: 'message', onClick: () => importMessagesTask() },
@@ -3681,10 +3729,22 @@ export function MessagesView({ params, query }: any) {
 
     async function openMessageRow(row: any, metaDataId: number) {
         const selection = selectedRef.current;
+        const key = `${row.messageId}:${metaDataId}`;
         if (selection?.m !== row || selection.metaDataId !== metaDataId || !selection.detail
-            || !platform.checkTask('message', 'doSendMessage')) return;
+            || pendingEdits.current.has(key) || !platform.checkTask('message', 'doSendMessage')) return;
         let assertSession: () => void;
         try { assertSession = captureEngineSession(); } catch { return; }
+        // Shared by double-click and the row menu. The view owns one channel.
+        pendingEdits.current.add(key);
+        try {
+            await editAndSend(selection, assertSession);
+        } finally {
+            pendingEdits.current.delete(key);
+        }
+    }
+
+    async function editAndSend(selection: any, assertSession: () => void) {
+        const { metaDataId } = selection;
         const message = await selection.detail;
         const assertCurrent = () => {
             assertSession();
@@ -3776,7 +3836,7 @@ export function MessagesView({ params, query }: any) {
         }
     }
 
-    async function removeMessageTask(selection = selectedRef.current) {
+    async function removeMessageTask(selection = selectedRef.current, opener?: HTMLButtonElement) {
         if (!selection) { toast('Select a message first', 'warn'); return; }
         // Capture the row and connector before confirmation; later selection
         // changes must not broaden a destination removal to the whole message.
@@ -3805,6 +3865,13 @@ export function MessagesView({ params, query }: any) {
             submitted = true;
             pendingRemovals.current.add(key);
             setRemovingMessages(count => count + 1);
+            // The task button becomes disabled before the confirmation can return
+            // focus. Let the results table recover its own successor on refresh.
+            if (opener) requestAnimationFrame(() => {
+                if (!viewMounted.current || (document.activeElement !== document.body && document.activeElement !== opener)
+                    || document.querySelector('[role="dialog"][data-state="open"],[role="menu"][data-state="open"]')) return;
+                focusRow(resultsRef.current?.querySelector('tbody tr[tabindex="0"],.dt-empty[tabindex]') ?? null);
+            });
             await api.messages.remove(channelId, messageId, metaDataId);
             assertSession();
         } catch (e: any) {
@@ -4245,7 +4312,7 @@ export function MessagesView({ params, query }: any) {
                         <TaskButton label="Remove Results" icon="trash" danger task="doRemoveFilteredMessages" disabled={emptyConnectorSelection} onClick={removeResultsTask} />
                         {canRemoveSelected && <TaskButton label="Remove Message" icon="trash" danger task="doRemoveMessage"
                             disabled={pendingRemovals.current.has(`${selected.m.messageId}:${selected.metaDataId}`)}
-                            onClick={() => removeMessageTask()} />}
+                            onClick={(event: React.MouseEvent<HTMLButtonElement>) => removeMessageTask(selectedRef.current, event.currentTarget)} />}
                         {removingMessages > 0 && <div role="status" className="text-text-dim">Removing message...</div>}
                         <TaskButton label="Reprocess Results" icon="transform" task="doReprocessFilteredMessages" disabled={emptyConnectorSelection} onClick={reprocessResultsTask} />
                         {hasSel && <TaskButton label="Reprocess Message" icon="transform" task="doReprocessMessage" onClick={() => reprocessTask()} />}

@@ -153,7 +153,9 @@ function CardGrid({ items, tagsFor, selectedSet, onSelect, onOpen, onMenu, onCle
             const target = document.activeElement;
             const returning = restore.current && (target === document.body || target?.matches('main'));
             restore.current = false;
-            if (returning || pendingFocus.current || (ownsFocus.current && (moved || target === document.body))) {
+            // On removal, CardsView first checks the other sections for
+            // the same channel before using our local fallback.
+            if (returning || pendingFocus.current || (ownsFocus.current && moved && grid.contains(target))) {
                 pendingFocus.current = false;
                 if ((grid.contains(target) || target === document.body || returning)
                     && !document.querySelector('[role="dialog"][data-state="open"],[role="menu"][data-state="open"]')) {
@@ -256,15 +258,22 @@ function CardsView({ onToggleView, control }: any) {
     const memory = useListFocus('dashboard-cards');
     const anchor = useRef<string | null>(null);
     const results = useRef<HTMLDivElement>(null);
-    const lastControl = useRef<HTMLElement | null>(null);
+    const lastControl = useRef<{ element: HTMLElement; grid: HTMLElement | null; channelId?: string } | null>(null);
     useLayoutEffect(() => {
         // The whole section (or its Show more button) can disappear.
         const previous = lastControl.current;
         const root = results.current;
-        if (!previous || previous.isConnected || !root || document.activeElement !== document.body) return;
-        const same = Array.from(root.querySelectorAll<HTMLElement>('[data-row-key]'))
-            .find(row => row.dataset.rowKey === previous.dataset.rowKey);
-        focusRow(same ?? root.querySelector<HTMLElement>('[tabindex="0"],button:enabled:not([tabindex="-1"])'));
+        if (!previous || previous.element.isConnected || !root || document.activeElement !== document.body) return;
+        lastControl.current = null;
+        if (document.querySelector('[role="dialog"][data-state="open"],[role="menu"][data-state="open"]')) return;
+        const same = previous.channelId && root.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(previous.channelId)}"]`);
+        // A card can move into a collapsed section or past its display
+        // limit. Keep Enter on the disclosure for that channel's section.
+        const section = !same && previous.channelId && sections?.find(group =>
+            group.members.some((item: { channelId?: string }) => item.channelId === previous.channelId));
+        const disclosure = section && root.querySelector<HTMLElement>(`[data-card-section="${CSS.escape(section.key)}"]`);
+        const neighbor = previous.grid?.isConnected && previous.grid.querySelector<HTMLElement>('[role="row"][tabindex="0"]');
+        focusRow(same || disclosure || neighbor || root.querySelector<HTMLElement>('[tabindex="0"],button:enabled:not([tabindex="-1"])'));
     });
     const [collapsed, setCollapsed] = useListState('dashboard-cards:collapsed', () => new Set());
     const [sectionLimits, setSectionLimits] = useListState('dashboard-cards:limits', () => ({} as any));   // grouped view: sectionKey → cards shown
@@ -300,28 +309,6 @@ function CardsView({ onToggleView, control }: any) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [all, query, stateFilter, tagsByChannel]);
 
-    const displayedStatuses = useRef(filtered);
-    useLayoutEffect(() => {
-        displayedStatuses.current = filtered;
-        return () => { displayedStatuses.current = []; };
-    }, [filtered]);
-    const sel = filtered.filter(s => rememberedSelected.has(s.channelId));
-    const selected = new Set(sel.map(s => s.channelId));
-    const currentSelection = useRef(selected);
-    useLayoutEffect(() => { currentSelection.current = selected; });
-    useEffect(() => {
-        const visibleIds = new Set(filtered.map(s => s.channelId));
-        if (anchor.current && !visibleIds.has(anchor.current)) anchor.current = null;
-        setSelected(prev => {
-            const next = new Set([...prev].filter(id => visibleIds.has(id)));
-            return next.size === prev.size ? prev : next;
-        });
-    }, [filtered]);
-
-    function currentTargets(ids: ReadonlySet<string>) {
-        return displayedStatuses.current.filter(status => ids.has(status.channelId));
-    }
-
     // aggregates (across ALL, not filtered — the summary reflects the whole engine)
     const agg = useMemo(() => {
         const states: any = {}; const totals = { RECEIVED: 0, SENT: 0, QUEUED: 0, ERROR: 0 };
@@ -334,67 +321,6 @@ function CardsView({ onToggleView, control }: any) {
         }
         return { states, totals, withErrors };
     }, [all, lifetime]);
-
-    /* ---- selection + actions ---- */
-    const selectCard = (status: any, e: React.MouseEvent | React.KeyboardEvent, ids: string[], from?: string) => {
-        // Cards historically treat Shift+click as a plain click. Only the
-        // keyboard extends a range here. Ctrl/Cmd+click still toggles one.
-        const intent = 'key' in e ? e : { ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: false };
-        setSelected(channelSelection(selected, status.channelId, intent, anchor, () => ids, from, true));
-    };
-    const clearSelection = () => { anchor.current = null; setSelected(new Set()); };
-    const openMessages = (status: any) => {
-        if (!platform.checkTask('dashboard', 'doShowMessages') || !platform.checkTask('view', 'doShowMessages')) return;
-        if (status && currentTargets(new Set([status.channelId])).length) router.navigate(`/messages/${status.channelId}`);
-    };
-
-    async function bulkControl(kind: any, targets: any) {
-        const ids = new Set<string>(targets.map((s: any) => s.channelId));
-        const eligible = () => currentTargets(ids).filter(s => {
-            if (!currentSelection.current.has(s.channelId)) return false;
-            const state = String(s.state).toUpperCase();
-            if (kind === 'start') return state === 'STOPPED' || state === 'PAUSED';
-            if (kind === 'stop') return state === 'STARTED' || state === 'PAUSED';
-            if (kind === 'pause') return state === 'STARTED';
-            if (kind === 'halt') return !['STARTED', 'PAUSED', 'STOPPED', 'UNDEPLOYED'].includes(state);
-            return state !== 'UNDEPLOYED';
-        });
-        const current = eligible();
-        if (!current.length) return;
-        await control(current.map(s => s.channelId), async () => {
-            if (kind === 'halt' && !await confirmDialog('Halt channels', `Halting forcibly kills processing threads. Halt ${describeTargets('channel', current)}?`, { danger: true, okLabel: 'Halt' })) return;
-            try {
-                if (await runLifecycle(kind, eligible().map(s => s.channelId))) await refresh();
-            } catch (e: any) { toast(e && e.message ? e.message : 'Action failed', 'error'); await refresh(); }
-        });
-    }
-
-    // Right-click a card → the same gated actions as the Dashboard Tasks rail.
-    // If the card isn't part of the current selection, right-clicking selects just it.
-    const openMenu = (status: any, e: any) => {
-        e.preventDefault();
-        const alreadySelected = selected.has(status.channelId);
-        const targets = alreadySelected ? sel : [status];
-        const ids = new Set(targets.map(s => s.channelId));
-        if (!alreadySelected) {
-            anchor.current = status.channelId;
-            setSelected(ids);
-        }
-        const clearStats = () => openClearStatisticsDialog(currentTargets(ids), refresh);
-        const has = (pred: any) => targets.some((s: any) => pred(s.state));
-        const items: any[] = [
-            { header: true, label: targets.length > 1 ? `${targets.length} channels selected` : status.name },
-            { label: 'View Messages', icon: 'messages', task: 'doShowMessages', onClick: () => openMessages(currentTargets(ids)[0]) },
-            { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: clearStats },
-            '-'
-        ];
-        if (has((st: any) => st === 'STOPPED' || st === 'PAUSED')) items.push({ label: 'Start', icon: 'play', task: 'doStart', onClick: () => bulkControl('start', targets.filter((s: any) => ['STOPPED', 'PAUSED'].includes(s.state))) });
-        if (has((st: any) => st === 'STARTED')) items.push({ label: 'Pause', icon: 'pause', task: 'doPause', onClick: () => bulkControl('pause', targets.filter((s: any) => s.state === 'STARTED')) });
-        if (has((st: any) => st === 'STARTED' || st === 'PAUSED')) items.push({ label: 'Stop', icon: 'stop', danger: true, task: 'doStop', onClick: () => bulkControl('stop', targets.filter((s: any) => ['STARTED', 'PAUSED'].includes(s.state))) });
-        if (targets.length === 1 && !['STARTED', 'STOPPED', 'PAUSED', 'UNDEPLOYED'].includes(targets[0].state)) items.push({ label: 'Halt', icon: 'halt', danger: true, task: 'doHalt', onClick: () => bulkControl('halt', targets) });
-        if (has((st: any) => st !== 'UNDEPLOYED')) items.push({ label: 'Undeploy Channel', icon: 'undeploy', task: 'doUndeployChannel', onClick: () => bulkControl('undeploy', targets.filter((s: any) => s.state !== 'UNDEPLOYED')) });
-        contextMenu(e.clientX, e.clientY, items as any, 'dashboard');
-    };
 
     /* ---- grouping ---- */
     const sections = useMemo(() => {
@@ -429,6 +355,105 @@ function CardsView({ onToggleView, control }: any) {
         return out;
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [groupBy, filtered, groups, tags, tagsByChannel]);
+
+    // Prune implicit selections when a section closes or its display limit
+    // hides a card. A tagged channel can still be shown in another section.
+    const displayed = useMemo(() => {
+        if (!sections) return filtered;
+        const visible = new Set<string>();
+        for (const section of sections) {
+            if (collapsed.has(section.key)) continue;
+            for (const member of section.members.slice(0, sectionLimits[section.key] || SECTION_CAP)) {
+                visible.add(member.channelId);
+            }
+        }
+        return filtered.filter(status => visible.has(status.channelId));
+    }, [sections, collapsed, sectionLimits, filtered]);
+    const displayedStatuses = useRef(displayed);
+    useLayoutEffect(() => {
+        displayedStatuses.current = displayed;
+        return () => { displayedStatuses.current = []; };
+    }, [displayed]);
+    const sel = displayed.filter(s => rememberedSelected.has(s.channelId));
+    const selected = new Set(sel.map(s => s.channelId));
+    const currentSelection = useRef(selected);
+    useLayoutEffect(() => { currentSelection.current = selected; });
+    useEffect(() => {
+        const visibleIds = new Set(displayed.map(s => s.channelId));
+        if (anchor.current && !visibleIds.has(anchor.current)) anchor.current = null;
+        setSelected(prev => {
+            const next = new Set([...prev].filter(id => visibleIds.has(id)));
+            return next.size === prev.size ? prev : next;
+        });
+    }, [displayed]);
+
+    function currentTargets(ids: ReadonlySet<string>) {
+        return displayedStatuses.current.filter(status => ids.has(status.channelId));
+    }
+
+    /* ---- selection + actions ---- */
+    const selectCard = (status: any, e: React.MouseEvent | React.KeyboardEvent, ids: string[], from?: string) => {
+        // Cards historically treat Shift+click as a plain click. Only the
+        // keyboard extends a range here. Ctrl/Cmd+click still toggles one.
+        const intent = 'key' in e ? e : { ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: false };
+        setSelected(channelSelection(selected, status.channelId, intent, anchor, () => ids, from, true));
+    };
+    const clearSelection = () => { anchor.current = null; setSelected(new Set()); };
+    const openMessages = (status: any) => {
+        if (!platform.checkTask('dashboard', 'doShowMessages') || !platform.checkTask('view', 'doShowMessages')) return;
+        if (status && currentTargets(new Set([status.channelId])).length) router.navigate(`/messages/${status.channelId}`);
+    };
+
+    async function bulkControl(kind: any, targets: any) {
+        const ids = new Set<string>(targets.map((s: any) => s.channelId));
+        const eligible = () => currentTargets(ids).filter(s => {
+            if (!currentSelection.current.has(s.channelId)) return false;
+            const state = String(s.state).toUpperCase();
+            if (kind === 'start') return state === 'STOPPED' || state === 'PAUSED';
+            if (kind === 'stop') return state === 'STARTED' || state === 'PAUSED';
+            if (kind === 'pause') return state === 'STARTED';
+            if (kind === 'halt') return !['STARTED', 'PAUSED', 'STOPPED', 'UNDEPLOYED'].includes(state);
+            return state !== 'UNDEPLOYED';
+        });
+        const current = eligible();
+        if (!current.length) return;
+        await control(kind, current.map(s => s.channelId), async () => {
+            if (kind === 'halt') {
+                if (!await confirmDialog('Halt channels', `Halting forcibly kills processing threads. Halt ${describeTargets('channel', current)}?`, { danger: true, okLabel: 'Halt' })) return;
+                if (!platform.checkTask('dashboard', 'doHalt')) return;
+            }
+            try {
+                if (await runLifecycle(kind, eligible().map(s => s.channelId))) await refresh();
+            } catch (e: any) { toast(e && e.message ? e.message : 'Action failed', 'error'); await refresh(); }
+        });
+    }
+
+    // Right-click a card → the same gated actions as the Dashboard Tasks rail.
+    // If the card isn't part of the current selection, right-clicking selects just it.
+    const openMenu = (status: any, e: any) => {
+        e.preventDefault();
+        const alreadySelected = selected.has(status.channelId);
+        const targets = alreadySelected ? sel : [status];
+        const ids = new Set(targets.map(s => s.channelId));
+        if (!alreadySelected) {
+            anchor.current = status.channelId;
+            setSelected(ids);
+        }
+        const clearStats = () => openClearStatisticsDialog(currentTargets(ids), refresh);
+        const has = (pred: any) => targets.some((s: any) => pred(s.state));
+        const items: any[] = [
+            { header: true, label: targets.length > 1 ? `${targets.length} channels selected` : status.name },
+            { label: 'View Messages', icon: 'messages', task: 'doShowMessages', onClick: () => openMessages(currentTargets(ids)[0]) },
+            { label: 'Clear Statistics', icon: 'clear', hidden: lifetime, task: 'doClearStats', onClick: clearStats },
+            '-'
+        ];
+        if (has((st: any) => st === 'STOPPED' || st === 'PAUSED')) items.push({ label: 'Start', icon: 'play', task: 'doStart', onClick: () => bulkControl('start', targets.filter((s: any) => ['STOPPED', 'PAUSED'].includes(s.state))) });
+        if (has((st: any) => st === 'STARTED')) items.push({ label: 'Pause', icon: 'pause', task: 'doPause', onClick: () => bulkControl('pause', targets.filter((s: any) => s.state === 'STARTED')) });
+        if (has((st: any) => st === 'STARTED' || st === 'PAUSED')) items.push({ label: 'Stop', icon: 'stop', danger: true, task: 'doStop', onClick: () => bulkControl('stop', targets.filter((s: any) => ['STARTED', 'PAUSED'].includes(s.state))) });
+        if (targets.length === 1 && !['STARTED', 'STOPPED', 'PAUSED', 'UNDEPLOYED'].includes(targets[0].state)) items.push({ label: 'Halt', icon: 'halt', danger: true, task: 'doHalt', onClick: () => bulkControl('halt', targets) });
+        if (has((st: any) => st !== 'UNDEPLOYED')) items.push({ label: 'Undeploy Channel', icon: 'undeploy', task: 'doUndeployChannel', onClick: () => bulkControl('undeploy', targets.filter((s: any) => s.state !== 'UNDEPLOYED')) });
+        contextMenu(e.clientX, e.clientY, items as any, 'dashboard');
+    };
 
     const toggleState = (s: any) => setStateFilter((cur: any) => (cur === s ? null : s));
 
@@ -520,7 +545,13 @@ function CardsView({ onToggleView, control }: any) {
 
             <span className="sr-only" role="status">{selected.size} selected</span>
             <div data-region="results" className="flex flex-col flex-1 min-h-0" ref={results}
-                onFocus={event => { lastControl.current = event.target; }}
+                onFocus={event => {
+                    const element = event.target;
+                    lastControl.current = {
+                        element, grid: element.closest<HTMLElement>('[role="grid"]'),
+                        channelId: element.closest<HTMLElement>('[data-row-key]')?.dataset.rowKey
+                    };
+                }}
                 onBlur={event => {
                     if (event.relatedTarget) lastControl.current = null;
                     else queueMicrotask(() => { if (!results.current?.contains(document.activeElement)) lastControl.current = null; });
@@ -540,7 +571,7 @@ function CardsView({ onToggleView, control }: any) {
                             const more = sec.members.length - shown.length;
                             return (
                                 <div key={sec.key} className="mb-4">
-                                    <button type="button" aria-expanded={open} className="flex items-center gap-2 w-full py-1.5 border-b border-line mb-2 cursor-pointer hover:text-accent select-none"
+                                    <button type="button" data-card-section={sec.key} aria-expanded={open} className="flex items-center gap-2 w-full py-1.5 border-b border-line mb-2 cursor-pointer hover:text-accent select-none"
                                         onClick={(e: any) => { e.stopPropagation(); setCollapsed((c: any) => { const n = new Set(c); if (n.has(sec.key)) n.delete(sec.key); else n.add(sec.key); return n; }); }}>
                                         <Icon name={open ? 'chevD' : 'chevR'} size={14} />
                                         <span className="font-semibold">{sec.label}</span>

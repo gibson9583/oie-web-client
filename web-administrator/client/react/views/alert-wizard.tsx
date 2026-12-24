@@ -28,7 +28,7 @@ import { platform } from '@oie/web-shell';
 import { getPref } from '../../core/prefs.js';
 import { useWizardModel, useWizardSteps, useLeaveGuard, WizardStepper, WizardHeader } from './wizard-frame.jsx';
 import {
-    newAlert, ERROR_EVENT_TYPES, ALERT_VARIABLES, eventTypeLabel, protocolsOf, recipientOptionsOf
+    newAlert, ERROR_EVENT_TYPES, ALERT_VARIABLES, eventTypeLabel, protocolsOf, recipientOptionsOf, useAlertInsertion
 } from './alert-editor.jsx';
 
 const STEPS = ['Basics', 'Trigger', 'Channels', 'Actions', 'Review'];
@@ -70,7 +70,6 @@ function AlertWizardInner({ alert, isNew }: any) {
     }, []);
     const [, forceRender] = useReducer((x: any) => x + 1, 0);
     const switchingRef = useRef(false);
-    const focusedRef = useRef('template');   // which text field a clicked variable inserts into
     const grp = alert.actionGroups.alertActionGroup[0];
 
     const dirtyRef = useRef(store.getState('editingAlertDirty') === true);
@@ -139,11 +138,7 @@ function AlertWizardInner({ alert, isNew }: any) {
     const patchAction = (i: any, patch: any) => setActions(actionList().map((a: any, idx: any) => (idx === i ? { ...a, ...patch } : a)));
     const removeAction = (i: any) => setActions(actionList().filter((_, idx) => idx !== i));
 
-    const insertVar = (v: any) => {
-        const key = focusedRef.current === 'subject' ? 'subject' : 'template';
-        grp[key] = `${grp[key] || ''}\${${v}}`;
-        bump();
-    };
+    const variables = useAlertInsertion((key, value) => { grp[key] = value; bump(); });
 
     // Recipients are stored by id; show the friendly name (channel/user) in the summary.
     const recipientLabel = (protocol: any, rid: any) => {
@@ -385,28 +380,28 @@ function AlertWizardInner({ alert, isNew }: any) {
                                     <div className="panel-body flex flex-col gap-3">
                                         <label className="flex flex-col gap-1">
                                             <span className="text-text-dim text-[11px]">Subject</span>
-                                            <input type="text" className="w-full" value={grp.subject || ''} onFocus={() => { focusedRef.current = 'subject'; }} onChange={(e: any) => { grp.subject = e.target.value; bump(); }} />
+                                            <input type="text" className="w-full" value={grp.subject || ''} ref={variables.subjectRef} {...variables.events} onChange={(e: any) => { grp.subject = e.target.value; bump(); }} />
                                         </label>
                                         <label className="flex flex-col gap-1">
                                             <span className="text-text-dim text-[11px]">Template</span>
-                                            <textarea className="w-full" rows={8} value={grp.template || ''} onFocus={() => { focusedRef.current = 'template'; }} onChange={(e: any) => { grp.template = e.target.value; bump(); }} />
+                                            <textarea className="w-full" rows={8} value={grp.template || ''} ref={variables.templateRef} {...variables.events} onChange={(e: any) => { grp.template = e.target.value; bump(); }} />
                                         </label>
                                     </div>
                                 </div>
                                 <div className="panel !mt-0 w-full lg:w-[216px] flex-none">
                                     <div className="panel-header">Variables</div>
                                     <div className="panel-body flex flex-col gap-2">
+                                        {variables.hint}
                                         <div ref={el => el ? bindActionList(el) : undefined} role="group" aria-label="Alert variables" className="border border-line rounded overflow-auto max-h-[324px] min-h-[108px]">
                                             {ALERT_VARIABLES.map((v: any) => (
                                                 <button type="button" key={v} draggable
                                                     onDragStart={(e: any) => { e.dataTransfer.setData('text/plain', `\${${v}}`); e.dataTransfer.effectAllowed = 'copy'; }}
-                                                    onClick={() => insertVar(v)}
+                                                    onClick={() => variables.insert(v)}
                                                     className="step-item w-full text-left border-0 cursor-grab" title={`Click or drag to insert \${${v}}`}>
                                                     <span className="flex-1 min-w-0"><span className="truncate">{v}</span></span>
                                                 </button>
                                             ))}
                                         </div>
-                                        <div className="hint">Click to insert into the focused field, or drag onto the subject/template.</div>
                                     </div>
                                 </div>
                             </div>

@@ -14,6 +14,11 @@ use the minimum access required by your role.
 3. Choose a page size and run Search.
 4. Expand a message to see source and destination connector rows.
 
+In **Advanced Search**, each content or metadata search condition has its
+own fields. To remove one, Tab from its last field to **Delete** in the
+highlighted row and press **Enter**. Choose **OK** to keep your changes,
+then run **Search** to apply them.
+
 Explicit PHI-oriented searches and message access can be audited by the engine.
 Use narrow criteria to reduce both result size and exposure.
 
@@ -24,14 +29,13 @@ Use narrow criteria to reduce both result size and exposure.
    **⌘Enter** in the filters.
 2. Tab into the results or use **Focus results** in the command palette.
    Press **Enter** to inspect the focused row. **Down** and **Up** now
-   show each adjacent record while focus stays in the list. With more than
-   one row selected, the arrows preserve the batch. Press **Enter** on one
-   row to resume inspection.
+   select and display one record at a time while focus stays in the list.
 3. To include destinations, change the connector filter and search again.
    Use **Right** to expand a source and **Down** to inspect the displayed
    destinations in order. **Left** returns to the parent or collapses it.
 4. Check the message and connector shown in the detail pane. If loading
-   fails, press **Enter** on that row to retry. Use **Focus details** or
+   fails, press **Enter** on that row to retry. If only the attachment list
+   failed, Enter reloads just that list. Use **Focus details** or
    Tab to reach the content tabs, mappings and attachments. From a detail
    control outside a text field, **Escape** returns to the result row
    after any open menu or dialog is dismissed.

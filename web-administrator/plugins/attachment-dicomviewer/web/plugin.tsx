@@ -508,7 +508,18 @@ export function register(platform: Platform) {
         };
 
         const frameCount = info ? info.numFrames : 1;
-        const stepFrame = (d: any) => setFrame((f: any) => Math.max(0, Math.min(frameCount - 1, f + d)));
+        const previousFrameButton = React.useRef(null);
+        const nextFrameButton = React.useRef(null);
+        const stepFrame = (delta: number) => {
+            const index = Math.max(0, Math.min(frameCount - 1, frame + delta));
+            // A disabled button loses focus to the document, outside the
+            // viewer's Escape and Tab handlers. Move it before the render.
+            if ((index === 0 && document.activeElement === previousFrameButton.current) ||
+                (index === frameCount - 1 && document.activeElement === nextFrameButton.current)) {
+                rootRef.current?.focus({ preventScroll: true });
+            }
+            setFrame(index);
+        };
 
         // The same viewer stays mounted in both layouts. Contain focus in
         // fullscreen mode without a second listener on the document.
@@ -613,10 +624,10 @@ export function register(platform: Platform) {
                 )}
                 {info.numFrames > 1 && (
                     <span className="inline-flex items-center gap-1.5">
-                        <button className="btn btn-sm" title="Previous frame (←)"
+                        <button ref={previousFrameButton} className="btn btn-sm" title="Previous frame (←)"
                             disabled={frame <= 0} onClick={() => stepFrame(-1)}>‹</button>
                         <span className="mono">{`Frame ${frame + 1} / ${info.numFrames}`}</span>
-                        <button className="btn btn-sm" title="Next frame (→)"
+                        <button ref={nextFrameButton} className="btn btn-sm" title="Next frame (→)"
                             disabled={frame >= info.numFrames - 1} onClick={() => stepFrame(1)}>›</button>
                     </span>
                 )}

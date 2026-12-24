@@ -21,6 +21,16 @@ export interface EditorRow {
     menu?(point: ReturnType<typeof rowPoint>): void;
 }
 
+// Dialogs handle Escape on document capture. Give the active inline editor
+// the same first Escape there as it gets from the normal bubbling handler.
+export function leaveEditorRow(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || event.shiftKey || !rowKeyAllowed(event) || !(event.target instanceof Element)) return;
+    const row = event.target.closest<HTMLElement>('[data-active-editor-row]');
+    if (!row || event.target === row) return;
+    event.preventDefault();
+    focusRow(row);
+}
+
 /** Keyboard adapter for the channel draft's custom, inline-editable rows.
  * Reconcile after either React commit or imperative redraw. */
 export function editorRows() {
@@ -39,6 +49,7 @@ export function editorRows() {
             'button:enabled, input:enabled, select:enabled, textarea:enabled, a[href]');
         function stop(row: EditorRow, current: boolean, nested: boolean) {
             row.element.tabIndex = current && !nested ? 0 : -1;
+            row.element.toggleAttribute('data-active-editor-row', current);
             for (const el of controls(row)) el.tabIndex = current && nested ? 0 : -1;
         }
         const locate = (node: EventTarget | null) =>
@@ -64,13 +75,7 @@ export function editorRows() {
             if (!rowKeyAllowed(e)) return;
             const row = locate(e.target);
             if (!row) return;
-            if (e.target !== row.element) {
-                if (e.key === 'Escape' && !e.shiftKey) {
-                    e.preventDefault();
-                    focusRow(row.element);
-                }
-                return;
-            }
+            if (e.target !== row.element) return leaveEditorRow(e);
             const i = rows.indexOf(row);
             const next = movementIndex(e.key, i, rows.length, row.element);
             if (menuKey(e) && row.menu) {

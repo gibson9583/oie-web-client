@@ -270,10 +270,11 @@ function domModal({ title, body, buttons = [], focusPrimary, size = '', onClose,
         return !all.length || all[all.length - 1] === overlay;
     };
     function onKeyDown(e) {
-        if (!isTopmost())
+        if (!isTopmost() || e.defaultPrevented)
             return;
         if (e.key === 'Escape') {
-            requestClose();
+            if (!e.repeat && !e.isComposing && e.keyCode !== 229)
+                requestClose();
             return;
         }
         if (e.key !== 'Tab')
