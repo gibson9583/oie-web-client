@@ -588,8 +588,8 @@ export function mountMonaco(monaco, editor, opts = {}) {
     if (!editor.el || !editor.el.classList || editor.monaco)
         return;
     const value = editor.getValue();
-    // Only hand off the active literal textarea; other editors must not steal focus.
-    const area = opts.literalInput ? editor.el.querySelector('textarea') : null;
+    // Only hand off the focused textarea when upgrading in place.
+    const area = editor.el.querySelector('textarea');
     const selection = area && document.activeElement === area
         ? { start: area.selectionStart, end: area.selectionEnd, backward: area.selectionDirection === 'backward' } : null;
     const host = document.createElement('div');
@@ -612,7 +612,8 @@ export function mountMonaco(monaco, editor, opts = {}) {
         value,
         language: lang,
         readOnly: !!opts.readOnly,
-        ariaLabel: opts.ariaLabel,
+        tabFocusMode: !!opts.readOnly,
+        ariaLabel: opts.ariaLabel || 'Code editor',
         automaticLayout: true,
         minimap: { enabled: false },
         scrollBeyondLastLine: false,

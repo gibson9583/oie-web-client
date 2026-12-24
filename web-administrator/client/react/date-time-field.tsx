@@ -21,6 +21,7 @@ import { useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { DayPicker } from 'react-day-picker';
 import { Icon } from './bridges.jsx';
+import { rowKeyAllowed } from '../core/row-navigation.js';
 
 const pad = (n: number, width = 2) => String(n).padStart(width, '0');
 
@@ -75,8 +76,9 @@ function TimePart({ label, value, max, onChange }: any) {
             <input className="dtf-num" inputMode="numeric" aria-label={label}
                 value={draft ?? pad(value)}
                 onChange={(e: any) => setDraft(e.target.value.replace(/\D/g, '').slice(0, 2))}
-                onBlur={(e: any) => commit(e.target.value)}
+                onBlur={(e: any) => { if (draft !== null) commit(e.target.value); }}
                 onKeyDown={(e: any) => {
+                    if (e.defaultPrevented || e.shiftKey || !rowKeyAllowed(e.nativeEvent)) return;
                     if (e.key === 'ArrowUp') { e.preventDefault(); setDraft(null); step(1); }
                     else if (e.key === 'ArrowDown') { e.preventDefault(); setDraft(null); step(-1); }
                     else if (e.key === 'Enter') { e.preventDefault(); commit(e.currentTarget.value); }
@@ -107,7 +109,7 @@ function DateTimeField({ value, onChange, label, allDay }: { value: string; onCh
                 </button>
             </Popover.Trigger>
             <Popover.Portal>
-                <Popover.Content className="dtf-pop" align="start" sideOffset={4} collisionPadding={8}>
+                <Popover.Content aria-label={label} className="dtf-pop" align="start" sideOffset={4} collisionPadding={8}>
                     <div className="dtf-body">
                         <DayPicker
                             mode="single"

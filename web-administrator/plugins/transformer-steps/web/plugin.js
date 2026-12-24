@@ -54,7 +54,13 @@ function idSetToMetaData(set, destinations) {
   return ordered.length ? { int: ordered } : "";
 }
 function Field({ label, hint, children }) {
-  return /* @__PURE__ */ React.createElement("div", { className: "field" }, /* @__PURE__ */ React.createElement("label", null, label), children, hint ? /* @__PURE__ */ React.createElement("div", { className: "hint" }, hint) : null);
+  const id = React.useId();
+  return /* @__PURE__ */ React.createElement("div", { className: "field", ref: (host) => {
+    const input = host?.querySelector("input,textarea,select");
+    if (input && !input.closest("label") && !input.matches("[aria-label],[aria-labelledby]")) {
+      input.setAttribute("aria-labelledby", id);
+    }
+  } }, /* @__PURE__ */ React.createElement("label", { id }, label), children, hint ? /* @__PURE__ */ React.createElement("div", { className: "hint" }, hint) : null);
 }
 function Select({ options, value, onChange }) {
   return /* @__PURE__ */ React.createElement("select", { value, onChange }, options.map((opt) => {

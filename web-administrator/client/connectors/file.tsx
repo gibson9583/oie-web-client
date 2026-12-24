@@ -9,6 +9,8 @@
  * the imperative render which called it before buildForm.
  */
 
+import { actionList } from '../core/action-list.js';
+import { insertionHint, insertionTarget } from '../core/insertion-target.js';
 import { React } from './react-platform.js';
 import { h, clear, checkbox, select, textInput } from '@oie/web-ui';
 // h is used for the FTP initial-commands textarea and the File Writer
@@ -466,19 +468,21 @@ function fileVarDocDrop(ev: any) {
 
 /* The After Processing block as one self-laid-out section, mirroring Swing: the
    action radios + Move-to/Error directory & filename fields on the left, and a
-   bordered vertical variable list box on the right (spanning the rows). Clicking
-   a variable inserts ${var} at the cursor of the last-focused directory/filename
-   field. Gating greys the move fields unless their action is "Move". */
+   bordered vertical variable list box on the right (spanning the rows).
+   Gating greys the move fields unless their action is "Move". */
 function afterProcessingBlock(properties: any, onChange: any): any {
     return {
         type: 'custom', full: true,
         render: (p: any) => {
-            let lastInput: any = null;
+            let lastInput: HTMLInputElement | null = null;
             const grid = h('div', { class: 'grid grid-cols-[max-content_1fr_max-content] gap-y-[5px] gap-x-3 items-center' });
+            const keyboardTarget = insertionTarget(field => field instanceof HTMLInputElement
+                && field.dataset.fileVarTarget === '1' && !field.disabled ? field.getAttribute('aria-label') : null);
+            keyboardTarget.bind(grid);
 
-            const insertVar = (v: any) => {
-                const input = lastInput;
-                if (!input || input.disabled) return;
+            const insertVar = (v: any, keyboard: boolean) => {
+                const input = keyboardTarget.resolve() ?? (keyboard ? null : lastInput);
+                if (!(input instanceof HTMLInputElement) || !input.isConnected || input.disabled) return;
                 const token = '${' + v + '}';
                 const s = input.selectionStart ?? input.value.length;
                 const e = input.selectionEnd ?? input.value.length;
@@ -490,6 +494,8 @@ function afterProcessingBlock(properties: any, onChange: any): any {
             };
 
             function paint() {
+                keyboardTarget.clear();
+                lastInput = null;
                 clear(grid);
                 const moveDis = p.afterProcessingAction !== 'MOVE';
                 const errDis = p.errorReadingAction !== 'MOVE' && p.errorResponseAction !== 'MOVE';
@@ -548,6 +554,11 @@ function afterProcessingBlock(properties: any, onChange: any): any {
                 ];
                 rows.forEach(([lab, ctrl], i) => {
                     lab.style.gridColumn = '1'; lab.style.gridRow = String(i + 1);
+                    const title = lab.textContent?.replace(/:$/, '');
+                    if (title) {
+                        if (ctrl.matches('.radio-group')) ctrl.setAttribute('role', 'group');
+                        ctrl.setAttribute('aria-label', title);
+                    }
                     grid.appendChild(lab);
                     grid.appendChild(h('div.cform-control', { class: 'col-[2]', style: { gridRow: String(i + 1) } }, ctrl));
                 });
@@ -557,14 +568,12 @@ function afterProcessingBlock(properties: any, onChange: any): any {
                     class: 'col-[3] self-stretch border border-line rounded-[4px] py-1 px-0 min-w-[135px] bg-bg1 overflow-auto',
                     style: { gridRow: `1 / ${rows.length + 1}` }
                 }, FILE_NAME_VARS.map((v: any) => {
-                    const item = h('div', {
-                        class: 'py-[3px] px-3 cursor-grab font-mono text-[11px] select-none',
-                        title: `Drag into a Move-to / Error field, or click to insert into the last-focused one`,
-                        onClick: () => insertVar(v)
+                    const item = h('button', {
+                        type: 'button', class: 'block w-full text-left border-0 bg-transparent py-[3px] px-3 cursor-grab font-mono text-[11px] select-none',
+                        title: 'Drag into a Move-to / Error field, or activate to insert into the chosen field',
+                        onClick: (event: MouseEvent) => insertVar(v, event.detail === 0)
                     }, v);
-                    // Draggable: a text/plain ${var} drops natively into the text
-                    // inputs (which fire their input event), or click inserts into
-                    // the last-focused field.
+                    // A drop always targets the field under the pointer.
                     item.draggable = true;
                     item.addEventListener('dragstart', (ev: any) => {
                         // Custom type only (NOT text/plain), so the drop is accepted
@@ -584,6 +593,10 @@ function afterProcessingBlock(properties: any, onChange: any): any {
                     item.addEventListener('mouseleave', () => { item.style.background = ''; });
                     return item;
                 }));
+                actionList(listBox);
+                const status = h('strong', { role: 'status' });
+                keyboardTarget.statusRef(status);
+                listBox.appendChild(h('div.hint', { class: 'px-3 pt-1 max-w-[170px]' }, status, '. ', insertionHint));
                 grid.appendChild(listBox);
             }
 

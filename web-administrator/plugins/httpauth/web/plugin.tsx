@@ -191,12 +191,12 @@ export function register(platform: Platform) {
             <div>
                 {rows.map((row: any, i: any) => (
                     <div key={i} className="flex gap-1.5 mb-1.5">
-                        <input type="text" placeholder="Name" className="flex-1" value={row[0]}
+                        <input type="text" aria-label={`Name ${i+1}`} placeholder="Name" className="flex-1" value={row[0]}
                             onInput={(e: any) => { const next = rows.slice(); next[i] = [e.target.value, row[1]]; commit(next); }}
                             onChange={(e: any) => { const next = rows.slice(); next[i] = [e.target.value, row[1]]; commit(next); }} />
                         <input type={secretValues ? 'password' : 'text'}
                             autoComplete={secretValues ? 'off' : undefined}
-                            placeholder="Value" className="flex-[2]" value={row[1]}
+                            aria-label={`Value ${i+1}`} placeholder="Value" className="flex-[2]" value={row[1]}
                             onInput={(e: any) => { const next = rows.slice(); next[i] = [row[0], e.target.value]; commit(next); }}
                             onChange={(e: any) => { const next = rows.slice(); next[i] = [row[0], e.target.value]; commit(next); }} />
                         <button type="button" className="icon-btn" title="Remove"
@@ -258,7 +258,7 @@ export function register(platform: Platform) {
     function TextRow({ label, entry, fieldKey, width, placeholder, onChange }: any) {
         return (
             <CformRow label={label}>
-                <input type="text" placeholder={placeholder} style={{ width: width || '320px' }}
+                <input type="text" aria-label={label} placeholder={placeholder} style={{ width: width || '320px' }}
                     value={entry[fieldKey] == null ? '' : String(entry[fieldKey])}
                     onInput={(e: any) => { entry[fieldKey] = e.target.value; onChange(); }}
                     onChange={(e: any) => { entry[fieldKey] = e.target.value; onChange(); }} />
@@ -351,7 +351,7 @@ export function register(platform: Platform) {
                 return (
                     <div className="cform"><div className="cform-section"><div className="cform-grid">
                         <CformRow label="Token Location">
-                            <select className="w-[144px]" value={entry.tokenLocation == null ? '' : String(entry.tokenLocation)}
+                            <select aria-label="Token Location" className="w-[144px]" value={entry.tokenLocation == null ? '' : String(entry.tokenLocation)}
                                 onChange={(e: any) => { entry.tokenLocation = e.target.value; onChange(); }}>
                                 <option value="HEADER">Request Header</option>
                                 <option value="QUERY">Query Parameter</option>
@@ -382,7 +382,7 @@ export function register(platform: Platform) {
             <div>
                 <div className="field">
                     <label>Authentication Type</label>
-                    <select className="w-[198px]" value={type}
+                    <select aria-label="Authentication Type" className="w-[198px]" value={type}
                         onChange={(e: any) => { setAuthType(properties, e.target.value); onChange(); force(); }}>
                         {AUTH_TYPE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                     </select>

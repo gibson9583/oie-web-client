@@ -75,6 +75,7 @@ const DEFAULT_WIDTHS: Record<string, string> = {
 let cformUid = 0;
 
 interface NumericTemplatableInputProps {
+    label?: string;
     value: any;
     disabled?: boolean;
     placeholder?: string;
@@ -91,6 +92,7 @@ interface NumericTemplatableInputProps {
 }
 
 function NumericTemplatableInput({
+    label,
     value,
     disabled,
     placeholder,
@@ -148,7 +150,7 @@ function NumericTemplatableInput({
     };
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-        if (showStepArrows) {
+        if (showStepArrows && !e.defaultPrevented && !e.nativeEvent.isComposing && e.keyCode !== 229 && !e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
             if (e.key === 'ArrowUp') {
                 e.preventDefault();
                 handleStep(1);
@@ -196,7 +198,7 @@ function NumericTemplatableInput({
         >
             <input
                 type="text"
-                data-fkey={dataFkey}
+                data-fkey={dataFkey} aria-label={label || dataFkey}
                 value={rawStr}
                 placeholder={placeholder}
                 disabled={disabled}
@@ -227,7 +229,7 @@ function NumericTemplatableInput({
                 >
                     <button
                         type="button"
-                        tabIndex={-1}
+                        tabIndex={-1} aria-label={`Increase ${label || dataFkey || "value"}`}
                         onClick={() => handleStep(1)}
                         style={{
                             flex: 1,
@@ -248,7 +250,7 @@ function NumericTemplatableInput({
                     </button>
                     <button
                         type="button"
-                        tabIndex={-1}
+                        tabIndex={-1} aria-label={`Decrease ${label || dataFkey || "value"}`}
                         onClick={() => handleStep(-1)}
                         style={{
                             flex: 1,
@@ -308,9 +310,19 @@ function CodeField({ value, language, minHeight, placeholder, onChange, disabled
             readOnly: !!disabled,
             maximizable: true,   // connector code fields (incl. JavaScript Writer) can go full-screen
             popoutTitle: label,
+            ariaLabel: label || fkey,
             popoutVars: () => destinationMappingsFor(propertiesRef.current, mappingRef.current?.channel, mappingRef.current?.connector),
             completionScope,
-            onChange: (v: string) => { latestRef.current = v; if (onChangeRef.current) onChangeRef.current(v); }
+            onChange: (v: string) => {
+                // Monaco commands and auto-indent can edit the model without
+                // a DOM input event. A programmatic refresh isn't a choice.
+                const active = document.activeElement;
+                if (v !== latestRef.current && active && host.contains(active)) {
+                    active.dispatchEvent(new Event('oie:connector-code-edit', { bubbles: true }));
+                }
+                latestRef.current = v;
+                onChangeRef.current?.(v);
+            }
         });
         edRef.current = editor;
         host.appendChild(editor.el);
@@ -333,6 +345,7 @@ function CodeField({ value, language, minHeight, placeholder, onChange, disabled
         const ed = edRef.current;
         if (ed && ed.opts) ed.opts.readOnly = !!disabled;
         if (ed && ed.area) ed.area.readOnly = !!disabled;
+        ed?.monaco?.updateOptions({ readOnly: !!disabled, tabFocusMode: !!disabled });
     }, [disabled]);
     // Keep the marker outside either editor implementation so validation reaches
     // Monaco and the fallback textarea without depending on their internals.
@@ -426,7 +439,7 @@ function FieldRow({ properties, field, onChange, repaint }: { properties: any; f
         case 'checkbox':
             control = (
                 <label className="check">
-                    <input type="checkbox" checked={asBool(value)} disabled={disabled} onChange={(e) => set(e.target.checked)} />
+                    <input type="checkbox" aria-label={f.checkLabel ? undefined : labelText || f.key} checked={asBool(value)} disabled={disabled} onChange={(e) => set(e.target.checked)} />
                     {f.checkLabel || ''}
                 </label>
             );
@@ -438,7 +451,7 @@ function FieldRow({ properties, field, onChange, repaint }: { properties: any; f
             // Aggregate Results). data-fkey exposes the group for e2e targeting.
             const radioOpts = typeof f.options === 'function' ? (f.options(properties) || []) : (f.options || []);
             control = (
-                <div className="radio-group inline-row" data-fkey={f.key} style={f.width ? { width: f.width } : undefined}>
+                <div className="radio-group inline-row" role="group" aria-label={labelText || f.key} data-fkey={f.key} style={f.width ? { width: f.width } : undefined}>
                     {radioOpts.map((opt, i) => {
                         const o = typeof opt === 'object' ? opt : { value: opt, label: String(opt) };
                         return (
@@ -463,6 +476,7 @@ function FieldRow({ properties, field, onChange, repaint }: { properties: any; f
         case 'number':
             control = (
                 <NumericTemplatableInput
+                    label={labelText}
                     value={value}
                     dataFkey={f.key}
                     placeholder={f.placeholder}
@@ -480,13 +494,13 @@ function FieldRow({ properties, field, onChange, repaint }: { properties: any; f
             break;
         case 'select':
             if (f.options === CHARSETS || f.options === HTTP_SENDER_CHARSETS) {
-                control = <CharsetSelect value={value} data-fkey={f.key} style={inputStyle} disabled={disabled}
+                control = <CharsetSelect value={value} aria-label={labelText || f.key} data-fkey={f.key} style={inputStyle} disabled={disabled}
                     isSender={f.options === HTTP_SENDER_CHARSETS}
                     onChange={e => set(e.target.value)} />;
                 break;
             }
             control = (
-                <select value={value ?? ''} data-fkey={f.key} style={inputStyle} disabled={disabled}
+                <select value={value ?? ''} aria-label={labelText || f.key} data-fkey={f.key} style={inputStyle} disabled={disabled}
                     onChange={(e) => set(f.numeric ? parseInt(e.target.value, 10) : e.target.value)}>
                     {(typeof f.options === 'function' ? f.options(properties) : f.options || []).map((opt, i) => {
                         const o = typeof opt === 'object' ? opt : { value: opt, label: String(opt) };
@@ -496,7 +510,7 @@ function FieldRow({ properties, field, onChange, repaint }: { properties: any; f
             );
             break;
         case 'textarea':
-            control = <textarea rows={f.rows || 5} data-fkey={f.key} placeholder={f.placeholder} disabled={disabled}
+            control = <textarea rows={f.rows || 5} aria-label={labelText || f.key} data-fkey={f.key} placeholder={f.placeholder} disabled={disabled}
                 value={value === null || value === undefined ? '' : String(value)}
                 onChange={(e) => set(e.target.value)} />;
             wide = true;
@@ -525,7 +539,7 @@ function FieldRow({ properties, field, onChange, repaint }: { properties: any; f
             // autoComplete off: these are CONNECTOR credentials (destination
             // databases, SMTP relays…) — the browser must not offer to save
             // them as the user's own login or autofill a saved one here (#24).
-            control = <input type={f.type === 'password' ? 'password' : 'text'} data-fkey={f.key} value={value ?? ''} disabled={disabled}
+            control = <input type={f.type === 'password' ? 'password' : 'text'} aria-label={labelText || f.key} data-fkey={f.key} value={value ?? ''} disabled={disabled}
                 autoComplete={f.type === 'password' ? 'off' : undefined}
                 placeholder={f.placeholder} style={inputStyle} onChange={(e) => set(e.target.value)} />;
     }
@@ -719,7 +733,7 @@ function PollSettings({ properties, onChange }: { properties: any; onChange: () 
         <div className="form-grid">
             <div className="field">
                 <label>Schedule Type</label>
-                <select value={p.pollingType} onChange={(e) => { p.pollingType = e.target.value; notify(); }}>
+                <select aria-label="Schedule Type" value={p.pollingType} onChange={(e) => { p.pollingType = e.target.value; notify(); }}>
                     <option value="INTERVAL">Interval</option>
                     <option value="TIME">Time</option>
                     <option value="CRON">Cron</option>
@@ -753,12 +767,12 @@ function PollSettings({ properties, onChange }: { properties: any; onChange: () 
                 <>
                     <div className="field">
                         <label>Hour (0-23)</label>
-                        <input type="number" min={0} max={23} value={p.pollingHour ?? 0}
+                        <input aria-label="Hour (0-23)" type="number" min={0} max={23} value={p.pollingHour ?? 0}
                             onChange={(e) => { p.pollingHour = parseInt(e.target.value, 10) || 0; notify(); }} />
                     </div>
                     <div className="field">
                         <label>Minute (0-59)</label>
-                        <input type="number" min={0} max={59} value={p.pollingMinute ?? 0}
+                        <input aria-label="Minute (0-59)" type="number" min={0} max={59} value={p.pollingMinute ?? 0}
                             onChange={(e) => { p.pollingMinute = parseInt(e.target.value, 10) || 0; notify(); }} />
                     </div>
                 </>
@@ -1001,7 +1015,7 @@ export function TransmissionModePanel({ properties, onChange }: { properties: an
                         <label className="cform-label">Transmission Mode:</label>
                         <div className="cform-control">
                             <div className="flex gap-1.5 items-center">
-                                <select value={tm.pluginPointName} className="w-[162px]"
+                                <select aria-label="Transmission Mode" value={tm.pluginPointName} className="w-[162px]"
                                     onChange={(e) => selectMode(e.target.value)}>
                                     {!mode && tm.pluginPointName && (
                                         <option value={tm.pluginPointName} disabled>{tm.pluginPointName} (unavailable)</option>

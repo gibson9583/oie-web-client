@@ -411,7 +411,7 @@ test('a customized layout survives a reload', async ({ page }) => {
     await expect(rail(page).locator('.pane-title').first()).toHaveText('Watch');
     // Renaming a built-in offers a reset; taking it clears the override.
     await customize(page, true);
-    await rail(page).locator('.rail-pane-header', { hasText: 'Watch' }).locator('.rail-tool').click();
+    await rail(page).getByRole('button', { name: 'Reset name of Watch', exact: true }).click();
     await expect(rail(page).locator('.pane-title').first()).toHaveText('Monitor');
     expect(await layoutPref(page)).toBeNull();
 });
@@ -464,7 +464,7 @@ test('a new group takes items and gives them back when deleted', async ({ page }
     await expect(daily.locator('[data-nav-item="events"]')).toHaveCount(1);
 
     // Deleting the group must not take the item with it.
-    await daily.locator('.rail-pane-header .rail-tool').first().click();
+    await daily.getByRole('button', { name: 'Delete group Daily', exact: true }).click();
     await expect(rail(page).locator('.rail-pane', { has: page.locator('.pane-title', { hasText: 'Daily' }) })).toHaveCount(0);
     await expect(rail(page).locator('[data-nav-item="events"]')).toHaveCount(1);
 });

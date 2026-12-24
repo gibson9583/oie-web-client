@@ -1,3 +1,5 @@
+import { actionList as bindActionList } from '../../core/action-list.js';
+import { insertionHint, insertionTarget } from '../../core/insertion-target.js';
 import { withEditorSave } from '../save-lock.js';
 /*
  * Alert editor — fully declarative React. The form body (name/enabled, the
@@ -221,18 +223,46 @@ function RecipientControl({ row, index, tree, patchAction }: any) {
             full.push({ value: row.recipient, label: row.recipient });
         }
         return (
-            <select value={row.recipient || ''} onChange={(e: any) => patchAction(index, { recipient: e.target.value })}>
+            <select aria-label={`Action ${index + 1} recipient`} value={row.recipient || ''} onChange={(e: any) => patchAction(index, { recipient: e.target.value })}>
                 {full.map((o: any, i: any) => <option key={i} value={o.value}>{o.label}</option>)}
             </select>
         );
     }
     return (
-        <input type="text" placeholder="Recipient" value={row.recipient}
+        <input type="text" placeholder="Recipient" aria-label={`Action ${index + 1} recipient`} value={row.recipient}
             onChange={(e: any) => patchAction(index, { recipient: e.target.value })} />
     );
 }
 
 /* ---- editor view ------------------------------------------------------------------ */
+
+// Both alert editors use the chosen field's range. With no destination
+// chosen yet, keep the existing default of appending to the template.
+export function useAlertInsertion(update: (field: 'subject' | 'template', value: string) => void) {
+    const subjectRef = useRef<HTMLInputElement>(null);
+    const templateRef = useRef<HTMLTextAreaElement>(null);
+    const [destination] = useState(() => insertionTarget(
+        field => field === subjectRef.current ? 'Subject' : field === templateRef.current ? 'Template' : null, 'Template'));
+    function insert(name: string) {
+        const chosen = destination.resolve();
+        const target = chosen && chosen === subjectRef.current ? subjectRef.current : templateRef.current;
+        if (!target || target.disabled || target.readOnly) return;
+        const start = chosen ? (target.selectionStart ?? target.value.length) : target.value.length;
+        const end = chosen ? (target.selectionEnd ?? start) : start;
+        const token = '${' + name + '}';
+        const pos = start + token.length;
+        update(target === subjectRef.current ? 'subject' : 'template',
+            target.value.slice(0, start) + token + target.value.slice(end));
+        requestAnimationFrame(() => {
+            if (!target.isConnected) return;
+            target.focus();
+            target.setSelectionRange(pos, pos);
+            destination.choose(target);
+        });
+    }
+    const hint = <div className="hint"><strong role="status" ref={destination.statusRef} />. {insertionHint}</div>;
+    return { subjectRef, templateRef, events: destination.events, insert, hint };
+}
 
 export function AlertEditor({ params, query = {} }: any) {
     const alertId = params.alertId;
@@ -661,26 +691,7 @@ export function AlertEditor({ params, query = {} }: any) {
         }
     }, [isNew, form]);
 
-    // Variables insert into whichever of subject/template was last focused
-    // (default: append to the template).
-    const subjectRef = useRef<any>(null);
-    const templateRef = useRef<any>(null);
-    const lastFocusedRef = useRef<any>(null);   // 'subject' | 'template' | null
-    function insertVariable(name: any) {
-        const key = lastFocusedRef.current;
-        const fieldKey = key === 'subject' ? 'subject' : 'template';
-        const target = key === 'subject' ? subjectRef.current : templateRef.current;
-        const text = '${' + name + '}';
-        const value = form[fieldKey] || '';
-        let start = key && target ? (target.selectionStart ?? value.length) : value.length;
-        let end = key && target ? (target.selectionEnd ?? start) : start;
-        patchForm({ [fieldKey]: value.slice(0, start) + text + value.slice(end) });
-        const pos = start + text.length;
-        requestAnimationFrame(() => {
-            target?.focus();
-            target?.setSelectionRange(pos, pos);
-        });
-    }
+    const variables = useAlertInsertion((key, value) => patchForm({ [key]: value }));
 
     const loadError = tree && tree.loadError;
     const ready = !!form && !!tree && !loadError;
@@ -703,9 +714,10 @@ export function AlertEditor({ params, query = {} }: any) {
         }));
     }
 
-    function pip(stateClass: any, onToggle: any) {
+    function pip(name: string, stateClass: string, onToggle: () => void) {
         return (
-            <span className={'pip cursor-pointer flex-none' + (stateClass ? ' ' + stateClass : '')}
+            <button type="button" aria-label={`Enable ${name}`} aria-pressed={stateClass === 'warn' ? 'mixed' : stateClass === 'ok'}
+                className={'pip p-0 border-0 cursor-pointer flex-none' + (stateClass ? ' ' + stateClass : '')}
                 title="Toggle enabled"
                 onClick={(e: any) => { e.stopPropagation(); onToggle(); }} />
         );
@@ -717,7 +729,7 @@ export function AlertEditor({ params, query = {} }: any) {
             if (n.kind === 'connector') {
                 return (
                     <span className="inline-flex items-center gap-[6px]">
-                        {pip(n.c.enabled ? 'ok' : 'err', () => { n.c.enabled = !n.c.enabled; touchTree(); })}
+                        {pip(n.c.name, n.c.enabled ? 'ok' : 'err', () => { n.c.enabled = !n.c.enabled; touchTree(); })}
                         <span>{n.c.name}</span>
                     </span>
                 );
@@ -726,7 +738,7 @@ export function AlertEditor({ params, query = {} }: any) {
             // toggles the whole channel (mixed -> fully enabled).
             return (
                 <span className="inline-flex items-center gap-[6px]">
-                    {pip(channelPipState(n.node), () => { setChannelNode(n.node, channelPipState(n.node) !== 'ok'); touchTree(); })}
+                    {pip(n.node.name, channelPipState(n.node), () => { setChannelNode(n.node, channelPipState(n.node) !== 'ok'); touchTree(); })}
                     <span>{n.node.name}</span>
                 </span>
             );
@@ -768,7 +780,7 @@ export function AlertEditor({ params, query = {} }: any) {
                     </div>
                 </RailPane>
             </ViewTasks>
-            <div className="view-body">
+            <div data-region="detail" className="view-body">
                 {loadError
                     ? <div className="dt-empty">
                         <div className="empty-icon"><Icon name="alerts" size={30} /></div>
@@ -781,7 +793,7 @@ export function AlertEditor({ params, query = {} }: any) {
                                 {/* ---- top row: name + enabled ---- */}
                                 <div className="flex items-center gap-3 mb-3.5">
                                     <label className="text-[10px] font-[650] tracking-[0.08em] uppercase text-text-dim">Alert Name:</label>
-                                    <input ref={nameRef} type="text" className="flex-1 max-w-[504px]" value={form.name}
+                                    <input ref={nameRef} aria-label="Alert Name" type="text" className="flex-1 max-w-[504px]" value={form.name}
                                         onChange={(e: any) => patchForm({ name: e.target.value })} />
                                     <label className="check">
                                         <input type="checkbox" checked={form.enabled}
@@ -809,7 +821,7 @@ export function AlertEditor({ params, query = {} }: any) {
                                     <div className="panel m-0 flex flex-col min-h-0">
                                         <div className="panel-header">Regex (optional)</div>
                                         <div className="panel-body flex-1 flex min-h-0">
-                                            <textarea className="flex-1 resize-none min-h-[162px] font-mono"
+                                            <textarea aria-label="Regex" className="flex-1 resize-none min-h-[162px] font-mono"
                                                 placeholder="Only trigger when the error matches this regular expression (leave blank to match any error)"
                                                 value={form.regex} onChange={(e: any) => patchForm({ regex: e.target.value })} />
                                         </div>
@@ -826,10 +838,10 @@ export function AlertEditor({ params, query = {} }: any) {
                                             </div>
                                             {tree.includeConnectors
                                                 ? <div className="flex gap-2.5 justify-end">
-                                                    <span title="Expand all nodes below." className="text-accent cursor-pointer underline text-[11px]"
-                                                        onClick={() => setAllExpanded(true)}>Expand All</span>
-                                                    <span title="Collapse all nodes below." className="text-accent cursor-pointer underline text-[11px]"
-                                                        onClick={() => setAllExpanded(false)}>Collapse All</span>
+                                                    <button type="button" title="Expand all nodes below." className="border-0 p-0 bg-transparent text-accent cursor-pointer underline text-[11px]"
+                                                        onClick={() => setAllExpanded(true)}>Expand All</button>
+                                                    <button type="button" title="Collapse all nodes below." className="border-0 p-0 bg-transparent text-accent cursor-pointer underline text-[11px]"
+                                                        onClick={() => setAllExpanded(false)}>Collapse All</button>
                                                 </div>
                                                 : null}
                                             <div className="tree flex-1 min-h-0 max-h-[288px] overflow-auto">
@@ -880,7 +892,7 @@ export function AlertEditor({ params, query = {} }: any) {
                                                                         <tr key={i}>
                                                                             <td className="w-[108px]">
                                                                                 {/* Switching protocol clears the recipient and swaps the editor (combo vs text). */}
-                                                                                <select value={row.protocol}
+                                                                                <select aria-label={`Action ${i + 1} protocol`} value={row.protocol}
                                                                                     onChange={(e: any) => patchAction(i, { protocol: e.target.value, recipient: '' })}>
                                                                                     {tree.protocols.map((prot: any) => <option key={prot} value={prot}>{prot}</option>)}
                                                                                 </select>
@@ -905,15 +917,14 @@ export function AlertEditor({ params, query = {} }: any) {
                                         <div className="panel-body flex-1 flex flex-col min-h-0">
                                             <div className="field">
                                                 <label>Subject (only used for email messages)</label>
-                                                <input ref={subjectRef} type="text" value={form.subject}
-                                                    onFocus={() => { lastFocusedRef.current = 'subject'; }}
+                                                <input aria-label="Subject" ref={variables.subjectRef} type="text" value={form.subject}
+                                                    {...variables.events}
                                                     onChange={(e: any) => patchForm({ subject: e.target.value })} />
                                             </div>
                                             <div className="field flex-1 flex min-h-0 mb-0">
                                                 <label>Template</label>
-                                                <textarea ref={templateRef} rows={8} className="flex-1 resize-none min-h-[126px]"
-                                                    value={form.template}
-                                                    onFocus={() => { lastFocusedRef.current = 'template'; }}
+                                                <textarea aria-label="Template" ref={variables.templateRef} rows={8} className="flex-1 resize-none min-h-[126px]"
+                                                    value={form.template} {...variables.events}
                                                     onChange={(e: any) => patchForm({ template: e.target.value })} />
                                             </div>
                                         </div>
@@ -921,15 +932,16 @@ export function AlertEditor({ params, query = {} }: any) {
                                     <div className="panel m-0 flex flex-col min-h-0">
                                         <div className="panel-header">Alert Variables</div>
                                         <div className="panel-body flush flex-1 overflow-auto min-h-0 p-1.5">
-                                            <div className="tree">
+                                            {variables.hint}
+                                            <div ref={el => el ? bindActionList(el) : undefined} role="group" aria-label="Alert variables" className="tree">
                                                 {ALERT_VARIABLES.map((name: any) => (
-                                                    <div key={name} className="tree-node cursor-grab" draggable
+                                                    <button type="button" key={name} className="tree-node cursor-grab w-full border-0 bg-transparent text-left" draggable
                                                         title={'Insert ${' + name + '} (drag onto the subject/template or click)'}
-                                                        onClick={() => insertVariable(name)}
+                                                        onClick={() => variables.insert(name)}
                                                         onDragStart={(e: any) => {
                                                             e.dataTransfer.setData('text/plain', '${' + name + '}');
                                                             e.dataTransfer.effectAllowed = 'copy';
-                                                        }}>{name}</div>
+                                                        }}>{name}</button>
                                                 ))}
                                             </div>
                                         </div>

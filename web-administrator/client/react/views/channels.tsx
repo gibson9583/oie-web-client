@@ -59,7 +59,7 @@ import { useListState } from '../list-state.js';
 import { cacheChannelListDisplay, readChannelListDisplay, retainChannelListDisplay } from '../channel-list-cache.js';
 import {
     loadViewMode, saveViewMode, loadTagMode, saveTagMode,
-    VIEW_MODE_OPTIONS, TAG_MODE_OPTIONS, tagRgb, tagIcon
+    VIEW_MODE_OPTIONS, TAG_MODE_OPTIONS, tagRgb, tagIcon, channelSelection
 } from './channel-display.jsx';
 import type { ViewMode, TagMode } from './channel-display.jsx';
 
@@ -824,7 +824,7 @@ export function ChannelsView() {
     const [rememberedSelected, setSelected] = useListState('channels:selected', () => new Set<string>());   // channel ids
     const lastClickedRef = useRef<any>(null);                     // shift-range anchor (interaction-only)
     const [lastGroupId, setLastGroupId] = useListState<any>('channels:group', () => null);    // last-clicked group row (for Delete Group)
-    const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());   // group ids (default expanded)
+    const [collapsedGroups, setCollapsedGroups] = useListState('channels:collapsed', () => new Set());   // group ids (default expanded)
     const [filterText, setFilterText] = useListState('channels:filter', () => '');
     const [columns] = useState(() => createColumnManager('channels', CHANNEL_COL_WIDTHS, STORAGE_COLUMNS.map(c => c.key), []));
     const shownSettings = () => STORAGE_COLUMNS.filter(c => !columns.isHidden(c.key));
@@ -904,10 +904,21 @@ export function ChannelsView() {
         return visibleStorage.some(c => cells[c.key].label.toLowerCase().includes(needle));
     }
 
+    const grouped = channels.length ? groupedChannels() : [];
     const shownChannels = channels.filter(matchesFilter);
-    const shownIds = new Set(shownChannels.map(channel => channel.id));
-    const selected = new Set([...rememberedSelected].filter(id => shownIds.has(id)));
+    // Counts and explicit group actions include collapsed members. A channel
+    // selection can only include rows reachable in the current tree.
+    const expandedIds = groupView && collapsedGroups.size
+        ? new Set(grouped.flatMap(group => collapsedGroups.has(group.id) ? [] : group.channels.map((c: any) => c.id)))
+        : null;
+    const selectableIds = shownChannels.reduce((ids, channel) => {
+        if (!expandedIds || expandedIds.has(channel.id)) ids.add(channel.id);
+        return ids;
+    }, new Set<string>());
+    const selected = new Set([...rememberedSelected].filter(id => selectableIds.has(id)));
     const displayedChannels = useRef<typeof channels>([]);
+    const currentSelection = useRef(selected);
+    useLayoutEffect(() => { currentSelection.current = selected; });
     const displayedAcknowledgedWrites = useRef<typeof enabledWrites | undefined>(undefined);
     const acknowledgedWritesByList = useRef(new WeakMap<typeof channels, typeof enabledWrites>());
     useLayoutEffect(() => {
@@ -933,12 +944,13 @@ export function ChannelsView() {
         if (!actionsReady && !filterEdited) return;
         // Filter edits can hide cached rows before a fresh read can establish removal.
         const cachedIds = actionsReady ? null : new Set(channels.map(channel => channel.id));
-        const visibleIds = new Set(shownChannels.map(channel => channel.id));
+        const keepChannel = (id: string) => selectableIds.has(id) || (cachedIds !== null && !cachedIds.has(id));
+        if (lastClickedRef.current && !keepChannel(lastClickedRef.current)) lastClickedRef.current = null;
         setSelected(prev => {
-            const next = new Set([...prev].filter(id => visibleIds.has(id) || (cachedIds !== null && !cachedIds.has(id))));
+            const next = new Set([...prev].filter(keepChannel));
             return next.size === prev.size ? prev : next;
         });
-    }, [actionsReady, filterEdited, channels, shownChannels, setSelected]);
+    }, [actionsReady, filterEdited, channels, selectableIds, setSelected]);
 
     function currentTargets(ids: ReadonlySet<string>) {
         return displayedChannels.current.filter(channel => ids.has(channel.id));
@@ -1100,30 +1112,17 @@ export function ChannelsView() {
     // A click on a channel row: ctrl/meta toggles, shift extends the range over
     // the visible (expanded, filtered, sorted) channels, plain selects one — and
     // clears any group selection (mutually exclusive). Mirrors the legacy click.
-    function selectChannel(channel: any, e: any, visibleNodes: () => any[]) {
-        let next: any;
-        if (e.metaKey || e.ctrlKey) {
-            next = new Set(selected);
-            next.has(channel.id) ? next.delete(channel.id) : next.add(channel.id);
-        } else if (e.shiftKey && lastClickedRef.current) {
-            const visible = visibleNodes().filter(n => n.kind === 'channel').map(n => n.channel.id);
-            const a = visible.indexOf(lastClickedRef.current), b = visible.indexOf(channel.id);
-            next = (a !== -1 && b !== -1)
-                ? new Set(visible.slice(Math.min(a, b), Math.max(a, b) + 1))
-                : new Set([channel.id]);
-        } else {
-            next = new Set([channel.id]);
-        }
-        lastClickedRef.current = channel.id;
-        setSelected(next);
+    function selectChannel(channel: any, e: any, visibleNodes: () => any[], from?: string) {
+        const visible = () => visibleNodes().filter(n => n.kind === 'channel').map(n => n.channel.id);
+        setSelected(channelSelection(selected, channel.id, e, lastClickedRef, visible, from));
         setLastGroupId(null);
     }
 
-    function onRowSelect(node: any, e: any, visibleNodes: () => any[]) {
+    function onRowSelect(node: any, e: any, visibleNodes: () => any[], from?: string) {
         if (!actionsReadyRef.current) return;
         if (node.kind === 'group' && !groupsReadyRef.current) return;
         if (node.kind === 'group') selectGroup(node.group);
-        else selectChannel(node.channel, e, visibleNodes);
+        else selectChannel(node.channel, e, visibleNodes, from);
     }
 
     function toggleGroupCollapse(groupId: any) {
@@ -1140,7 +1139,7 @@ export function ChannelsView() {
         if (node.kind === 'group') {
             if (!groupsReadyRef.current) return;
             toggleGroupCollapse(node.group.id);
-        } else if (currentTargets(new Set([node.channel.id])).length) router.navigate(`/channels/${node.channel.id}/edit`);
+        } else if (platform.checkTask('channel', 'doEditChannel') && currentTargets(new Set([node.channel.id])).length) router.navigate(`/channels/${node.channel.id}/edit`);
     }
 
     // Right-click on blank space (empty list, or below the rows): clear any
@@ -1198,8 +1197,8 @@ export function ChannelsView() {
         // row (which also becomes the selection). Resolve the captured IDs
         // against the current filter when the user chooses an item.
         const ids = selected.has(channel.id) ? selected : new Set([channel.id]);
-        const targets = () => currentTargets(ids);
-        const rows = targets();
+        const rows = currentTargets(ids);
+        const targets = () => currentTargets(ids).filter(c => currentSelection.current.has(c.id));
         if (!selected.has(channel.id)) {
             lastClickedRef.current = channel.id;
             setSelected(new Set([channel.id]));
@@ -1261,7 +1260,7 @@ export function ChannelsView() {
     // dragstart behavior); otherwise just the dragged channel.
     async function onRowDrop(fromKey: any, toNode: any) {
         if (!groupsReadyRef.current) return;
-        if (toNode.kind !== 'group') return;
+        if (toNode.kind !== 'group' || !platform.checkTask('channelGroup', 'doAssignChannelToGroup')) return;
         const id = String(fromKey || '').replace(/^ch:/, '');
         if (!id) return;
         const ids = selected.has(id) ? new Set(selected) : new Set([id]);
@@ -1871,13 +1870,15 @@ export function ChannelsView() {
 
     function moveToGroupTask(selRows: any) {
         if (!groupsReadyRef.current) return;
+        if (!platform.checkTask('channelGroup', 'doAssignChannelToGroup')) return;
         const rows = requireAny(selRows);
         if (!rows) return;
-        const ids = new Set(rows.map((c: any) => c.id));
+        const ids = new Set<string>(rows.map((c: any) => c.id));
         const picker = select(
             [{ value: DEFAULT_GROUP_ID, label: '[Default Group]' },
              ...groups.map(g => ({ value: g.id, label: g.name }))],
             DEFAULT_GROUP_ID);
+        picker.setAttribute('aria-label', 'Destination group');
         modal({
             title: 'Move to Group',
             body: h('div.field',
@@ -1886,7 +1887,14 @@ export function ChannelsView() {
                 { label: 'Cancel' },
                 {
                     label: 'Move', primary: true,
-                    onClick: () => moveChannelsToGroup(ids, picker.value)
+                    onClick: () => {
+                        if (!groupsReadyRef.current || !platform.checkTask('channelGroup', 'doAssignChannelToGroup')
+                            || currentTargets(ids).filter(c => currentSelection.current.has(c.id)).length !== ids.size) {
+                            toast('The selection or permissions changed. Select channels again to move them.', 'warn');
+                            return;
+                        }
+                        return moveChannelsToGroup(ids, picker.value);
+                    }
                 }
             ]
         });
@@ -2389,7 +2397,6 @@ export function ChannelsView() {
     // channel list (Swing's channel table mode). When there are no channels at
     // all we pass [] so TreeTable shows its empty state (Swing parity: the
     // synthetic Default Group row is not drawn over an empty engine).
-    const grouped = channels.length ? groupedChannels() : [];
     const treeData = groupView
         ? grouped.map((g: any) => ({ kind: 'group', id: g.id, group: g, children: channelNodes(g.channels) }))
         : channelNodes(channels);
@@ -2464,7 +2471,7 @@ export function ChannelsView() {
                     region (a flex child wouldn't grow on the main axis); this
                     leaves clickable empty space below a short tree for
                     click-to-clear, matching the legacy flex:1 grid host. */}
-                <div className="oie-tablecard flex-1 min-h-0 grid grid-rows-[minmax(0,1fr)] px-[13px] pt-3 pb-3" onClick={onEmptyClick}>
+                <div data-region="results" className="oie-tablecard flex-1 min-h-0 grid grid-rows-[minmax(0,1fr)] px-[13px] pt-3 pb-3" onClick={onEmptyClick}>
                     <TreeTable
                         data={treeData}
                         columns={treeColumns()}
@@ -2474,6 +2481,7 @@ export function ChannelsView() {
                         selectedKeys={!actionsReady ? new Set() : channelSel
                             ? new Set([...selected].map((id: any) => 'ch:' + id))
                             : (groupsReady && lastGroupId ? new Set(['grp:' + lastGroupId]) : new Set())}
+                        rangeId={(n: any) => n.kind === 'channel' ? n.channel.id : null}
                         onSelect={onRowSelect}
                         onActivate={onRowActivate}
                         onRowContextMenu={onRowMenu}
@@ -2490,7 +2498,7 @@ export function ChannelsView() {
                         columnWidths={CHANNEL_COL_WIDTHS}
                         pinnedKeys={['status', 'name']}
                         emptyText={refreshing && !hasChannels
-                            ? <div className="loading-block" role="status"><div className="spinner" />Loading channels…</div>
+                            ? <div className="loading-block"><div className="spinner" />Loading channels…</div>
                             : loadError && !hasChannels ? <div>Unable to load channels. Refresh to retry.</div>
                             : hasFilter && channels.length > 0 ? <>
                                 <div className="empty-icon"><Icon name="channels" size={30} /></div>
@@ -2504,9 +2512,9 @@ export function ChannelsView() {
                             </>
                         )} />
                 </div>
-                <div className="filterbar panel overflow-visible mx-[13px] mb-3">
-                    <label>Filter:</label>
-                    <input type="text" placeholder={visibleStorage.length ? 'Filter by tag, name or visible settings' : 'Enter channel tag or name'} value={filterText}
+                <div data-region="filter" className="filterbar panel overflow-visible mx-[13px] mb-3">
+                    <label htmlFor="channels-filter">Filter:</label>
+                    <input id="channels-filter" type="text" placeholder={visibleStorage.length ? 'Filter by tag, name or visible settings' : 'Enter channel tag or name'} value={filterText}
                         onChange={(e: any) => { setFilterEdited(true); setFilterText(e.target.value); }} />
                     <span className="counts">{hasChannels ? countsText : ''}</span>
                     {/* The same View / Tags toggles as the Dashboard filter bar. */}

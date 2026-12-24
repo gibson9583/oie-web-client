@@ -1,3 +1,4 @@
+import { actionList as bindActionList } from '../../core/action-list.js';
 import { channelEditState, isNewChannelDraft, loadChannelForEdit, metaDataColumns } from '../../core/channel-save.js';
 import { channelScripts } from '../channel-settings.js';
 import { persistChannelModel, confirmLibraryOverwrite, channelSessionActive, warnIfChannelSavedAsInvalid, isChannelDisabled, warnIfChannelDisabled, deploySavedChannel, capturePendingChannelDisable } from '../channel-persistence.js';
@@ -43,6 +44,7 @@ import {
 // the wizard has no other reason to reference the classic editor, and that lone
 // import is what would otherwise chain the two into one bundle chunk.
 import { destinationMappingsFor } from '../../core/mappings.js';
+import { connectorMappingTarget, insertionHint } from '../../core/insertion-target.js';
 import { ConnectorMappingProvider } from '../../connectors/react-forms.js';
 import { useConnectorTypeSwitch } from '../connector-type-switch.js';
 import { usePaletteContext } from '../palette-context.js';
@@ -235,7 +237,7 @@ function EmbeddedElementEditor({ channel, metaDataId, kind, onChange, viewportOf
 /* ---- Destination Mappings rail (velocity variable insert / drag) -------------- */
 
 // The classic editor's Destination Mappings tokens, presented like the alert
-// wizard's Variables panel: click inserts into the last-focused field of the
+// wizard's Variables panel: activation inserts into the chosen field of the
 // connector settings; drag drops into any text field or Monaco editor. Monaco's
 // native drop is bypassed (it snippet-escapes ${...}), so drops insert the token
 // as plain text at the drop point — same approach as the classic editor.
@@ -258,7 +260,7 @@ function insertableAt(node: any) {
     return null;
 }
 
-function insertIntoTarget(target: any, token: any, position?: any) {
+function insertIntoTarget(target: any, token: any, position?: any, useSelection = false) {
     const node = target.monaco ? target.monaco.getDomNode() : target.el;
     if (!node?.isConnected) return false;
     if (target.monaco) {
@@ -266,7 +268,7 @@ function insertIntoTarget(target: any, token: any, position?: any) {
         const pos = position || inst.getPosition();
         const Range = (window as any).monaco.Range;
         inst.executeEdits('destination-mapping', [{
-            range: new Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column),
+            range: useSelection ? inst.getSelection() : new Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column),
             text: token, forceMoveMarkers: true
         }]);
         inst.focus();
@@ -288,6 +290,7 @@ function insertIntoTarget(target: any, token: any, position?: any) {
 
 function DestinationMappingsRail({ hostRef, channel, connector }: any) {
     const targetRef = useRef<any>(null);   // last focused insertable inside hostRef
+    const [keyboardTarget] = useState(() => connectorMappingTarget(insertableAt));
     const dragTokenRef = useRef<any>(null);
     // Shares its collapse flag with the classic editor's rail (same rail). The
     // early return sits AFTER every hook so the hook order never changes.
@@ -323,16 +326,18 @@ function DestinationMappingsRail({ hostRef, channel, connector }: any) {
         host.addEventListener('focusin', trackFocus);
         host.addEventListener('dragover', onDragOver);
         host.addEventListener('drop', onDrop);
+        const unbindTarget = keyboardTarget.bind(host);
         return () => {
+            unbindTarget();
             host.removeEventListener('focusin', trackFocus);
             host.removeEventListener('dragover', onDragOver);
             host.removeEventListener('drop', onDrop);
         };
-    }, [hostRef]);
+    }, [hostRef, keyboardTarget]);
 
-    const insert = (token: any) => {
-        const target = targetRef.current;
-        if (target && insertIntoTarget(target, token)) return;
+    const insert = (token: any, keyboard: boolean) => {
+        const target = insertableAt(keyboardTarget.resolve()) ?? (keyboard ? null : targetRef.current);
+        if (target && insertIntoTarget(target, token, undefined, keyboard)) return;
         // No known target — fall back to the clipboard, like the classic editor.
         if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(token).then(
@@ -357,9 +362,10 @@ function DestinationMappingsRail({ hostRef, channel, connector }: any) {
                 </div>
             </div>
             <div className="panel-body flex flex-col gap-2">
-                <div className="border border-line rounded overflow-auto max-h-[324px] min-h-[108px]">
+                <div ref={el => el ? bindActionList(el) : undefined} role="group" aria-label="Destination mappings"
+                    className="border border-line rounded overflow-auto max-h-[324px] min-h-[108px]" onFocus={keyboardTarget.validate}>
                     {destinationMappingsFor(connector.properties, channel, connector).map(([label, token]) => (
-                        <div key={label} role="button" draggable title={token}
+                        <button type="button" key={label} draggable title={token}
                             onDragStart={(e: any) => {
                                 dragTokenRef.current = token;
                                 e.dataTransfer.effectAllowed = 'copy';
@@ -367,13 +373,13 @@ function DestinationMappingsRail({ hostRef, channel, connector }: any) {
                                 e.dataTransfer.setData(MAPPING_FLAVOR, token);
                             }}
                             onDragEnd={() => { dragTokenRef.current = null; }}
-                            onClick={() => insert(token)}
-                            className="step-item cursor-grab">
-                            <div className="flex-1 min-w-0"><div className="truncate">{label}</div></div>
-                        </div>
+                            onClick={event => insert(token, event.detail === 0)}
+                            className="step-item w-full text-left border-0 cursor-grab">
+                            <span className="flex-1 min-w-0"><span className="truncate">{label}</span></span>
+                        </button>
                     ))}
                 </div>
-                <div className="hint">Click to insert into the focused field, or drag into a text field.</div>
+                <div className="hint"><strong role="status" ref={keyboardTarget.statusRef} />. {insertionHint}</div>
             </div>
         </div>
     );
@@ -509,24 +515,24 @@ function DestinationsStep({ channel, version, selected, onSelect, onAdd, onRemov
                 they gate on the same lg breakpoint that stacks the layout. */}
             <div className="w-full lg:w-[216px] flex-none flex flex-col gap-2 lg:sticky lg:top-0">
                 <div className="cform-section-title">Destinations</div>
-                <div className="step-list panel overflow-auto p-1.5 min-h-[126px] lg:max-h-[calc(100dvh_-_290px)]">
+                <div ref={el => el ? bindActionList(el) : undefined} role="group" aria-label="Destinations" className="step-list panel overflow-auto p-1.5 min-h-[126px] lg:max-h-[calc(100dvh_-_290px)]">
                     {dests.map((d: any, i: any) => (
                         /* Two-line card (name / connector type), not the one cramped
                            row both used to truncate into. flex-col + items-stretch
                            override .step-item's row layout (utilities outrank
                            @layer components). */
-                        <div key={d.metaDataId} className={`step-item flex-col items-stretch gap-1 min-w-0 ${i === selected ? 'selected' : ''}`}
+                        <button type="button" aria-pressed={i === selected} key={d.metaDataId} className={`step-item w-full text-left border-0 flex-col items-stretch gap-1 min-w-0 ${i === selected ? 'selected' : ''}`}
                             onClick={() => onSelect(i)}
                             title={`${d.metaDataId}: ${d.name} — ${d.transportName}`}>
-                            <div className="flex items-center gap-2 min-w-0">
-                                <div className="flex-1 min-w-0 truncate font-semibold">{d.name}</div>
+                            <span className="flex items-center gap-2 min-w-0">
+                                <span className="flex-1 min-w-0 truncate font-semibold">{d.name}</span>
                                 {/* The metadata id, as the classic editor's destination table
                                     shows it: it is what response/queue references and the
                                     Destination Mappings are written against, so it has to be
                                     readable here too. */}
                                 <span className="step-id">{d.metaDataId}</span>
-                            </div>
-                            <div className="step-type flex items-center gap-1.5 min-w-0">
+                            </span>
+                            <span className="step-type flex items-center gap-1.5 min-w-0">
                                 <Icon name={connectorIcon(d.transportName)} size={12} />
                                 <span className="truncate">{d.transportName}</span>
                                 <span className="ml-auto flex-none flex items-center gap-1">
@@ -534,8 +540,8 @@ function DestinationsStep({ channel, version, selected, onSelect, onAdd, onRemov
                                     <CountBadge icon="transform" n={stepCount(d, 'transformer')} what="transformer step" />
                                     <CountBadge icon="undo" n={stepCount(d, 'responseTransformer')} what="response transformer step" />
                                 </span>
-                            </div>
-                        </div>
+                            </span>
+                        </button>
                     ))}
                 </div>
                 <div className="flex gap-2">
@@ -962,7 +968,7 @@ function ChannelWizardInner({ channel, isNew, version }: any) {
             {stageFailure && <div role="status" className="px-4 py-3 border-b border-line text-warning">{stageFailure.message}</div>}
             <WizardStepper steps={STEPS} step={step} maxStep={maxStep} onStep={setStep} />
 
-            <div className="view-body overflow-x-hidden">
+            <div data-region="detail" className="view-body overflow-x-hidden">
                 {/* keyed on step so the slide-in animation replays on each step change */}
                 <div className="wiz-pane" key={step}>
                     {stepName === 'Basics' && (

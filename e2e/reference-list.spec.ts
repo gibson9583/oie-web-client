@@ -450,11 +450,13 @@ test('refocusing the batch script dialog retries the load and still gives the Re
     await failed;
 
     await page.getByRole('button', { name: /Edit properties/ }).click();
+    // The dialog focuses its textarea on open. When Monaco takes that focus
+    // during upgrade it may already have requested the completion scope.
+    failed = libraries.failed();
     await page.locator('div:has(> .cform-section-title:text-is("Inbound properties"))')
         .getByRole('button', { name: /^Edit/ }).click();
     const dialog = page.getByRole('dialog', { name: 'Script', exact: true });
     const editor = dialog.locator('.monaco-editor');
-    failed = libraries.failed();
     await editor.click();
     await failed;
 

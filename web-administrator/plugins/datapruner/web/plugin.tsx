@@ -1,3 +1,5 @@
+import { actionList } from '/core/action-list.js';
+import { insertionHint, insertionTarget } from '/core/insertion-target.js';
 /*
  * Data Pruner — web admin plugin (SettingsPanelPlugin equivalent, React).
  *
@@ -201,9 +203,15 @@ export function register(platform: Platform) {
     }
 
     function Field({ label, hint, children }: any) {
+        const id = React.useId();
         return (
-            <div className="field">
-                <label>{label}</label>
+            <div className="field" ref={(host: HTMLElement | null) => {
+                const input = host?.querySelector('input,textarea,select');
+                if (input && !input.closest('label') && !input.matches('[aria-label],[aria-labelledby]')) {
+                    input.setAttribute('aria-labelledby', id);
+                }
+            }}>
+                <label id={id}>{label}</label>
                 {children}
                 {hint ? <div className="hint">{hint}</div> : null}
             </div>
@@ -265,11 +273,10 @@ export function register(platform: Platform) {
         const [encryptionType, setEncryptionType] = React.useState('AES128');
         const [rootFolder, setRootFolder] = React.useState('');
         const [filePattern, setFilePattern] = React.useState('');
-        // Refs for the Root Path / File Pattern inputs so a dragged/clicked
-        // template variable inserts at the caret of the last-focused field.
         const rootInputRef = React.useRef(null as any);
         const patternInputRef = React.useRef(null as any);
-        const lastVarTargetRef = React.useRef(null as any);
+        const [destination] = React.useState(() => insertionTarget(
+            field => field === rootInputRef.current ? 'Root Path' : field === patternInputRef.current ? 'File Pattern' : null, 'Root Path'));
 
         // Insert `token` at the caret of `input` (a Root Path / File Pattern
         // field), updating the matching state and restoring the caret after the
@@ -283,8 +290,10 @@ export function register(platform: Platform) {
             setArchiverDirty(true);
             const pos = s + token.length;
             requestAnimationFrame(() => {
+                if (!input.isConnected || input.disabled) return;
                 input.focus();
-                try { input.setSelectionRange(pos, pos); } catch { /* detached */ }
+                input.setSelectionRange(pos, pos);
+                destination.choose(input);
             });
         };
         const onArchiveVarDragOver = (ev: any) => {
@@ -904,34 +913,37 @@ export function register(platform: Platform) {
                                     <div className="flex-1 min-w-0 flex flex-col gap-2">
                                         <Field label="Root Path">
                                             <input ref={rootInputRef} type="text" value={rootFolder} disabled={!archiveEnabled}
-                                                onFocus={() => { lastVarTargetRef.current = rootInputRef.current; }}
+                                                {...destination.events}
                                                 onDragOver={onArchiveVarDragOver} onDrop={onArchiveVarDrop}
                                                 onInput={(e: any) => { setRootFolder(e.target.value); setArchiverDirty(true); }}
                                                 onChange={(e: any) => { setRootFolder(e.target.value); setArchiverDirty(true); }} />
                                         </Field>
                                         <Field label="File Pattern">
                                             <input ref={patternInputRef} type="text" value={filePattern} disabled={!archiveEnabled}
-                                                onFocus={() => { lastVarTargetRef.current = patternInputRef.current; }}
+                                                {...destination.events}
                                                 onDragOver={onArchiveVarDragOver} onDrop={onArchiveVarDrop}
                                                 onInput={(e: any) => { setFilePattern(e.target.value); setArchiverDirty(true); }}
                                                 onChange={(e: any) => { setFilePattern(e.target.value); setArchiverDirty(true); }} />
                                         </Field>
+                                        <div className="hint"><strong role="status" ref={destination.statusRef} />. {insertionHint}</div>
                                     </div>
                                     {/* Draggable template-variable list (Swing MessageExportPanel). */}
                                     <div className="border border-line rounded-[4px] py-1 min-w-[162px] max-w-[207px] bg-bg1 overflow-auto self-stretch"
                                         style={{ opacity: archiveEnabled ? 1 : 0.5 }}
-                                        title="Drag a variable into Root Path / File Pattern, or click to insert it at the last-focused one">
+                                        ref={(node: HTMLElement | null) => node ? actionList(node) : undefined}
+                                        role="group" aria-label="Archive variables"
+                                        title="Drag a variable or press Enter to insert it at the chosen caret">
                                         {ARCHIVE_VARS.map((v: any) => (
-                                            <div key={v.label} draggable={archiveEnabled && canSave}
-                                                className="py-[3px] px-3 text-[11px] select-none cursor-grab hover:bg-bg2"
-                                                onClick={() => archiveEnabled && canSave && insertArchiveVar(lastVarTargetRef.current || rootInputRef.current, v.token)}
+                                            <button type="button" key={v.label} disabled={!archiveEnabled || !canSave} draggable={archiveEnabled && canSave}
+                                                className="block w-full text-left py-[3px] px-3 text-[11px] select-none cursor-grab hover:bg-bg2"
+                                                onClick={() => archiveEnabled && canSave && insertArchiveVar(destination.resolve() || rootInputRef.current, v.token)}
                                                 onDragStart={(ev: any) => {
                                                     ev.dataTransfer.clearData();
                                                     ev.dataTransfer.setData(ARCHIVE_VAR_MIME, v.token);
                                                     ev.dataTransfer.effectAllowed = 'copy';
                                                 }}>
                                                 {v.label}
-                                            </div>
+                                            </button>
                                         ))}
                                     </div>
                                 </div>

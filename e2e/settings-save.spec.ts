@@ -424,7 +424,7 @@ test('Reload Resource requires saved changes and confirmation from both menus', 
         return route.fulfill({ status: 200, body: '' });
     });
     await page.goto('/settings?tab=Resources');
-    const row = page.getByRole('cell', { name: 'Shared libraries' });
+    const row = page.getByRole('cell', { name: 'Shared libraries', exact: true });
     const task = page.getByRole('button', { name: 'Reload Resource', exact: true });
     const contextReload = async () => {
         await row.click({ button: 'right' });
@@ -471,7 +471,7 @@ test('Resources Refresh preserves edits on No or close and restores the saved ro
         'GET /server/resources': () => { reads++; return fixtures['GET /server/resources']; },
     });
     await page.goto('/settings?tab=Resources');
-    await page.getByRole('cell', { name: 'Default Resource' }).click();
+    await page.getByRole('cell', { name: 'Default Resource', exact: true }).click();
     const recursion = page.getByRole('checkbox', { name: 'Include All Subdirectories' });
     const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
     const reload = page.getByRole('button', { name: 'Reload Resource', exact: true });
@@ -502,7 +502,7 @@ test('Resources Refresh clears Save on confirmed discard even if the read fails,
         'GET /server/resources': () => ++reads === 2 ? { __status: 503 } : fixtures['GET /server/resources'],
     });
     await page.goto('/settings?tab=Resources');
-    await page.getByRole('cell', { name: 'Default Resource' }).click();
+    await page.getByRole('cell', { name: 'Default Resource', exact: true }).click();
     const recursion = page.getByRole('checkbox', { name: 'Include All Subdirectories' });
     const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
     await recursion.uncheck();
@@ -527,7 +527,7 @@ test('Reload Resource updates loaded libraries even when the resource list read 
     });
     await page.goto('/settings?tab=Resources');
     const row = page.getByRole('row', { name: /Default Resource/ });
-    await row.getByRole('cell', { name: 'Default Resource' }).click();
+    await row.getByRole('cell', { name: 'Default Resource', exact: true }).click();
     await expect(page.getByText('old.jar', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Reload Resource', exact: true }).click();
     await page.getByRole('dialog', { name: 'Select an Option' }).getByRole('button', { name: 'Yes' }).click();
@@ -551,7 +551,7 @@ test('Reload Resource asks before refreshing over edits made while the POST was 
         'POST /server/resources/Default%20Resource/_reload': async () => { await gate; reloaded = true; return ''; },
     });
     await page.goto('/settings?tab=Resources');
-    await page.getByRole('cell', { name: 'Default Resource' }).click();
+    await page.getByRole('cell', { name: 'Default Resource', exact: true }).click();
     await expect(page.getByText('old.jar', { exact: true })).toBeVisible();
     const reload = page.getByRole('button', { name: 'Reload Resource', exact: true });
     const recursion = page.getByRole('checkbox', { name: 'Include All Subdirectories' });
@@ -598,7 +598,7 @@ for (const choice of ['Remove', 'Cancel']) {
         const extra = page.getByRole('cell', { name: 'Extra', exact: true });
         const dialog = page.getByRole('dialog', { name: 'Remove Resource' });
         try {
-            await page.getByRole('cell', { name: 'Default Resource' }).click();
+            await page.getByRole('cell', { name: 'Default Resource', exact: true }).click();
             await page.getByRole('button', { name: 'Reload Resource', exact: true }).click();
             const sent = page.waitForRequest('**/api/server/resources/*/_reload');
             await page.getByRole('dialog', { name: 'Select an Option' }).getByRole('button', { name: 'Yes' }).click();
@@ -643,7 +643,7 @@ for (const [index, column] of ['Global Scripts', 'Load Parent-First'].entries())
         await page.goto('/settings?tab=Resources');
         await page.getByRole('columnheader', { name: column }).click();
         const row = page.getByRole('row', { name: /Default Resource/ });
-        await row.getByRole('cell', { name: 'Default Resource' }).click();
+        await row.getByRole('cell', { name: 'Default Resource', exact: true }).click();
         const checkbox = row.getByRole('checkbox').nth(index);
         await checkbox.check();
         await page.getByRole('button', { name: 'Refresh', exact: true }).click();

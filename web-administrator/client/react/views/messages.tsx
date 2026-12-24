@@ -1,3 +1,4 @@
+import { splitter } from '../../core/resize.js';
 import { describeTargets } from '../action-targets.js';
 /*
  * Messages — message browser, fully declarative React. The Swing-parity browser
@@ -36,7 +37,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import * as Popover from '@radix-ui/react-popover';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import * as Collapsible from '@radix-ui/react-collapsible';
-import { h, toast, cornerToast, modal, confirmDialog, promptDialog, checkbox, select, fmtDate, fmtNumber, saveFile, pickFile, contextMenu } from '@oie/web-ui';
+import { h, toast, cornerToast, modal, confirmDialog, promptDialog, checkbox, select, fmtDate, fmtNumber, saveFile, pickFile, contextMenu, closeContextMenu } from '@oie/web-ui';
 import api from '@oie/web-api';
 import { messageStatusTag } from '@oie/web-api';
 import { renderHighlighted, detectType, hl7Header } from '../../core/content-highlight.js';
@@ -80,6 +81,13 @@ import { messageImportDialog } from './message-import-dialog.js';
 import { readMessageFiles } from '../../core/message-import-files.js';
 import { usePaletteContext } from '../palette-context.js';
 import { MessageContentTree } from '../message-content-tree.js';
+import { focusRow, menuKey, movementIndex, recoverKey, rowKeyAllowed, rowPoint } from '../../core/row-navigation.js';
+import { columnActions } from '../../core/columns.js';
+import { actionList } from '../../core/action-list.js';
+import type { MenuEntry } from '../../core/ui.js';
+import { useShortcut } from '../shortcuts.js';
+import { useListFocus } from '../list-state.js';
+import { rememberOpener } from '../restore-focus.js';
 
 /* Criteria-panel width below which the criteria fold into the Filters popover. */
 const CRITERIA_INLINE_MIN = 760;
@@ -391,7 +399,7 @@ interface SendMessageDraft {
 }
 
 async function discoverSendMessage(platform: any, channelId: any, onSent: any, assertSession: () => void, draft?: SendMessageDraft,
-    isSelected?: () => boolean) {
+    isSelected?: () => boolean): Promise<void> {
     let closed = false;
     const current = () => {
         if (closed) return false;
@@ -424,13 +432,18 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
         if (!canOpen()) return;
     } catch (e: any) {
         if (!canOpen()) return;
-        modal({
-            title: 'Unable to Load Destinations',
-            onClose: () => { closed = true; },
-            body: h('div', `No message has been sent. Retry destination discovery before processing. ${e.message || e}`),
-            buttons: [{ label: 'Close' }, { label: 'Retry', primary: true,
-                onClick: () => { if (current()) void discoverSendMessage(platform, channelId, onSent, assertSession, draft); } }]
+        // Retry owns the same draft even if a background refresh replaced its row.
+        const retry = await new Promise<boolean>(resolve => {
+            let requested = false;
+            modal({
+                title: 'Unable to Load Destinations',
+                onClose: () => { closed = true; resolve(requested); },
+                body: h('div', `No message has been sent. Retry destination discovery before processing. ${e.message || e}`),
+                buttons: [{ label: 'Close' }, { label: 'Retry', primary: true,
+                    onClick: () => { requested = current(); } }]
+            });
         });
+        if (retry) return discoverSendMessage(platform, channelId, onSent, assertSession, draft);
         return;
     }
 
@@ -479,14 +492,14 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
 
     const destRows = connectors.filter(c => c.metaDataId > 0).map(c => ({
         metaDataId: c.metaDataId,
-        input: h('input', { type: 'checkbox', checked: !draft?.metaDataId || draft.metaDataId === c.metaDataId })
+        input: h('input', { type: 'checkbox', 'aria-label': `Include ${c.name}`, checked: !draft?.metaDataId || draft.metaDataId === c.metaDataId })
     }));
     const destTable = h('div.dt-wrap', { class: 'max-h-[126px] overflow-auto' },
         h('table.dt',
             h('thead', h('tr', h('th', 'Destination'), h('th', { class: 'w-[81px]' }, 'Included'))),
             h('tbody', destRows.map(d => {
                 const c = connectors.find(x => x.metaDataId === d.metaDataId);
-                return h('tr',
+                return h('tr', { 'aria-label': c.name },
                     h('td', `${c.name}`),
                     h('td', { class: 'text-center' }, d.input));
             }))));
@@ -528,6 +541,8 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
                 ? h('input', { type: 'checkbox', checked: original.boolean })
                 : h('input', { type: 'text', value, class: 'w-full' })
         };
+        row.key.setAttribute('aria-label', 'Source map variable');
+        row.value.setAttribute('aria-label', 'Source map value');
         (row as any).tr = h('tr', { onMousedown: () => selectMapRow(row), onFocusin: () => selectMapRow(row) },
             h('td', row.key), h('td', row.value));
         mapRows.push(row);
@@ -557,10 +572,12 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
 
     let sending = false;
     let outcomeUnknown = false;
+    let dismissDraft: (() => void) | undefined;
+    const dismissed = draft && new Promise<void>(resolve => { dismissDraft = resolve; });
     const dialog = modal({
         title: 'Message',
         size: 'wide',
-        onClose: () => { closed = true; editor.dispose && editor.dispose(); },
+        onClose: () => { closed = true; dismissDraft?.(); editor.dispose && editor.dispose(); },
         body: h('div',
             editor.el,
             fileButtons,
@@ -659,6 +676,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
         ]
     });
     setTimeout(() => { if (current()) editor.focus(); }, 30);
+    return dismissed;
 }
 
 /* ---- results table (bespoke declarative tree-grid) -------------------------------- */
@@ -751,17 +769,124 @@ function Cell({ value, cls, indent }: any) {
  * separate visibility store); `rows` arrives pre-sorted. All interaction flows
  * out through callbacks — the table renders pure state.
  */
+type ResultRow = {
+    key: string;
+    message: any;
+    metaDataId: number;
+    connector: any;
+    expanded?: boolean;
+};
+
+function visibleResults(rows: any[], expandedIds: Set<string>): ResultRow[] {
+    const results: ResultRow[] = [];
+    for (const message of rows) {
+        const id = String(message.messageId);
+        const destinations = connectorMessagesOf(message).filter(cm => Number(cm.metaDataId) > 0);
+        const expanded = destinations.length ? expandedIds.has(id) : undefined;
+        results.push({ key: `${id}:0`, message, metaDataId: 0, connector: sourceOf(message), expanded });
+        if (expanded) for (const connector of destinations) {
+            const metaDataId = Number(connector.metaDataId);
+            results.push({ key: `${id}:${metaDataId}`, message, metaDataId, connector });
+        }
+    }
+    return results;
+}
+
 function ResultsTable({
+    focusScope,
     cols, mgr, rows, loading, emptyText, expandedIds, allExpanded, selKey, anchorKey,
     sortKey, sortDir, onSort, onToggleAll, onToggleRow, onSelect, onOpen, onRowMenu,
     onColumnMenu, onColumnsChange
 }: any) {
-    const tableRef = useRef<any>(null);
+    const tableRef = useRef<HTMLTableElement>(null);
     const colRefs = useRef<any>({});       // key -> <col> element (live resize)
+    const emptyRef = useRef<HTMLDivElement>(null);
+    const focused = useRef<HTMLElement | null>(null);
+    const { initial, remember } = useListFocus(focusScope);
+    const [focusKey, setFocusKey] = useState<string | null>(initial?.id ?? null);
+    const returning = useRef(initial?.keyboard);
+    const oldKeys = useRef<string[]>([]);
+    const visible = useMemo(() => visibleResults(rows, expandedIds), [rows, expandedIds]);
+    const keys = useMemo(() => visible.map(r => r.key), [visible]);
+    const active = focusKey ?? selKey;
+    const tabKey = recoverKey(keys, oldKeys.current, active, active ? `${active.split(':')[0]}:0` : null);
+
+    useLayoutEffect(() => {
+        const changed = oldKeys.current !== keys;
+        oldKeys.current = keys;
+        if (focusKey && tabKey && tabKey !== focusKey) setFocusKey(tabKey);
+        const restore = returning.current && !loading;
+        if (restore) returning.current = false;
+        const current = document.activeElement;
+        const row = tableRef.current?.querySelector<HTMLElement>('tbody tr[tabindex="0"]') ?? null;
+        if (document.querySelector('[role="dialog"][data-state="open"],[role="menu"][data-state="open"]')) return;
+        if ((restore && (current === document.body || current?.matches('main')))
+            || (focused.current && changed && (current === document.body || current === row))) {
+            if (row) focusRow(row);
+            else emptyRef.current?.focus();
+        }
+    }, [keys, tabKey, focusKey, loading]);
+
+    const leaveRow = (event: React.FocusEvent) => {
+        const row = event.currentTarget;
+        if (event.relatedTarget) focused.current = null;
+        // Without a related target the row may be leaving the DOM. Give the
+        // layout effect one commit to recover, then yield to other controls.
+        else queueMicrotask(() => { if (focused.current === row && !row.contains(document.activeElement)) focused.current = null; });
+    };
+
+    function onRowKey(event: React.KeyboardEvent<HTMLTableSectionElement>) {
+        if (event.defaultPrevented || !rowKeyAllowed(event.nativeEvent)) return;
+        const target = event.target;
+        if (!(target instanceof HTMLElement)) return;
+        const tr = target.closest('tr');
+        if (!tr) return;
+        if (target !== tr) {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                focusRow(tr);
+            }
+            return;
+        }
+        const index = tr.sectionRowIndex;
+        const row = visible[index];
+        if (!row) return;
+        if (menuKey(event.nativeEvent)) {
+            event.preventDefault();
+            onRowMenu(row.message, row.metaDataId, rowPoint(tr), true);
+            return;
+        }
+        if (event.shiftKey) return;
+        let next = movementIndex(event.key, index, visible.length, tr);
+        if (event.key === 'ArrowLeft' && row.metaDataId > 0) {
+            next = keys.indexOf(`${row.message.messageId}:0`);
+        } else if (event.key === 'ArrowRight' && row.expanded) {
+            next = index + 1;
+        } else if ((event.key === 'ArrowLeft' && row.expanded) || (event.key === 'ArrowRight' && row.expanded === false)) {
+            event.preventDefault();
+            onToggleRow(String(row.message.messageId));
+            return;
+        } else if (event.key === 'F2') {
+            event.preventDefault();
+            tr.querySelector('button')?.focus();
+            return;
+        } else if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            // Double-click opens a Send dialog. Enter is always inspection.
+            onSelect(row.message, row.metaDataId, 'keyboard', event.key === 'Enter');
+            return;
+        }
+        if (next == null || !visible[next]) return;
+        event.preventDefault();
+        if (next === index) return;
+        focusRow(event.currentTarget.rows[next]);
+        onSelect(visible[next].message, visible[next].metaDataId, 'move');
+    }
 
     const clickedKey = useRef<string | null>(null);
     function selectRow(event: React.MouseEvent, message: any, id: number) {
         if (event.detail >= 2) return;
+        setFocusKey(`${message.messageId}:${id}`);
         clickedKey.current = event.detail === 1 ? `${message.messageId}:${id}` : null;
         onSelect(message, id);
     }
@@ -775,7 +900,7 @@ function ResultsTable({
     const lastKey = cols.length ? cols[cols.length - 1].key : null;
     // Min width so the table scrolls (rather than crushing columns) when the fixed
     // widths exceed the viewport; the auto last column keeps an 80px floor.
-    const minWidth = 26 + cols.reduce((sum: any, c: any) => sum + (c.key === lastKey ? 80 : mgr.width(c.key)), 0);
+    const minWidth = 54 + cols.reduce((sum: any, c: any) => sum + (c.key === lastKey ? 80 : mgr.width(c.key)), 0);
 
     /* ---- resize drag (live width via the <col> ref; commit on mouseup) ---- */
     const startResize = (e: any, key: any) => {
@@ -799,9 +924,7 @@ function ResultsTable({
 
     // Double-click the edge → auto-fit the column to its widest content
     // (decorateColumns parity; measures the rendered cells directly).
-    const autoFit = (e: any, key: any, displayIndex: any) => {
-        e.preventDefault();
-        e.stopPropagation();
+    const autoFit = (key: string, displayIndex: number) => {
         const table = tableRef.current;
         if (!table) return;
         const cellIndex = 1 + displayIndex;   // after the pinned twisty column
@@ -809,7 +932,7 @@ function ResultsTable({
         let max = headTh ? headTh.scrollWidth : 0;
         for (const tr of table.querySelectorAll('tbody > tr')) {
             const c = tr.children[cellIndex];
-            if (!c || c.colSpan > 1) continue;
+            if (!c || (c as HTMLTableCellElement).colSpan > 1) continue;
             max = Math.max(max, c.scrollWidth);
         }
         mgr.setWidth(key, Math.max(40, max + 10));
@@ -828,16 +951,37 @@ function ResultsTable({
         onColumnsChange();
     };
 
+    function showColumnMenu(point: { clientX: number; clientY: number }, key: string, index: number) {
+        const actions = columnActions(mgr, cols.map((c: any) => c.key), key, [], onColumnsChange);
+        if (key !== lastKey) actions.push({ label: 'Fit column to contents', onClick: () => autoFit(key, index) });
+        onColumnMenu(point, actions);
+    }
+
     const thead = (
         <thead>
             <tr>
-                <th className="w-6" onContextMenu={onColumnMenu}>
-                    <span className="msg-twisty" title={allExpanded ? 'Collapse all' : 'Expand all'}
-                        onClick={onToggleAll}>{allExpanded ? '▾' : '▸'}</span>
+                <th onContextMenu={e => { e.preventDefault(); onColumnMenu(e); }}>
+                    <button type="button" className="msg-twisty" title={allExpanded ? 'Collapse all' : 'Expand all'}
+                        aria-label={allExpanded ? 'Collapse all messages' : 'Expand all messages'}
+                        disabled={!visible.some(row => row.expanded != null)}
+                        onClick={onToggleAll}>{allExpanded ? '▾' : '▸'}</button>
+                    <button type="button" className="tree-column-actions" aria-label="Message columns" aria-haspopup="menu"
+                        onClick={e => onColumnMenu(rowPoint(e.currentTarget))} />
                 </th>
                 {cols.map((c: any, i: any) => (
-                    <th key={c.key} data-col-key={c.key} draggable
-                        onContextMenu={onColumnMenu}
+                    <th key={c.key} data-col-key={c.key} draggable scope="col" tabIndex={0} aria-label={c.label}
+                        aria-sort={sortKey === c.key ? (sortDir > 0 ? 'ascending' : 'descending') : 'none'}
+                        onContextMenu={e => { e.preventDefault(); showColumnMenu(e, c.key, i); }}
+                        onKeyDown={e => {
+                            if (e.target !== e.currentTarget || e.defaultPrevented || !rowKeyAllowed(e.nativeEvent)) return;
+                            if (menuKey(e.nativeEvent) || e.key === 'F2') {
+                                e.preventDefault();
+                                showColumnMenu(rowPoint(e.currentTarget), c.key, i);
+                            } else if (!e.shiftKey && (e.key === 'Enter' || e.key === ' ')) {
+                                e.preventDefault();
+                                onSort(c.key);
+                            }
+                        }}
                         onClick={() => onSort(c.key)}
                         onDragStart={(e: any) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', c.key); e.currentTarget.classList.add('col-dragging'); }}
                         onDragEnd={(e: any) => e.currentTarget.classList.remove('col-dragging')}
@@ -845,11 +989,16 @@ function ResultsTable({
                         onDragLeave={(e: any) => e.currentTarget.classList.remove('col-drop')}
                         onDrop={(e: any) => onColDrop(e, c.key)}>
                         {c.label}{sortKey === c.key ? (sortDir > 0 ? ' ▲' : ' ▼') : ''}
+                        <button type="button" className="tree-column-actions" tabIndex={-1} aria-label={`Column actions for ${c.label}`}
+                            aria-haspopup="menu" onClick={e => {
+                                e.stopPropagation();
+                                showColumnMenu(rowPoint(e.currentTarget), c.key, i);
+                            }} />
                         {c.key !== lastKey
                             ? <div className="col-resize"
                                 onClick={(e: any) => e.stopPropagation()}
                                 onDragStart={(e: any) => { e.preventDefault(); e.stopPropagation(); }}
-                                onDoubleClick={(e: any) => autoFit(e, c.key, i)}
+                                onDoubleClick={e => { e.preventDefault(); e.stopPropagation(); autoFit(c.key, i); }}
                                 onMouseDown={(e: any) => startResize(e, c.key)} />
                             : null}
                     </th>
@@ -860,7 +1009,7 @@ function ResultsTable({
 
     const colgroup = (
         <colgroup>
-            <col style={{ width: '26px' }} />
+            <col style={{ width: '54px' }} />
             {cols.map((c: any) => (
                 <col key={c.key}
                     ref={(el: any) => { colRefs.current[c.key] = el; }}
@@ -881,63 +1030,60 @@ function ResultsTable({
                         {colgroup}{thead}
                     </table>
                 </div>
-                <div className="dt-empty">{loading ? null : emptyText}</div>
+                <div className="dt-empty" tabIndex={0} ref={emptyRef}
+                    onFocus={e => { focused.current = e.currentTarget; }}
+                    onBlur={leaveRow}>{loading ? 'Loading messages…' : emptyText}</div>
             </>
         );
     }
 
-    const bodyRows: any[] = [];
-    // The row the compare anchor points at, marked with an inset accent bar and a
-    // ⇄ in the twisty column — a marker, never any of the content it refers to.
-    const anchorMark = (key: any) => key === anchorKey
-        ? <span className="compare-mark" title="Selected for compare" aria-label="Selected for compare">⇄</span>
-        : null;
-    for (const m of rows) {
-        const source = sourceOf(m);
-        // Not-yet-processed messages render gray italic across all columns,
-        // on the parent and its children (Swing's italic cell renderer).
-        const unprocessed = m.processed === false || m.processed === 'false';
-        const rowCls = (key: any, anchored: any) => [key, unprocessed ? 'unprocessed' : '', anchored ? 'compare-anchor' : '']
-            .filter(Boolean).join(' ') || undefined;
-        const dests = connectorMessagesOf(m).filter(cm => Number(cm.metaDataId) > 0);
-        const expanded = expandedIds.has(String(m.messageId));
-        bodyRows.push(
-            <tr key={`m:${m.messageId}`}
-                className={rowCls(selKey === `${m.messageId}:0` ? 'selected' : '', anchorKey === `${m.messageId}:0`)}
-                onClick={e => selectRow(e, m, 0)}
-                onDoubleClick={() => onOpen(m, 0)}
-                onContextMenu={(e: any) => onRowMenu(m, 0, e)}>
-                <td>
-                    <span className="msg-twisty" onDoubleClick={dests.length ? e => e.stopPropagation() : undefined}
-                        onClick={dests.length ? (e: any) => { e.stopPropagation(); onToggleRow(String(m.messageId)); } : undefined}>
-                        {dests.length ? (expanded ? '▾' : '▸') : ''}
-                    </span>
-                    {anchorMark(`${m.messageId}:0`)}
-                </td>
-                {cols.map((c: any) => <Cell key={c.key} value={c.parent(m, source)} cls={c.cls} />)}
-            </tr>
-        );
-        if (expanded) for (const cm of dests) {
-            const key = `${m.messageId}:${cm.metaDataId}`;
-            bodyRows.push(
-                <tr key={`m:${key}`}
-                    className={'child ' + (rowCls(selKey === key ? 'selected' : '', anchorKey === key) || '')}
-                    onClick={e => selectRow(e, m, Number(cm.metaDataId))}
-                    onDoubleClick={() => onOpen(m, Number(cm.metaDataId))}
-                    onContextMenu={(e: any) => onRowMenu(m, Number(cm.metaDataId), e)}>
-                    <td>{anchorMark(key)}</td>
-                    {cols.map((c: any) => <Cell key={c.key} value={c.child(cm)} cls={c.cls} indent={c.key === 'connector'} />)}
-                </tr>
-            );
-        }
-    }
-
     return (
         <div className="dt-wrap flex-1 min-h-0 overflow-auto">
-            <table className="msg-table dt-resizable" ref={tableRef}
+            <table className="msg-table dt-resizable" ref={tableRef} aria-label="Messages and connectors"
                 style={{ tableLayout: 'fixed', width: '100%', minWidth: minWidth + 'px' }}>
                 {colgroup}{thead}
-                <tbody>{bodyRows}</tbody>
+                <tbody onKeyDown={onRowKey}>
+                    {visible.map(({ key, message: m, metaDataId, connector, expanded }) => {
+                        const child = metaDataId > 0;
+                        const unprocessed = m.processed === false || m.processed === 'false';
+                        const classes = [child && 'child', key === selKey && 'selected',
+                            unprocessed && 'unprocessed', key === anchorKey && 'compare-anchor'].filter(Boolean).join(' ');
+                        return (
+                            <tr key={key} className={classes || undefined} data-row-key={key}
+                                aria-selected={key === selKey} aria-expanded={expanded}
+                                tabIndex={key === tabKey ? 0 : -1}
+                                onFocus={e => {
+                                    focused.current = e.currentTarget;
+                                    setFocusKey(key);
+                                    remember(key, e.target.matches(':focus-visible'));
+                                }}
+                                onBlur={leaveRow}
+                                onClick={e => selectRow(e, m, metaDataId)}
+                                onDoubleClick={() => onOpen(m, metaDataId)}
+                                onContextMenu={e => { e.preventDefault(); setFocusKey(key); onRowMenu(m, metaDataId, e); }}>
+                                <td className="relative">
+                                    {!child && <span className="msg-twisty" aria-hidden="true"
+                                        onDoubleClick={expanded == null ? undefined : e => e.stopPropagation()}
+                                        onClick={expanded == null ? undefined : e => {
+                                            e.stopPropagation();
+                                            onToggleRow(String(m.messageId));
+                                        }}>{expanded == null ? '' : expanded ? '▾' : '▸'}</span>}
+                                    <button type="button" className="tree-row-actions" tabIndex={-1} aria-haspopup="menu"
+                                        aria-label={`Actions for message ${m.messageId}, connector ${metaDataId}`}
+                                        onDoubleClick={e => e.stopPropagation()}
+                                        onClick={e => {
+                                            e.stopPropagation();
+                                            setFocusKey(key);
+                                            onRowMenu(m, metaDataId, rowPoint(e.currentTarget), e.detail === 0);
+                                        }} />
+                                    {key === anchorKey && <span className="compare-mark" title="Selected for compare" aria-label="Selected for compare">⇄</span>}
+                                </td>
+                                {cols.map((c: any) => <Cell key={c.key} cls={c.cls} indent={child && c.key === 'connector'}
+                                    value={child ? c.child(connector) : c.parent(m, connector)} />)}
+                            </tr>
+                        );
+                    })}
+                </tbody>
             </table>
         </div>
     );
@@ -1199,7 +1345,8 @@ function ContentView({ content, dataType, responseEnvelope, popoutTitle, fullScr
             )}
             {/* flex:1 so the box always fills the pane — a stable text area even
                 when the body is empty (e.g. a Response with no payload). */}
-            <pre className="content-pre flex-1 min-h-[108px] max-h-none m-2.5" ref={preRef} hidden={showTree} />
+            <pre className="content-pre flex-1 min-h-[108px] max-h-none m-2.5" tabIndex={0} ref={preRef}
+                role="region" aria-label="Message content" hidden={showTree} />
             {allowTree && visitedTree &&
                 <MessageContentTree kind={treeKind} body={body} serialized={serialized} hidden={!showTree}
                     notice={result?.notice}
@@ -1309,6 +1456,8 @@ function MappingsTable({ cm }: any) {
 
     // null sort key = original Source→Response order.
     const [sort, setSort] = useState<any>({ key: null, dir: 1 });
+    const [focused, setFocused] = useState<typeof rows[number] | null>(null);
+    const sortBy = (key: string) => setSort((s: any) => s.key === key ? { key, dir: -s.dir } : { key, dir: 1 });
 
     if (!rows.length) {
         return <div className="p-3.5"><div className="text-text-faint">There are no mappings present.</div></div>;
@@ -1327,17 +1476,36 @@ function MappingsTable({ cm }: any) {
             <thead>
                 <tr>
                     {MAPPING_COLS.map(col => (
-                        <th key={col.key} className="sortable"
-                            onClick={() => setSort((s: any) => s.key === col.key ? { key: col.key, dir: -s.dir } : { key: col.key, dir: 1 })}>
+                        <th key={col.key} className="sortable" tabIndex={0}
+                            aria-sort={sort.key === col.key ? (sort.dir > 0 ? 'ascending' : 'descending') : 'none'}
+                            onKeyDown={e => {
+                                if (!rowKeyAllowed(e.nativeEvent) || e.shiftKey || !['Enter', ' '].includes(e.key)) return;
+                                e.preventDefault();
+                                sortBy(col.key);
+                            }}
+                            onClick={() => sortBy(col.key)}>
                             {col.label}
                             {sort.key === col.key ? <span className="sort-arrow">{sort.dir > 0 ? '▲' : '▼'}</span> : null}
                         </th>
                     ))}
                 </tr>
             </thead>
-            <tbody>
-                {view.map((r: any, i: any) => (
-                    <tr key={i} className="cursor-pointer" title="Double-click for the full value"
+            <tbody onKeyDown={e => {
+                const row = e.target;
+                if (!(row instanceof HTMLTableRowElement) || !rowKeyAllowed(e.nativeEvent) || e.shiftKey) return;
+                const index = row.sectionRowIndex;
+                const next = movementIndex(e.key, index, view.length, row);
+                if (next !== null) {
+                    e.preventDefault();
+                    focusRow(e.currentTarget.rows[next]);
+                } else if (e.key === 'Enter') {
+                    e.preventDefault();
+                    openMappingValue(view[index].value);
+                }
+            }}>
+                {view.map((r: any) => (
+                    <tr key={`${r.scope}:${r.variable}`} className="cursor-pointer" title="Enter or double-click for the full value"
+                        tabIndex={r === (focused ?? view[0]) ? 0 : -1} onFocus={() => setFocused(r)}
                         onDoubleClick={() => openMappingValue(r.value)}>
                         <td className="w-[108px]">{r.scope}</td>
                         <td className="mono w-[30%]">{r.variable}</td>
@@ -1356,7 +1524,7 @@ function openTextPopout(title: any, text: any, display = text) {
     modal({
         title,
         size: 'fit',
-        body: h('pre', { class: 'content-pre flex-1 min-h-[108px] max-h-none m-2.5' }, display),
+        body: h('pre', { class: 'content-pre flex-1 min-h-[108px] max-h-none m-2.5', tabindex: '0', role: 'region', 'aria-label': title }, display),
         buttons: [
             { label: 'Copy', onClick: () => { copyText(text); return false; } },
             { label: 'Close', primary: true }
@@ -1449,7 +1617,7 @@ function AttachmentFallback({ channelId, message, attachment }: any) {
                 <TaskButton label="Export" icon="export" task="doExportAttachment" group="message"
                     onClick={() => exportAttachment(channelId, message, attachment)} />
             </div>
-            {content != null && <pre className="content-pre mt-[13px]">{content}</pre>}
+            {content != null && <pre className="content-pre mt-[13px]" tabIndex={0} role="region" aria-label="Attachment content">{content}</pre>}
         </div>
     );
 }
@@ -1539,11 +1707,11 @@ function AttachmentBlock({ platform, channelId, message, group, choices }: {
    pane's Attachments tab and the View Attachment modal — React owns the viewer
    lifecycles in both. */
 function AttachmentList({ platform, channelId, message }: any) {
-    const [state, setState] = useState<any>(() => message.__attachmentsError
-        ? { status: 'error', error: message.__attachmentsError }
-        : message.__attachments
-            ? { status: 'ready', attachments: message.__attachments }
-            : { status: 'loading' });
+    const [fetched, setState] = useState<any>({ status: 'loading' });
+    // A retry can replace the attachment metadata while this tab stays mounted.
+    const state = message.__attachmentsLoading ? { status: 'loading' }
+        : message.__attachmentsError ? { status: 'error', error: message.__attachmentsError }
+        : message.__attachments ? { status: 'ready', attachments: message.__attachments } : fetched;
     useEffect(() => {
         if (message.__attachmentsError || message.__attachments) return undefined;
         let stale = false;
@@ -1641,6 +1809,12 @@ function DetailTabs({ defs, anchorType, onActiveStage, onStageMenu }: any) {
                 {defs.map((def: any, i: any) => (
                     <TabsPrimitive.Trigger key={def.label} value={String(i)}
                         onContextMenu={stageMenu(def)}
+                        onKeyDown={e => {
+                            if (def.contentType && menuKey(e.nativeEvent)) {
+                                e.preventDefault();
+                                onStageMenu(def, rowPoint(e.currentTarget));
+                            }
+                        }}
                         className={'tab' + (i === active ? ' active' : '')
                             + (anchorType && def.contentType === anchorType ? ' compare-anchor' : '')}>
                         {def.label}
@@ -1736,7 +1910,7 @@ function ConnectorTabs({ message, cm, channelId, channelName, platform, anchor, 
                                     <Icon name="popout" />Full Screen
                                 </button>
                             </div>
-                            <pre className="content-pre">{content}</pre>
+                            <pre className="content-pre" tabIndex={0} role="region" aria-label={label ?? 'Message error'}>{content}</pre>
                         </div>
                     ))}
                 </div>
@@ -1745,9 +1919,9 @@ function ConnectorTabs({ message, cm, channelId, channelName, platform, anchor, 
     }
 
     defs.push({ label: 'Mappings', node: <MappingsTable cm={cm} /> });
-    // Keep the tab visible on a failed attachment request so the failure cannot
-    // masquerade as a message with no attachments.
-    if (message.__attachmentsError || (message.__attachments && message.__attachments.length)) {
+    // Keep the tab through a failure and retry, including an empty response.
+    // Removing the active tab would leave its index without a matching trigger.
+    if (message.__attachmentsError || message.__attachmentsRetried || message.__attachments?.length) {
         defs.push({
             label: 'Attachments',
             node: (
@@ -1766,7 +1940,7 @@ function ConnectorTabs({ message, cm, channelId, channelName, platform, anchor, 
    connector tabs. The connector shown is chosen by selecting the source or
    destination row in the tree above, so the header is just the message label —
    no status pill or connector dropdown. */
-function DetailBody({ detail, channelId, channelName, channelNames, platform, anchor, onActiveStage, onStageMenu }: any) {
+function DetailBody({ detail, channelId, channelName, channelNames, platform, anchor, onActiveStage, onStageMenu, retry }: any) {
     if (detail.status === 'empty') {
         return <div className="text-text-faint flex-none py-[8px] px-3.5">Select a message to view its contents.</div>;
     }
@@ -1774,7 +1948,9 @@ function DetailBody({ detail, channelId, channelName, channelNames, platform, an
         return <div className="py-3 px-3.5"><Loading text="Loading message…" /></div>;
     }
     if (detail.status === 'error') {
-        return <div className="text-danger py-3 px-3.5" role="alert">{detail.error}</div>;
+        return <div className="text-danger py-3 px-3.5" role="alert">{detail.error}
+            {retry && <button type="button" className="btn btn-sm ml-2" onClick={retry}>Retry message</button>}
+        </div>;
     }
     const { message, metaDataId } = detail;
     const cms = connectorMessagesOf(message);
@@ -1786,7 +1962,8 @@ function DetailBody({ detail, channelId, channelName, channelNames, platform, an
             </>
         );
     }
-    const cm = cms.find(c => Number(c.metaDataId) === Number(metaDataId)) || cms[0];
+    const cm = cms.find(c => Number(c.metaDataId) === Number(metaDataId));
+    if (!cm) return null; // showDetail rejects missing connectors before publishing content.
     const chain = sourceChain(message, cm);
     return (
         <>
@@ -1848,7 +2025,7 @@ function openAdvancedSearch({ channelId, connectors, metaDataColumns, adv, onApp
     const connRows: any[] = [];
     const connTbody = h('tbody');
     for (const c of [...connectors, { metaDataId: null, name: 'Deleted Connectors' }]) {
-        const input = h('input', { type: 'checkbox', checked: isConnChecked(c.metaDataId) });
+        const input = h('input', { type: 'checkbox', 'aria-label': `Include ${c.name}`, checked: isConnChecked(c.metaDataId) });
         connRows.push({ key: c.metaDataId, input });
         connTbody.appendChild(h('tr',
             h('td', { class: 'w-[45px]' }, c.metaDataId === null ? '--' : String(c.metaDataId)),
@@ -1858,9 +2035,9 @@ function openAdvancedSearch({ channelId, connectors, metaDataColumns, adv, onApp
     const setAllConn = (v: any) => connRows.forEach(r => { r.input.checked = v; });
     const connBlock = h('div',
         h('div', { class: 'flex justify-end gap-2.5 mb-1.5' },
-            h('a', { class: 'link-btn', onClick: () => setAllConn(true) }, 'Select All'),
+            h('button', { type: 'button', class: 'link-btn', onClick: () => setAllConn(true) }, 'Select All'),
             h('span.text-text-faint', '|'),
-            h('a', { class: 'link-btn', onClick: () => setAllConn(false) }, 'Deselect All')),
+            h('button', { type: 'button', class: 'link-btn', onClick: () => setAllConn(false) }, 'Deselect All')),
         h('div.dt-wrap', { class: 'max-h-[135px] overflow-auto' },
             h('table.dt',
                 h('thead', h('tr', h('th', 'Id'), h('th', 'Current Connector Name'), h('th', 'Included'))),
@@ -1876,59 +2053,80 @@ function openAdvancedSearch({ channelId, connectors, metaDataColumns, adv, onApp
         serverId: h('input', { type: 'text', value: adv.serverId, class: 'flex-1' })
     };
     const lbl = (text: any) => h('label', { class: 'w-[99px] flex-none text-right text-text-dim' }, text);
-    const rangeRow = (label: any, a: any, b: any) => h('div', { class: 'flex items-center gap-2 mb-2' },
-        lbl(label), a, h('span.text-text-faint', '–'), b);
-    const singleRow = (label: any, el: any) => h('div', { class: 'flex items-center gap-2 mb-2' },
-        lbl(label), el);
+    const rangeRow = (label: string, a: HTMLElement, b: HTMLElement) => {
+        a.setAttribute('aria-label', 'Minimum ' + label.slice(0, -1));
+        b.setAttribute('aria-label', 'Maximum ' + label.slice(0, -1));
+        return h('div', { class: 'flex items-center gap-2 mb-2' }, lbl(label), a, h('span.text-text-faint', '–'), b);
+    };
+    const singleRow = (label: string, el: HTMLElement) => {
+        el.setAttribute('aria-label', label.slice(0, -1));
+        return h('div', { class: 'flex items-center gap-2 mb-2' }, lbl(label), el);
+    };
 
     const attachmentCheck = checkbox('Has Attachment', adv.attachment);
     const errorCheck = checkbox('Has Error', adv.error);
 
-    /* ---- selectable search tables with right-side New/Delete ---- */
-    function makeSelectableTable(head: any) {
+    /* ---- selectable search tables ---- */
+    function makeSelectableTable(head: string[], label: string) {
         const tbody = h('tbody');
         const rows: any[] = [];
         let selected: any = null;
-        const delBtn = h('button.btn', { disabled: true });
+        const newBtn = h('button.btn', { type: 'button' }, 'New');
+        const delBtn = h('button.btn.btn-sm', { type: 'button', disabled: true }, 'Delete') as HTMLButtonElement;
+        const actions = h('div', { class: 'flex flex-col gap-1.5' }, newBtn, delBtn);
+        // Put Delete immediately after the selected condition's fields. Tabbing
+        // to it must never require crossing (and selecting) another condition.
         const sel = (row: any) => {
+            if (row === selected) return;
+            selected?.tr.classList.remove('selected');
             selected = row;
-            tbody.querySelectorAll('tr').forEach(tr => tr.classList.remove('selected'));
-            if (row) row.tr.classList.add('selected');
-            (delBtn as any).disabled = !row;
+            row?.tr.classList.add('selected');
+            delBtn.disabled = !row;
+            delBtn.setAttribute('aria-description', row ? `Delete ${label} condition ${rows.indexOf(row) + 1}` : 'No condition selected');
+            (row?.action ?? actions).appendChild(delBtn);
         };
         delBtn.addEventListener('click', () => {
-            if (!selected) return;
             const i = rows.indexOf(selected);
+            if (i < 0) return;
+            const restore = selected.tr.contains(document.activeElement);
             selected.tr.remove();
             rows.splice(i, 1);
             sel(rows[Math.min(i, rows.length - 1)] ?? null);
+            if (restore) (selected?.tr.querySelector('select,input') ?? newBtn).focus();
         });
-        const el = (onNew: any) => h('div', { class: 'flex gap-2 items-start' },
-            h('div.dt-wrap', { class: 'flex-1 max-h-[135px] overflow-auto' },
-                h('table.dt', h('thead', h('tr', head.map((l: any) => h('th', l)))), tbody)),
-            h('div', { class: 'flex flex-col gap-1.5' },
-                h('button.btn', { onClick: onNew }, 'New'), delBtn));
-        delBtn.textContent = 'Delete';
-        return { tbody, rows, sel, el };
+        function append(row: any, ...cells: HTMLElement[]) {
+            row.action = h('td');
+            row.tr = h('tr', { onMousedown: () => sel(row), onFocusin: () => sel(row) }, ...cells, row.action);
+            rows.push(row);
+            tbody.appendChild(row.tr);
+            sel(row);
+        }
+        const el = (onNew: () => void) => {
+            newBtn.addEventListener('click', onNew);
+            return h('div', { class: 'flex gap-2 items-start' },
+                h('div.dt-wrap', { class: 'flex-1 max-h-[135px] overflow-auto' },
+                    h('table.dt', h('thead', h('tr', head.map(l => h('th', l)), h('th', { class: 'w-[81px]' }, 'Action'))), tbody)),
+                actions);
+        };
+        return { rows, append, el };
     }
 
     /* Content Searches — one repeatable query param per content type. */
-    const cs = makeSelectableTable(['Content Type', 'Contains']);
+    const cs = makeSelectableTable(['Content Type', 'Contains'], 'content search');
     function addContentSearchRow(type = 'rawContentSearch', text = '') {
         const row = {
             type: select(CONTENT_SEARCH_TYPES, type),
             text: h('input', { type: 'text', value: text, class: 'w-full' })
         };
-        (row as any).tr = h('tr', { onMousedown: () => cs.sel(row) }, h('td', row.type), h('td', row.text));
-        cs.rows.push(row);
-        cs.tbody.appendChild((row as any).tr);
-        cs.sel(row);
+        row.type.setAttribute('aria-label', 'Content type');
+        row.text.setAttribute('aria-label', 'Contains');
+        cs.append(row, h('td', row.type), h('td', row.text));
         return row;
     }
     adv.contentSearches.forEach((c: any) => addContentSearchRow(c.type, c.text));
 
     /* Custom Metadata searches — "COLUMN OPERATOR value" strings. */
-    const ms = makeSelectableTable(['Metadata', 'Operator', 'Value', 'Ignore Case']);
+    const ms = makeSelectableTable(['Metadata', 'Operator', 'Value', 'Ignore Case'], 'metadata search');
     function addMetaSearchRow(column?: any, operator = 'CONTAINS', value = '', ignoreCase = false, remembered = false) {
         const row = {
             remembered,
@@ -1939,12 +2137,12 @@ function openAdvancedSearch({ channelId, connectors, metaDataColumns, adv, onApp
             value: h('input', { type: 'text', value, class: 'w-full' }),
             ignoreCase: h('input', { type: 'checkbox', checked: ignoreCase, title: 'Ignore case' })
         };
-        (row as any).tr = h('tr', { onMousedown: () => ms.sel(row) },
+        row.column.setAttribute('aria-label', 'Metadata column');
+        row.operator.setAttribute('aria-label', 'Metadata operator');
+        row.value.setAttribute('aria-label', 'Metadata value');
+        ms.append(row,
             h('td', row.column), h('td', row.operator), h('td', row.value),
             h('td', { class: 'text-center w-[81px]' }, row.ignoreCase));
-        ms.rows.push(row);
-        ms.tbody.appendChild((row as any).tr);
-        ms.sel(row);
         return row;
     }
     if (adv.metaDataSearchRows !== null) {
@@ -2096,7 +2294,8 @@ function reprocessDialog({ channelId, target, connectors, notice, originalOnly, 
     const destRows = connectors.filter(c => c.metaDataId > 0).map(c => ({
         metaDataId: c.metaDataId, name: c.name,
         input: h('input', {
-            type: 'checkbox', checked: selectedMetaDataId === 0 || c.metaDataId === selectedMetaDataId,
+            type: 'checkbox', 'aria-label': `Include ${c.name || 'destination ' + c.metaDataId}`,
+            checked: selectedMetaDataId === 0 || c.metaDataId === selectedMetaDataId,
             onChange: () => { explicitlySelectedAll = false; }
         }) as HTMLInputElement
     }));
@@ -2108,13 +2307,13 @@ function reprocessDialog({ channelId, target, connectors, notice, originalOnly, 
 
     const destTable = destRows.length ? h('div',
         !originalOnly ? h('div', { class: 'flex justify-end gap-2.5 my-1 mx-0' },
-            h('a', { class: 'link-btn', onClick: () => setAll(true) }, 'Select All'),
+            h('button', { type: 'button', class: 'link-btn', onClick: () => setAll(true) }, 'Select All'),
             h('span.text-text-faint', '|'),
-            h('a', { class: 'link-btn', onClick: () => setAll(false) }, 'Deselect All')) : null,
+            h('button', { type: 'button', class: 'link-btn', onClick: () => setAll(false) }, 'Deselect All')) : null,
         h('div.dt-wrap', { class: 'max-h-[144px] overflow-auto' },
             h('table.dt',
                 h('thead', h('tr', h('th', 'Destination'), h('th', { class: 'w-[81px]' }, 'Included'))),
-                h('tbody', destRows.map(d => h('tr',
+                h('tbody', destRows.map(d => h('tr', { 'aria-label': d.name || `Destination ${d.metaDataId}` },
                     h('td', d.name || `Destination ${d.metaDataId}`),
                     h('td', { class: 'text-center' }, d.input))))))) : null;
 
@@ -2322,20 +2521,20 @@ function exportResultsDialog({ channelId, total, lastParams, assertCurrent = () 
         assertCurrent();
     };
 
-    const contentSel = select(EXPORT_CONTENT_OPTIONS, 'xml', { onChange: updateEnabled });
+    const contentSel = select(EXPORT_CONTENT_OPTIONS, 'xml', { 'aria-label': 'Content', onChange: updateEnabled });
     const encryptCheck = checkbox('Encrypt', false);
     const attachCheck = checkbox('Include Attachments', false);
-    const compressionSel = select([{ value: 'none', label: 'None' }, { value: 'zip', label: 'Zip' }], 'none', { onChange: updateEnabled });
+    const compressionSel = select([{ value: 'none', label: 'None' }, { value: 'zip', label: 'Zip' }], 'none', { 'aria-label': 'Compression', onChange: updateEnabled });
 
     const radio = (name: any, checked?: any) => h('input', { type: 'radio', name, checked: checked || null, onChange: updateEnabled });
     const radioLabel = (input: any, text: any) => h('label', { class: 'inline-flex items-center gap-1 cursor-pointer' }, input, text);
     const pwYes = radio('exp-pw'); const pwNo = radio('exp-pw', true);
-    const algoSel = select(ENCRYPTION_ALGORITHMS, 'AES128');
+    const algoSel = select(ENCRYPTION_ALGORITHMS, 'AES128', { 'aria-label': 'Encryption algorithm' });
     const pwInput = h('input', { type: 'password', placeholder: 'Password', class: 'w-full' });
     const toServer = radio('exp-to'); const toComputer = radio('exp-to', true);
 
-    const rootInput = h('input', { type: 'text', placeholder: '/path/accessible/by/server', class: 'flex-1' });
-    const patternInput = h('textarea', { rows: '3', class: 'w-full font-[family-name:var(--mono)] resize-y' });
+    const rootInput = h('input', { type: 'text', 'aria-label': 'Root Path', placeholder: '/path/accessible/by/server', class: 'flex-1' });
+    const patternInput = h('textarea', { rows: '3', 'aria-label': 'File Pattern', class: 'w-full font-[family-name:var(--mono)] resize-y' });
     (patternInput as any).value = DEFAULT_FILE_PATTERN;
 
     const insertToken = (token: any) => {
@@ -2346,12 +2545,14 @@ function exportResultsDialog({ channelId, total, lastParams, assertCurrent = () 
         patternInput.focus(); (patternInput as any).setSelectionRange(p, p);
     };
     const varList = h('div.tree', { class: 'max-h-[135px] overflow-auto border border-[var(--border)] rounded-[4px] p-1' },
-        FILE_PATTERN_VARS.map(([label, token]) => h('div.tree-node', {
+        FILE_PATTERN_VARS.map(([label, token]) => h('button.tree-node', {
+            type: 'button',
             title: `Insert ${token}`, draggable: 'true', class: 'cursor-grab',
             onClick: () => insertToken(token),
             onDragstart: (e: any) => { e.dataTransfer.setData('text/plain', token); e.dataTransfer.effectAllowed = 'copy'; }
         }, label)));
 
+    const unbindVariables = actionList(varList);
     const status = h('div.text-text-faint', `${fmtNumber(total)} message(s) match the current search.${metadataScope(lastParams)}`);
     const fill = h('div.progress-fill', { class: 'w-[0%]' });
     // A progressbar, not an anonymous div: an export of tens of thousands of
@@ -2394,7 +2595,7 @@ function exportResultsDialog({ channelId, total, lastParams, assertCurrent = () 
     const dlg = modal({
         title: 'Export Results',
         size: 'wide',
-        onClose: () => { aborted = true; },
+        onClose: () => { aborted = true; unbindVariables(); },
         body: h('div', { class: 'flex flex-wrap gap-[16px]' },
             h('div', { class: 'flex-1 min-w-[234px] flex flex-col gap-2' }, grid, status, barWrap),
             h('div', { class: 'w-full sm:w-[180px] min-w-0 flex flex-col' },
@@ -2631,7 +2832,11 @@ export function MessagesView({ params, query }: any) {
     // Latest selection mirror: async detail loads guard against a stale row, and
     // task-pane buttons resolve their target at execution time.
     const selectedRef = useRef<any>(null);
+    const selectionMenu = useRef<HTMLElement | null>(null);
+    const cancelPendingDetail = useRef<(() => void) | null>(null);
     const reprocessGenRef = useRef(0);
+    const pendingEdits = useRef(new Set<string>());
+    const pendingRemovals = useRef(new Set<string>());
     const [removingMessages, setRemovingMessages] = useState(0);
     const textSearchColumnsRef = useRef<string[]>([]);
     const phiEnabledRef = useRef(false);
@@ -2697,6 +2902,7 @@ export function MessagesView({ params, query }: any) {
        unmounts it and releases the content it holds. */
     const [anchor, setAnchor] = useState<any>(() => getAnchor());
     const [comparePair, setComparePair] = useState<any>(null);
+    const stageRequest = useRef(0);
     useEffect(() => on('compare:changed', () => setAnchor(getAnchor())), []);
     // The stage currently on screen in the detail pane, as a reference — what the
     // task-rail buttons act on. Mirrored into a ref for handlers that outlive the
@@ -2888,6 +3094,7 @@ export function MessagesView({ params, query }: any) {
     const searchWarningRef = useRef<AbortController | null>(null);
 
     async function runSearch(resetOffset: any, { automatic = false, refresh = false, offset = offsetRef.current, afterWrite = false }: any = {}) {
+        if (!channelId) return;
         // Swing accepts a three-digit page size, applied only on a new search.
         // Validate before invalidating the active search or requesting metadata.
         const dateParams = resetOffset ? calendarRange(dates) : {};
@@ -3043,10 +3250,8 @@ export function MessagesView({ params, query }: any) {
             totalRef.current = candidate.total;
             lastParamsRef.current = candidate.params;
             setSearchSummary(candidate.summary);
-            selectedRef.current = null;
-            setSelected(null);
-            setDetail({ status: 'empty' });
-            onActiveStage(null);
+            const previous = selectedRef.current;
+            clearSelection();
             // Destinations expanded by default, matching the Swing browser.
             const exp = new Set();
             for (const m of list) {
@@ -3056,6 +3261,12 @@ export function MessagesView({ params, query }: any) {
             setAllExpanded(true);
             setMessages(list);
             setPager({ offset: offsetRef.current, shown: list.length, total: totalRef.current, hasNext });
+            if (previous && repeatRefresh) {
+                const retained = list.find(m => String(m.messageId) === String(previous.m.messageId));
+                if (retained && connectorMessageOf(retained, previous.metaDataId)) {
+                    selectMessage(retained, previous.metaDataId, 'keyboard');
+                }
+            }
             const targetId = pendingTargetRef.current;
             if (targetId) {
                 const target = list.find(m => String(m.messageId) === targetId && String(m.channelId) === String(channelId));
@@ -3126,7 +3337,34 @@ export function MessagesView({ params, query }: any) {
 
     /* ---- selection + detail ---- */
 
-    function selectMessage(m: any, metaDataId: any) {
+    function invalidateSelection() {
+        cancelPendingDetail.current?.();
+        // A pending refresh may remove or replace this exact row while the
+        // menu is open. Invalidate its children and bulk commands together.
+        if (selectionMenu.current?.isConnected) closeContextMenu();
+        selectionMenu.current = null;
+    }
+
+    function clearSelection() {
+        invalidateSelection();
+        selectedRef.current = null;
+        setSelected(null);
+        setDetail({ status: 'empty' });
+        onActiveStage(null);
+    }
+
+    function selectMessage(m: any, metaDataId: number, source: 'pointer' | 'move' | 'keyboard' = 'pointer', retry = false) {
+        const previous = selectedRef.current;
+        // Reopening the same row's pointer menu must not invalidate a pending
+        // Edit and Send while its duplicate invocation is suppressed.
+        if (previous?.m === m && previous.metaDataId === metaDataId && detailRef.current.status !== 'error'
+            && (source !== 'pointer' || pendingEdits.current.has(`${m.messageId}:${metaDataId}`))) {
+            if (retry && detailRef.current.message?.__attachmentsError && !previous.retryingAttachments) {
+                void retryAttachments(previous, detailRef.current);
+            }
+            return;
+        }
+        invalidateSelection();
         selectedRef.current = { m, metaDataId };
         setSelected({ m, metaDataId });
         // The detail pane is about to change what it's showing; the compare tasks
@@ -3137,10 +3375,30 @@ export function MessagesView({ params, query }: any) {
         // there's no connector in context, so show nothing rather than fetching
         // the full message and rendering its source — matching the Swing browser.
         if (Number(metaDataId) === 0 && !sourceOf(m)) setDetail({ status: 'empty' });
-        else selectedRef.current.detail = showDetail(m, metaDataId);
+        else selectedRef.current.detail = showDetail(m, metaDataId, source);
     }
 
-    async function showDetail(row: any, metaDataId: any) {
+    // Keep loaded content and its PHI audit intact. Only the attachment list failed.
+    async function retryAttachments(selection: any, previous: any) {
+        let assertSession: () => void;
+        try { assertSession = captureEngineSession(); } catch { return; }
+        selection.retryingAttachments = true;
+        const message = { ...previous.message };
+        setDetail({ ...previous, message: { ...message, __attachmentsLoading: true } });
+        try {
+            message.__attachments = await api.messages.attachments(channelId, selection.m.messageId);
+            message.__attachmentsRetried = true;
+            delete message.__attachmentsError;
+        } catch (e: any) {
+            message.__attachmentsError = String(e.message || e);
+        } finally {
+            selection.retryingAttachments = false;
+        }
+        try { assertSession(); } catch { return; }
+        if (selectedRef.current === selection) setDetail({ ...previous, message });
+    }
+
+    async function showDetail(row: any, metaDataId: number, source: 'pointer' | 'move' | 'keyboard') {
         let assertSession: () => void;
         try { assertSession = captureEngineSession(); } catch { return; }
         // The selection object is unique per click: A -> B -> A must not let
@@ -3151,13 +3409,27 @@ export function MessagesView({ params, query }: any) {
             try { assertSession(); } catch { return false; }
             return selectedRef.current === selection;
         };
+        // Keep selection and the loading state immediate. Coalesce held arrows
+        // before hitting detail, attachments and the engine's PHI audit endpoint.
+        // Resolve cancelled waits so a dependent Send/Reprocess can also exit.
+        if (source === 'move') {
+            await new Promise<void>(resolve => {
+                const done = () => { cancelPendingDetail.current = null; resolve(); };
+                const timer = window.setTimeout(done, 75);
+                cancelPendingDetail.current = () => { window.clearTimeout(timer); done(); };
+            });
+            if (!isCurrentSelection()) return;
+        }
         let message: any;
         try {
             message = await loadMessageDetail(channelId, row.messageId);
+            if (!connectorMessageOf(message, metaDataId)) {
+                throw new Error(`Connector ${metaDataId} is unavailable for message ${row.messageId}.`);
+            }
         } catch (e: any) {
             if (!isCurrentSelection()) return;
             const error = `Failed to load message content: ${e.message || e}`;
-            toast(error, 'error');
+            if (source === 'pointer') toast(error, 'error');
             setDetail({ status: 'error', error });
             return;
         }
@@ -3169,7 +3441,7 @@ export function MessagesView({ params, query }: any) {
             if (!isCurrentSelection()) return;
             message.__attachments = [];
             message.__attachmentsError = String(e.message || e);
-            toast(`Failed to load attachments: ${e.message || e}`, 'error');
+            if (source === 'pointer') toast(`Failed to load attachments: ${e.message || e}`, 'error');
         }
         if (!isCurrentSelection()) return;
         setDetail({ status: 'ready', message, metaDataId });
@@ -3200,6 +3472,7 @@ export function MessagesView({ params, query }: any) {
 
     function toggleAll() {
         const next = !allExpanded;
+        if (!next && selectedRef.current?.metaDataId > 0) clearSelection();
         setAllExpanded(next);
         const exp = new Set();
         if (next) for (const m of messages) {
@@ -3208,18 +3481,19 @@ export function MessagesView({ params, query }: any) {
         setExpandedIds(exp);
     }
 
-    function openColumnMenu(e: any) {
-        e.preventDefault();
-        const items = allCols.map(c => ({
+    function openColumnMenu(e: { clientX: number; clientY: number }, actions: MenuEntry[] = []) {
+        const items: MenuEntry[] = allCols.map(c => ({
             label: (isVisible(c, columnVis) ? '✓  ' : '    ') + c.label,
+            disabled: visibleCols.length <= 1 && isVisible(c, columnVis),
             onClick: () => setColumnVis((vis: any) => {
                 const next = { ...vis, [c.key]: !isVisible(c, vis) };
                 saveColumnVis(next);
                 return next;
             })
         }));
-        (items as any).push('-', { label: 'Restore Default', onClick: () => { saveColumnVis({}); setColumnVis({}); } });
-        contextMenu(e.clientX, e.clientY, items as any);
+        if (actions.length) items.push('-', ...actions);
+        items.push('-', { label: 'Restore Default', onClick: () => { saveColumnVis({}); setColumnVis({}); } });
+        contextMenu(e.clientX, e.clientY, items);
     }
 
     /* ---- compare ------------------------------------------------------------
@@ -3240,6 +3514,7 @@ export function MessagesView({ params, query }: any) {
     }
 
     function takeAnchor(ref: any) {
+        ++stageRequest.current;
         selectForCompare(ref);
     }
 
@@ -3249,6 +3524,7 @@ export function MessagesView({ params, query }: any) {
        of the row the user was aiming at and have to be dismissed before they
        could correct themselves. Engine failures below still use toast(). */
     function offerCandidate(ref: any) {
+        ++stageRequest.current;
         const result = proposeCompare(ref);
         if (result === 'none') { cornerToast('Select content for compare first', 'warn'); return; }
         // Diffing content against itself is never the question being asked, so
@@ -3264,6 +3540,9 @@ export function MessagesView({ params, query }: any) {
         const left = getAnchor();
         const right = getPending();
         if (!left || !right) return;
+        // The confirmation is removed before the diff can close. Return to
+        // the original stage, row or task instead of its Compare button.
+        const restoreFocus = rememberOpener();
         let confirmed = false;
         const sideRow = (side: any, ref: any, tone: any) => h('div.compare-confirm-row',
             h('span', { class: 'tag ' + tone }, side),
@@ -3292,7 +3571,7 @@ export function MessagesView({ params, query }: any) {
                     label: 'Compare', primary: true, onClick: () => {
                         confirmed = true;
                         const pair = confirmCompare();
-                        if (pair) setComparePair(pair);
+                        if (pair) setComparePair({ ...pair, restoreFocus });
                     }
                 }
             ]
@@ -3303,13 +3582,29 @@ export function MessagesView({ params, query }: any) {
        cached — the message may have been reprocessed or pruned since it was
        listed, and the engine re-checks authorization on every read. */
     async function pickRowStage(row: any, metaDataId: any, contentType: any, mode: any) {
+        // The menu closes before this fetch completes. Moving to a different
+        // connector or making a newer choice must supersede this one.
+        const selection = selectedRef.current;
+        if (selection?.m !== row || selection.metaDataId !== metaDataId) return;
+        let assertSession: () => void;
+        try { assertSession = captureEngineSession(); } catch { return; }
+        const generation = ++stageRequest.current;
+        const previousAnchor = getAnchor();
+        const current = () => {
+            try { assertSession(); } catch { return false; }
+            return viewMounted.current && generation === stageRequest.current &&
+                selectedRef.current === selection && previousAnchor === getAnchor() &&
+                platform.checkTask('message', mode === 'select' ? 'doSelectForCompare' : 'doCompareWithSelection');
+        };
+        if (!current()) return;
         let message;
         try {
             message = await api.messages.get(channelId, row.messageId);
         } catch (e: any) {
-            toast(`Failed to load message content: ${e.message}`, 'error');
+            if (current()) toast(`Failed to load message content: ${e.message}`, 'error');
             return;
         }
+        if (!current()) return;
         const cm = connectorMessagesOf(message).find(c => Number(c.metaDataId) === Number(metaDataId));
         if (!cm) { cornerToast(`Connector ${metaDataId} is no longer part of message ${row.messageId}`, 'warn'); return; }
         if (!storedContentTypes(cm).includes(contentType)) {
@@ -3339,8 +3634,8 @@ export function MessagesView({ params, query }: any) {
 
     /* Tab-context capture: the reference is for exactly what is on screen. */
     function stageContextMenu(ref: any, e: any) {
-        e.preventDefault();
-        contextMenu(e.clientX, e.clientY, [
+        e.preventDefault?.();
+        selectionMenu.current = contextMenu(e.clientX, e.clientY, [
             { header: true, label: 'Compare', sub: `${ref.connectorName} · ${stageLabel(ref.contentType)}` },
             {
                 label: 'Select for Compare', icon: 'compare', task: 'doSelectForCompare', group: 'message',
@@ -3379,7 +3674,10 @@ export function MessagesView({ params, query }: any) {
             .filter((a: any) => (a.isEnabled ? a.isEnabled(ctx) : true))
             .map((a: any): any => ({
                 id: a.id || a.label, label: a.label, icon: a.icon, task: a.task, group: a.group || 'message',
-                onClick: () => a.onInvoke(m, ctx)
+                onClick: () => {
+                    const selection = selectedRef.current;
+                    if (selection?.m === m && selection.metaDataId === id && (!a.isEnabled || a.isEnabled(ctx))) a.onInvoke(m, ctx);
+                }
             }));
     }
 
@@ -3387,14 +3685,17 @@ export function MessagesView({ params, query }: any) {
     // the full Message Tasks list). Per-message items take this row explicitly —
     // the menu outlives the render that opened it, so it never reads selection
     // state that may have moved on.
-    function messageRowMenu(m: any, metaDataId: any, e: any) {
-        e.preventDefault();
-        selectMessage(m, metaDataId);
+    function messageRowMenu(m: any, metaDataId: number, e: { clientX: number; clientY: number }, keyboard = false) {
+        selectMessage(m, metaDataId, keyboard ? 'keyboard' : 'pointer');
         const selection = selectedRef.current;
         const pluginItems = messageActionItems(m, metaDataId);
-        contextMenu(e.clientX, e.clientY, [
+        selectionMenu.current = contextMenu(e.clientX, e.clientY, [
             { label: 'Refresh', icon: 'refresh', task: 'doRefreshMessages', group: 'message', onClick: () => searchRef.current(true, { refresh: true }) },
             { label: 'Send Message', icon: 'send', task: 'doSendMessage', group: 'message', onClick: () => sendMessageTask() },
+            ...(connectorMessageOf(m, metaDataId) ? [
+                { label: 'Edit and Send Message…', icon: 'edit', task: 'doSendMessage', group: 'message',
+                    disabled: pendingEdits.current.has(`${m.messageId}:${metaDataId}`), onClick: () => openMessageRow(m, metaDataId) }
+            ] : []),
             '-',
             { label: 'Import Messages', icon: 'import', task: 'doImportMessages', group: 'message', onClick: () => importMessagesTask() },
             { label: 'Export Results', icon: 'export', task: 'doExportMessages', group: 'message', onClick: () => exportResultsTask() },
@@ -3416,7 +3717,8 @@ export function MessagesView({ params, query }: any) {
             ...(pluginItems.length ? ['-', ...pluginItems] : []),
             '-',
             ...(connectorMessageOf(m, metaDataId) ? [
-                { label: 'Remove Message', icon: 'trash', danger: true, task: 'doRemoveMessage', group: 'message', onClick: () => removeMessageTask({ m, metaDataId }) }
+                { label: 'Remove Message', icon: 'trash', danger: true, task: 'doRemoveMessage', group: 'message',
+                    disabled: pendingRemovals.current.has(`${m.messageId}:${metaDataId}`), onClick: () => removeMessageTask({ m, metaDataId }) }
             ] : []),
             { label: 'Remove Results', icon: 'trash', danger: true, task: 'doRemoveFilteredMessages', group: 'message', onClick: () => removeResultsTask() },
             { label: 'Remove All Messages', icon: 'trash', danger: true, task: 'doRemoveAllMessages', group: 'message', onClick: () => removeAllTask() }
@@ -3427,10 +3729,22 @@ export function MessagesView({ params, query }: any) {
 
     async function openMessageRow(row: any, metaDataId: number) {
         const selection = selectedRef.current;
+        const key = `${row.messageId}:${metaDataId}`;
         if (selection?.m !== row || selection.metaDataId !== metaDataId || !selection.detail
-            || !platform.checkTask('message', 'doSendMessage')) return;
+            || pendingEdits.current.has(key) || !platform.checkTask('message', 'doSendMessage')) return;
         let assertSession: () => void;
         try { assertSession = captureEngineSession(); } catch { return; }
+        // Shared by double-click and the row menu. The view owns one channel.
+        pendingEdits.current.add(key);
+        try {
+            await editAndSend(selection, assertSession);
+        } finally {
+            pendingEdits.current.delete(key);
+        }
+    }
+
+    async function editAndSend(selection: any, assertSession: () => void) {
+        const { metaDataId } = selection;
         const message = await selection.detail;
         const assertCurrent = () => {
             assertSession();
@@ -3522,12 +3836,16 @@ export function MessagesView({ params, query }: any) {
         }
     }
 
-    async function removeMessageTask(selection = selectedRef.current) {
+    async function removeMessageTask(selection = selectedRef.current, opener?: HTMLButtonElement) {
         if (!selection) { toast('Select a message first', 'warn'); return; }
         // Capture the row and connector before confirmation; later selection
         // changes must not broaden a destination removal to the whole message.
         const { messageId } = selection.m;
         const metaDataId = Number(selection.metaDataId);
+        const key = `${messageId}:${metaDataId}`;
+        const available = () => viewMounted.current && !pendingRemovals.current.has(key)
+            && platform.checkTask('message', 'doRemoveMessage');
+        if (!available()) return;
         const connector = connectorMessageOf(selection.m, metaDataId);
         // Swing's synthetic parent is inactive when no source connector is in
         // the result. It cannot be removed, even if its message ID is visible.
@@ -3540,18 +3858,30 @@ export function MessagesView({ params, query }: any) {
         // Swing always confirms a single removal; the preference controls the
         // extra warnings for operations over the whole filtered result set.
         if (!await confirmDialog('Remove message', `Permanently remove ${target} from ${describeTargets('channel', [{ id: channelId, name: channelName }])}? The channel must be stopped for an unfinished message to be removed. WARNING: Removing a Source message will remove all of its destinations. This cannot be undone.`, { danger: true, okLabel: 'Remove' })) return;
+        if (!available()) return;
         let submitted = false;
         try {
             assertSession();
             submitted = true;
+            pendingRemovals.current.add(key);
             setRemovingMessages(count => count + 1);
+            // The task button becomes disabled before the confirmation can return
+            // focus. Let the results table recover its own successor on refresh.
+            if (opener) requestAnimationFrame(() => {
+                if (!viewMounted.current || (document.activeElement !== document.body && document.activeElement !== opener)
+                    || document.querySelector('[role="dialog"][data-state="open"],[role="menu"][data-state="open"]')) return;
+                focusRow(resultsRef.current?.querySelector('tbody tr[tabindex="0"],.dt-empty[tabindex]') ?? null);
+            });
             await api.messages.remove(channelId, messageId, metaDataId);
             assertSession();
         } catch (e: any) {
             try { assertSession(); } catch { return; }
             toast(`Remove failed: ${e.message}`, 'error');
         } finally {
-            if (submitted) setRemovingMessages(count => count - 1);
+            if (submitted) {
+                pendingRemovals.current.delete(key);
+                setRemovingMessages(count => count - 1);
+            }
         }
         try { assertSession(); } catch { return; }
         // Swing refreshes when its worker completes, including after a failed
@@ -3816,6 +4146,7 @@ export function MessagesView({ params, query }: any) {
             ++metaDataLoadGenRef.current;
             metaDataLoadRef.current = null;
             searchRef.current = () => {};
+            cancelPendingDetail.current?.();
             selectedRef.current = null;
             resultRef.current = null;
             closeStatusMenu();
@@ -3826,6 +4157,13 @@ export function MessagesView({ params, query }: any) {
 
     /* ---- render ---- */
 
+    useShortcut('search', () => { setFiltersOpen(false); return runSearch(true); }, !!channelId && !searching);
+    const enterSearch = (e: React.KeyboardEvent) => {
+        if (!channelId || e.key !== 'Enter' || e.shiftKey || e.defaultPrevented || !rowKeyAllowed(e.nativeEvent)) return;
+        e.preventDefault();
+        runSearch(true);
+    };
+    const resultsRef = useRef<HTMLDivElement>(null);
     const statusLabel = statusSel.size === 0 ? 'Any'
         : statusSel.size === 1 ? [...statusSel][0]
             : `${statusSel.size} selected`;
@@ -3874,7 +4212,7 @@ export function MessagesView({ params, query }: any) {
                             <Field label="Status">
                                 <DropdownMenu.Root open={statusMenuOpen} onOpenChange={setStatusMenuOpen}>
                                     <DropdownMenu.Trigger asChild>
-                                        <button type="button" className="btn justify-between min-w-[119px] font-normal">
+                                        <button type="button" aria-label={`${statusLabel} status`} className="btn justify-between min-w-[119px] font-normal">
                                             <span className="truncate">{statusLabel as any}</span>
                                             <span className="text-text-faint ml-2" aria-hidden="true">▾</span>
                                         </button>
@@ -3917,9 +4255,9 @@ export function MessagesView({ params, query }: any) {
                                     <input type="checkbox" disabled={!regexSupported} checked={textRegex} onChange={(e: any) => setTextRegex(e.target.checked)} />
                                     Regex
                                 </label>
-                                <input type="text" placeholder="Search message content…" title="Search message content and custom STRING metadata" className="w-[198px]"
+                                <input type="text" aria-label="Text Search" placeholder="Search message content…" title="Search message content and custom STRING metadata" className="w-[198px]"
                                     value={textSearch} onChange={(e: any) => setTextSearch(e.target.value)}
-                                    onKeyDown={(e: any) => { if (e.key === 'Enter') { e.preventDefault(); runSearch(true); } }} />
+                                    onKeyDown={enterSearch} />
                             </div>
                             <Field label="Connector">
                                 <select aria-label="Connector" value={connectorVal} title={describeConnectors()}
@@ -3937,16 +4275,16 @@ export function MessagesView({ params, query }: any) {
                                 <input type="number" min="1" max="999" step="1" aria-label="Page Size"
                                     className="w-[74px]" title="Changes take effect on a new search."
                                     value={pageSize} onChange={(e: any) => setPageSize(e.target.value)}
-                                    onKeyDown={(e: any) => { if (e.key === 'Enter') { e.preventDefault(); runSearch(true); } }} />
+                                    onKeyDown={enterSearch} />
                             </Field>
-                            <button className="btn btn-primary" aria-busy={searching} onClick={() => runSearch(true)}>
+                            <button className="btn btn-primary" aria-busy={searching} disabled={!channelId} onClick={() => runSearch(true)}>
                                 {searching ? <span className="spinner msg-search-spinner" aria-hidden="true" /> : <Icon name="search" />}Search
                             </button>
                             <button className="btn" onClick={resetSearch}>Reset</button>
                             {/* The Advanced… button carries a dot whenever any advanced
                                 criterion is staged. Applying advanced criteria does NOT
                                 auto-search — the user runs it with Search (Swing parity). */}
-                            <button className="btn" onClick={openAdvanced} disabled={!metaDataReady}
+                            <button className="btn" onClick={openAdvanced} disabled={!channelId || !metaDataReady}
                                 title={!metaDataReady
                                     ? (metaDataError ? 'Press Search to retry loading channel metadata' : 'Loading channel metadata…')
                                     : advOn ? 'Advanced filter applied — press Search to run it' : undefined}>
@@ -3972,7 +4310,9 @@ export function MessagesView({ params, query }: any) {
                         <TaskButton label="Export Results" icon="export" task="doExportMessages" disabled={emptyConnectorSelection} onClick={exportResultsTask} />
                         <TaskButton label="Remove All Messages" icon="trash" danger task="doRemoveAllMessages" onClick={removeAllTask} />
                         <TaskButton label="Remove Results" icon="trash" danger task="doRemoveFilteredMessages" disabled={emptyConnectorSelection} onClick={removeResultsTask} />
-                        {canRemoveSelected && <TaskButton label="Remove Message" icon="trash" danger task="doRemoveMessage" onClick={() => removeMessageTask()} />}
+                        {canRemoveSelected && <TaskButton label="Remove Message" icon="trash" danger task="doRemoveMessage"
+                            disabled={pendingRemovals.current.has(`${selected.m.messageId}:${selected.metaDataId}`)}
+                            onClick={(event: React.MouseEvent<HTMLButtonElement>) => removeMessageTask(selectedRef.current, event.currentTarget)} />}
                         {removingMessages > 0 && <div role="status" className="text-text-dim">Removing message...</div>}
                         <TaskButton label="Reprocess Results" icon="transform" task="doReprocessFilteredMessages" disabled={emptyConnectorSelection} onClick={reprocessResultsTask} />
                         {hasSel && <TaskButton label="Reprocess Message" icon="transform" task="doReprocessMessage" onClick={() => reprocessTask()} />}
@@ -4001,7 +4341,7 @@ export function MessagesView({ params, query }: any) {
                 {/* Wide: the "Search Criteria" heading is a real disclosure over the
                     inline criteria. Narrow: the same criteria move behind the Filters
                     button, where Radix owns Escape, outside-click and focus return. */}
-                <div ref={criteriaPanelRef} className="panel filter-collapse flex-none mx-[13px] mt-3 mb-3">
+                <div ref={criteriaPanelRef} data-region="filter" className="panel filter-collapse flex-none mx-[13px] mt-3 mb-3">
                     {narrowCriteria ? (
                         <div className="panel-header flex flex-wrap items-center gap-2">
                             <span className="criteria-heading inline-flex items-center gap-1.5">Search Criteria</span>
@@ -4013,7 +4353,7 @@ export function MessagesView({ params, query }: any) {
                                     </button>
                                 </Popover.Trigger>
                                 <Popover.Portal>
-                                    <Popover.Content className="panel-body filter-popover filter-popover-pop"
+                                    <Popover.Content aria-label="Message filters" className="panel-body filter-popover filter-popover-pop"
                                         align="start" sideOffset={6} collisionPadding={12}>
                                         {criteria}
                                     </Popover.Content>
@@ -4041,7 +4381,7 @@ export function MessagesView({ params, query }: any) {
                     )}
                 </div>
 
-                <div role="region" aria-label="Message results" aria-busy={searching}
+                <div ref={resultsRef} data-region="results" role="region" aria-label="Message results" aria-busy={searching}
                     className="flex-1 min-h-28 flex flex-col overflow-hidden oie-tablecard px-[13px] pt-3 pb-3">
                     {!channelId ? (
                         <div className="dt-empty">
@@ -4050,6 +4390,7 @@ export function MessagesView({ params, query }: any) {
                         </div>
                     ) : (
                     <ResultsTable
+                        focusScope={targetMessageId ? undefined : `messages:${channelId}`}
                         cols={visibleCols} mgr={mgr} rows={sortedMessages} loading={searching}
                         emptyText={searchError ? 'Search did not complete.' : pager.shown == null ? 'Run a search to find messages.'
                             : pager.offset > 0 ? 'No messages on this page' : 'No messages found'}
@@ -4060,11 +4401,15 @@ export function MessagesView({ params, query }: any) {
                         sortKey={sort.key} sortDir={sort.dir}
                         onSort={(key: any) => setSort((s: any) => s.key === key ? { key, dir: -s.dir } : { key, dir: 1 })}
                         onToggleAll={toggleAll}
-                        onToggleRow={(id: any) => setExpandedIds(prev => {
-                            const next = new Set(prev);
+                        onToggleRow={(id: string) => {
+                            const current = selectedRef.current;
+                            if (expandedIds.has(id) && current?.metaDataId > 0 && String(current.m.messageId) === id) clearSelection();
+                            const next = new Set(expandedIds);
                             next.has(id) ? next.delete(id) : next.add(id);
-                            return next;
-                        })}
+                            setExpandedIds(next);
+                            setAllExpanded(messages.every(m => next.has(String(m.messageId))
+                                || !connectorMessagesOf(m).some(cm => Number(cm.metaDataId) > 0)));
+                        }}
                         onSelect={selectMessage}
                         onOpen={openMessageRow}
                         onRowMenu={messageRowMenu}
@@ -4094,9 +4439,19 @@ export function MessagesView({ params, query }: any) {
                     <button className="btn" disabled={searching || pager.shown == null || pager.total != null || countBusy} onClick={doCount}>Count</button>
                 </div>
 
-                <div className="split-handle mx-[13px]" data-orient="v" data-resize="next" />
-                <div className="shrink! h-[38%] min-h-12 overflow-hidden flex flex-col panel mx-[13px] mb-3">
+                <div {...splitter('Message details', 'horizontal')} className="split-handle mx-[13px]" data-orient="v" data-resize="next" />
+                <div data-region="detail" role="region" aria-label="Message details"
+                    className="shrink! h-[38%] min-h-12 overflow-hidden flex flex-col panel mx-[13px] mb-3">
+                    <span className="sr-only" role="status">{selected
+                        ? `Selected message ${selected.m.messageId}, connector ${selected.metaDataId}. ${detail.status === 'ready' ? 'Details loaded.' : ''}`
+                        : 'No message selected'}</span>
                     <DetailBody detail={detail} channelId={channelId} channelName={channelName} channelNames={channelNames} platform={platform}
+                        retry={selected ? () => {
+                            const current = selectedRef.current;
+                            if (!current || current.m !== selected.m || current.metaDataId !== selected.metaDataId) return;
+                            focusRow(resultsRef.current?.querySelector('tbody tr[aria-selected="true"]') ?? null);
+                            selectMessage(current.m, current.metaDataId, 'keyboard');
+                        } : undefined}
                         anchor={anchor} onActiveStage={onActiveStage} onStageMenu={stageContextMenu} />
                 </div>
             </div>

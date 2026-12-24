@@ -1,3 +1,5 @@
+import { splitter } from '../../core/resize.js';
+import { rowKeyAllowed } from '../../core/row-navigation.js';
 import { describeTargets } from '../action-targets.js';
 /*
  * Dashboard — live channel status board with the classic Administrator layout,
@@ -34,7 +36,7 @@ import * as Tabs from '@radix-ui/react-tabs';   // shadcn/Radix dock tabs
 import * as Popover from '@radix-ui/react-popover';
 import {
     lsGet, lsSet, loadViewMode, saveViewMode, loadTagMode, saveTagMode,
-    VIEW_MODE_OPTIONS, TAG_MODE_OPTIONS, tagRgb, tagPillStyle, tagIcon
+    VIEW_MODE_OPTIONS, TAG_MODE_OPTIONS, tagRgb, tagPillStyle, tagIcon, channelSelection, useDashboardActions
 } from './channel-display.jsx';
 import { CardsView } from './cards.jsx';
 import { runLifecycle } from './channel-lifecycle.js';
@@ -68,6 +70,7 @@ async function openSendMessageDialog(platform: any, channelId: any, onSent: any)
    nav item; the remembered `dashboardView` preference picks which renders, and
    each view's rail has a toggle (persisted) to switch. */
 export function DashboardHost() {
+    const control = useDashboardActions();
     const [view, setView] = useState(() => (getPref('dashboardView') === 'cards' ? 'cards' : 'classic'));
     const toggle = () => setView((v: any) => {
         const next = v === 'cards' ? 'classic' : 'cards';
@@ -75,8 +78,8 @@ export function DashboardHost() {
         return next;
     });
     return view === 'cards'
-        ? <CardsView onToggleView={toggle} />
-        : <DashboardView onToggleView={toggle} />;
+        ? <CardsView control={control.channels} onToggleView={toggle} />
+        : <DashboardView control={control} onToggleView={toggle} />;
 }
 
 // Stable empty fallbacks while the queries load (stable identities keep the
@@ -250,7 +253,8 @@ function DashFilterBar({
         inputRef.current?.focus();
     };
 
-    const onKeyDown = (e: any) => {
+    const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+        if (!rowKeyAllowed(e.nativeEvent) || e.shiftKey) return;
         const open = taOpen && taItems.length > 0;
         if (e.key === 'Backspace' && !filterText && chips.length) {
             // Backspace on an empty input removes the last pill.
@@ -263,7 +267,7 @@ function DashFilterBar({
             setTaIndex((i: any) => (i + delta + taItems.length) % taItems.length);
         } else if (e.key === 'Enter' && open) {
             e.preventDefault();
-            pickSuggestion(taItems[taIndex >= 0 ? taIndex : 0]);
+            pickSuggestion(taItems[taIndex] ?? taItems[0]);
         } else if (e.key === 'Escape' && open) {
             e.preventDefault();
             closeTypeahead();
@@ -299,7 +303,7 @@ function DashFilterBar({
     return (
         <div className="filterbar" ref={barRef}>
             <span className="flex items-center gap-2.5 flex-1 min-w-[198px]">
-                <label>Filter:</label>
+                <label htmlFor="dashboard-filter">Filter:</label>
                 {chips.length > 0 && (
                     <span className="filter-chip-host gap-1 flex-wrap" style={{ display: 'inline-flex' }}>
                         {chips.map((chip: any) => {
@@ -311,7 +315,7 @@ function DashFilterBar({
                                     style={{ background: isTag ? (tagRgb(tag, 0.25) || 'var(--bg3)') : 'var(--bg3)' }}>
                                     <Icon name={isTag ? 'tag' : 'server'} size={12} />
                                     <span>{chip.value}</span>
-                                    <button title="Remove"
+                                    <button title="Remove" aria-label={`Remove filter ${chip.value}`}
                                         className="appearance-none border-none cursor-pointer text-inherit text-[12.5px] leading-none py-0 px-px"
                                         style={{ background: 'none', fontFamily: 'inherit' }}
                                         onClick={() => removeChip(chip)}>×</button>
@@ -322,7 +326,7 @@ function DashFilterBar({
                 )}
                 {/* combobox over the suggestion list: the arrow-key cursor was
                     visual only, so a screen reader never heard the active item. */}
-                <input ref={inputRef} type="text" placeholder="Enter channel tag or name" autoComplete="off"
+                <input id="dashboard-filter" ref={inputRef} type="text" placeholder="Enter channel tag or name" autoComplete="off"
                     className="flex-1 min-w-0" value={filterText}
                     role="combobox"
                     aria-expanded={String(taOpen && taItems.length > 0) as any}
@@ -421,10 +425,10 @@ function filterStatuses<T extends { channelId?: string; name?: string }>(members
     });
 }
 
-function DashboardView({ onToggleView }: any) {
+function DashboardView({ onToggleView, control }: { onToggleView: () => void; control: ReturnType<typeof useDashboardActions> }) {
     const [columns] = useState(() => createColumnManager('dashboard', DASH_COL_WIDTHS, DASH_DEFAULT_HIDDEN));
     const [, refreshColumnVisibility] = useReducer((revision: number) => revision + 1, 0);
-    const [sort, setSort] = useState({ key: 'name', dir: 1 });
+    const [sort, setSort] = useListState('dashboard:sort', () => ({ key: 'name', dir: 1 }));
     // Hiding the active sort column keeps the rows ordered by its values.
     const needsTypes = !columns.isHidden('type') || sort.key === 'type';
     const needsPorts = !columns.isHidden('port') || sort.key === 'port';
@@ -449,11 +453,12 @@ function DashboardView({ onToggleView }: any) {
     /* ---- UI state ---- */
     const [rememberedSelected, setSelected] = useListState('dashboard:selected', () => new Set<string>());          // channelIds
     const [rememberedConnector, setSelectedConnector] = useListState<any>('dashboard:connector', () => null);   // { channelId, metaDataId }
-    // Clicks build on choices made in this mount; the first one replaces the remembered selection.
-    const [chose, setChose] = useState(false);
+    // Cached pointer clicks are staged until the first poll. Keyboard selection
+    // needs immediate feedback and must never extend an invisible selection.
+    const [choice, setChoice] = useState<'pending' | 'keyboard' | null>(null);
     const lastClickedRef = useRef<any>(null);              // anchor for shift-range selection (interaction-only)
     const [expandedChannels, setExpandedChannels] = useListState('dashboard:expanded', () => new Set());   // channels showing connector rows
-    const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());     // groups default to expanded
+    const [collapsedGroups, setCollapsedGroups] = useListState('dashboard:collapsed', () => new Set());     // groups default to expanded
     const [filterText, setFilterText] = useListState('dashboard:filter', () => '');
     const [chips, setChips] = useListState<any[]>('dashboard:chips', () => []);           // explicit picks: [{ value, kind: 'tag' | 'channel' }]
     const [filterEdited, setFilterEdited] = useState(false);
@@ -470,13 +475,43 @@ function DashboardView({ onToggleView }: any) {
     const setTagMode = (v: any) => { setTagModeState(v); saveTagMode(v); };
     const setShowStats = (v: any) => { setShowStatsState(v); lsSet('oie-dash-stats', v ? 'on' : 'off'); };
 
-    const visibleStatuses = useMemo(() => filterStatuses(statuses, filterText, chips, tags)
+    const filteredStatuses = useMemo(() => filterStatuses(statuses, filterText, chips, tags)
         .filter((status): status is typeof status & { channelId: string } => !!status.channelId), [statuses, filterText, chips, tags]);
+    // Group totals and explicit group commands include collapsed members.
+    // Implicit selections, restored rows and retained menus must not.
+    const grouped = useMemo(() => {
+        const byId = new Map(statuses.map(s => [s.channelId, s]));
+        const used = new Set();
+        const rows: any[] = [];
+        for (const group of groups) {
+            const memberIds = api.asList(group.channels, 'channel').map(c => c.id).filter(Boolean);
+            const members = memberIds.map(id => byId.get(id)).filter(Boolean);
+            members.forEach(m => used.add(m.channelId));
+            if (members.length) rows.push({ group, members });
+        }
+        const defaults = statuses.filter(s => !used.has(s.channelId));
+        if (defaults.length || !rows.length) {
+            rows.unshift({
+                group: { id: '__default__', name: 'Default Group', description: 'Channels not part of a group will appear here.' },
+                members: defaults
+            });
+        }
+        return rows;
+    }, [statuses, groups]);
+    const visibleStatuses = useMemo(() => {
+        if (viewMode !== 'group' || !collapsedGroups.size) return filteredStatuses;
+        const expanded = new Set<string>();
+        for (const { group, members } of grouped) {
+            if (!collapsedGroups.has(group.id)) for (const member of members) expanded.add(member.channelId);
+        }
+        return filteredStatuses.filter(status => expanded.has(status.channelId));
+    }, [filteredStatuses, grouped, collapsedGroups, viewMode]);
     const visibleIds = new Set(visibleStatuses.map(s => s.channelId));
     const matchingSelection = new Set([...rememberedSelected].filter(id => visibleIds.has(id)));
-    const selected = statusesFresh ? matchingSelection : EMPTY_SET;
-    const chosenSelected = statusesFresh || chose ? matchingSelection : EMPTY_SET;
-    const connectorChannel = statusesFresh && rememberedConnector
+    const showSelection = statusesFresh || choice === 'keyboard';
+    const selected = showSelection ? matchingSelection : EMPTY_SET;
+    const chosenSelected = choice === 'pending' ? matchingSelection : selected;
+    const connectorChannel = showSelection && rememberedConnector
         ? visibleStatuses.find(s => s.channelId === rememberedConnector.channelId) : undefined;
     const selectedChild = connectorChannel && childrenOf(connectorChannel)
         .find((child: any) => child.metaDataId === rememberedConnector.metaDataId);
@@ -491,8 +526,11 @@ function DashboardView({ onToggleView }: any) {
         if (awaitingRestoredFilterTags || (!statusesFresh && !filterEdited)) return;
         // Filter edits can hide cached rows before a fresh poll can establish removal.
         const cachedIds = statusesFresh ? null : new Set(statuses.map(s => s.channelId));
-        const ids = new Set(visibleStatuses.map(s => s.channelId));
+        // Before groups load, every channel temporarily belongs to Default.
+        const rows = groupsQ.isPending ? filteredStatuses : visibleStatuses;
+        const ids = new Set(rows.map(s => s.channelId));
         const keepChannel = (id: string) => ids.has(id) || (cachedIds !== null && !cachedIds.has(id));
+        if (lastClickedRef.current && !keepChannel(lastClickedRef.current)) lastClickedRef.current = null;
         setSelected(prev => {
             const next = new Set([...prev].filter(keepChannel));
             return next.size === prev.size ? prev : next;
@@ -500,10 +538,10 @@ function DashboardView({ onToggleView }: any) {
         setSelectedConnector((prev: any) => {
             if (!prev || !keepChannel(prev.channelId)) return null;
             if (!statusesFresh) return prev;
-            return visibleStatuses.some(st => st.channelId === prev.channelId
+            return rows.some(st => st.channelId === prev.channelId
                 && childrenOf(st).some((child: any) => child.metaDataId === prev.metaDataId)) ? prev : null;
         });
-    }, [statuses, visibleStatuses, statusesFresh, filterEdited, awaitingRestoredFilterTags, setSelected, setSelectedConnector]);
+    }, [statuses, visibleStatuses, filteredStatuses, groupsQ.isPending, statusesFresh, filterEdited, awaitingRestoredFilterTags, setSelected, setSelectedConnector]);
 
     /* Selection handed to the dashboard tabs (Connection Log, …): the selected
        connector's scope, otherwise the selected channels. */
@@ -521,8 +559,8 @@ function DashboardView({ onToggleView }: any) {
     /* The single choke point for USER selection changes: set both halves and
        re-emit for outside listeners (plugins). Rendering (task pane, tabs)
        follows from the state change itself. */
-    function applySelection(nextSelected: any, nextConnector: any, rows = visibleStatuses) {
-        setChose(true);
+    function applySelection(nextSelected: any, nextConnector: any, rows = visibleStatuses, keyboard = false) {
+        setChoice(keyboard ? 'keyboard' : 'pending');
         setSelected(nextSelected);
         setSelectedConnector(nextConnector);
         store.emit('dashboard:selection', nextConnector
@@ -550,14 +588,32 @@ function DashboardView({ onToggleView }: any) {
     }
 
     async function controlChannels(action: any, label: any, ids: string[]) {
-        ids = currentTargets(ids).map(s => s.channelId);
-        if (!ids.length) { toast('Select a channel first', 'warn'); return; }
-        try {
-            if (await runLifecycle(action, ids)) refresh();
-        } catch (e: any) {
-            toast(`${label} failed: ${e.message}`, 'error');
-            refresh();
-        }
+        // Keep Swing's whole selected batch when the command is still
+        // available. A poll can make the open menu's state obsolete.
+        const rows = currentTargets(ids).filter(s => displayedRows.current?.chosenSelected.has(s.channelId));
+        const valid = action === 'start' ? rows.some(s => s.state === 'STOPPED' || s.state === 'PAUSED')
+            : action === 'pause' ? rows.some(s => s.state === 'STARTED')
+            : action === 'stop' ? rows.some(s => s.state === 'STARTED' || s.state === 'PAUSED')
+            : action === 'halt' ? rows.length === 1 && isHaltable(rows[0].state)
+            : rows.length > 0 && !rows.some(s => isHaltableNonSyncing(s.state));
+        if (!valid) { toast('The selection or status changed. Choose the action again.', 'warn'); return; }
+        const targets = rows.map(s => s.channelId);
+        await control.channels(action, targets, async () => {
+            if (action === 'halt') {
+                if (!await confirmDialog('Halt channels', `Halting forcibly kills processing threads. Halt ${describeTargets('channel', rows)}?`, { danger: true, okLabel: 'Halt' })) return;
+                const [target] = currentTargets(targets);
+                if (!target || !displayedRows.current?.chosenSelected.has(target.channelId) || !isHaltable(target.state)
+                    || !platform.checkTask('dashboard', 'doHalt')) {
+                    toast('The selection, status or permissions changed. Choose the action again.', 'warn');
+                    return;
+                }
+            }
+            try { if (await runLifecycle(action, targets)) await refresh(); }
+            catch (e: any) {
+                toast(`${label} failed: ${e.message}`, 'error');
+                await refresh();
+            }
+        });
     }
 
     // Task handlers, mirroring the Swing context group (Send/View/Remove
@@ -569,13 +625,7 @@ function DashboardView({ onToggleView }: any) {
     const startTask = (ids: any) => controlChannels('start', 'Start', ids);
     const pauseTask = (ids: any) => controlChannels('pause', 'Pause', ids);
     const stopTask = (ids: any) => controlChannels('stop', 'Stop', ids);
-    async function haltTask(ids: string[]) {
-        const targets = currentTargets(ids);
-        if (!needIds(targets)) return;
-        if (await confirmDialog('Halt channels', `Halting forcibly kills processing threads. Halt ${describeTargets('channel', targets)}?`, { danger: true, okLabel: 'Halt' })) {
-            controlChannels('halt', 'Halt', targets.map(s => s.channelId));
-        }
-    }
+    const haltTask = (ids: string[]) => controlChannels('halt', 'Halt', ids);
     const undeployTask = (ids: string[]) => controlChannels('undeploy', 'Undeploy', ids);
     function sendMessageTask(ids: string[]) {
         ids = currentTargets(ids).map(s => s.channelId);
@@ -604,28 +654,6 @@ function DashboardView({ onToggleView }: any) {
             channels: targets,
             onDone: () => refresh()
         });
-    }
-
-    /* ---- grouping ---- */
-
-    function groupedStatuses() {
-        const byId = new Map(statuses.map(s => [s.channelId, s]));
-        const used = new Set();
-        const rows: any[] = [];
-        for (const group of groups) {
-            const memberIds = api.asList(group.channels, 'channel').map(c => c.id).filter(Boolean);
-            const members = memberIds.map(id => byId.get(id)).filter(Boolean);
-            members.forEach(m => used.add(m.channelId));
-            if (members.length) rows.push({ group, members });
-        }
-        const defaults = statuses.filter(s => !used.has(s.channelId));
-        if (defaults.length || !rows.length) {
-            rows.unshift({
-                group: { id: '__default__', name: 'Default Group', description: 'Channels not part of a group will appear here.' },
-                members: defaults
-            });
-        }
-        return rows;
     }
 
     /* ---- columns ---- */
@@ -789,8 +817,9 @@ function DashboardView({ onToggleView }: any) {
     // Groups with their channels sorted, and the groups themselves ordered by the
     // active column. Single source for BOTH the tree and the shift-select order.
     function orderedGroups() {
-        const rows = groupedStatuses().map(({ group, members }) => ({
-            group, members: sortChannels(members.filter((st: any) => visibleIds.has(st.channelId)))
+        const matching = new Set(filteredStatuses.map(s => s.channelId));
+        const rows = grouped.map(({ group, members }) => ({
+            group, members: sortChannels(members.filter((st: any) => matching.has(st.channelId)))
         }));
         const sortKey = sort.key, sortDir = sort.dir;
         const valueOf = (r: any) => (sortKey === 'name'
@@ -904,40 +933,33 @@ function DashboardView({ onToggleView }: any) {
         return set;
     }
 
-    function selectConnector(child: any) {
+    function selectConnector(child: any, keyboard = false) {
         lastClickedRef.current = null;
-        applySelection(new Set(), { channelId: child.channelId, metaDataId: child.metaDataId });
+        applySelection(new Set(), { channelId: child.channelId, metaDataId: child.metaDataId }, visibleStatuses, keyboard);
     }
 
     // Row click: channels keep the multi-select (ctrl/shift) semantics; a group
     // row toggles its collapse; a connector row single-selects that connector.
-    function onSelect(node: any, e: any) {
+    function onSelect(node: any, e: any, _visibleNodes: () => any[], from?: string) {
         if (node.kind === 'group') { onToggleCollapse(`group:${node.group.id}`); return; }
+        const keyboard = !!e.key;
         if (node.kind === 'connector') {
-            selectConnector(node.child);
+            selectConnector(node.child, keyboard);
             return;
         }
-        const st = node.st;
-        let next: any;
-        if (e.metaKey || e.ctrlKey) {
-            next = new Set(chosenSelected);
-            next.has(st.channelId) ? next.delete(st.channelId) : next.add(st.channelId);
-        } else if (e.shiftKey && lastClickedRef.current) {
-            const visible = visibleChannelIds();
-            const a = visible.indexOf(lastClickedRef.current), b = visible.indexOf(st.channelId);
-            next = (a !== -1 && b !== -1)
-                ? new Set(visible.slice(Math.min(a, b), Math.max(a, b) + 1))
-                : new Set([st.channelId]);
-        } else {
-            next = new Set([st.channelId]);
-        }
-        lastClickedRef.current = st.channelId;
-        applySelection(next, null);
+        if (keyboard && !showSelection) lastClickedRef.current = null;
+        const next = channelSelection(keyboard ? selected : chosenSelected, node.st.channelId, e, lastClickedRef, visibleChannelIds, from);
+        applySelection(next, null, visibleStatuses, keyboard);
     }
 
     // Double-click: connector → message browser filtered to it; channel → the
     // channel's message browser (Swing parity); group → no-op.
-    function onActivate(node: any) {
+    function onActivate(node: any, event?: React.KeyboardEvent) {
+        if (node.kind === 'group') {
+            if (event) onToggleCollapse(`group:${node.group.id}`);
+            return;
+        }
+        if (!platform.checkTask('dashboard', 'doShowMessages') || !platform.checkTask('view', 'doShowMessages')) return;
         if (node.kind === 'connector') viewConnectorMessages(node.child);
         else if (node.kind === 'channel') navigateIfVisible(node.st.channelId, `/messages/${node.st.channelId}`);
     }
@@ -957,7 +979,10 @@ function DashboardView({ onToggleView }: any) {
         // acting on those ids. Send requires a single channel, like Swing.
         const ids = members.map((m: any) => m.channelId);
         const initialMemberIds = new Set(ids);
-        applySelection(initialMemberIds, null);
+        lastClickedRef.current = null;
+        // Expose the selected members even when the group was collapsed.
+        if (collapsedGroups.has(group.id)) onToggleCollapse(`group:${group.id}`);
+        applySelection(initialMemberIds, null, members);
         const anyState = (fn: any) => members.some(fn);
         const clearStats = () => {
             const current = displayedRows.current;
@@ -1013,10 +1038,13 @@ function DashboardView({ onToggleView }: any) {
 
     function channelMenu(st: any, e: any) {
         e.preventDefault();
-        // Right-click keeps a multi-selection that includes the row; otherwise it
-        // becomes the selection — and the menu acts on exactly those ids.
-        const ids = chosenSelected.has(st.channelId) ? [...chosenSelected] : [st.channelId];
-        if (!chosenSelected.has(st.channelId)) applySelection(new Set([st.channelId]), null);
+        // Only a highlighted row can bring a batch into its menu. A cached
+        // row with no visible selection acts on itself, even after other clicks.
+        const ids = selected.has(st.channelId) ? [...selected] : [st.channelId];
+        if (!selected.has(st.channelId)) {
+            lastClickedRef.current = st.channelId;
+            applySelection(new Set([st.channelId]), null);
+        }
         const sel = visibleStatuses.filter(x => ids.includes(x.channelId));
         const anyState = (fn: any) => sel.some(fn);
         const clearStats = () => openClearStatisticsDialog(currentTargets(ids), refresh);
@@ -1058,10 +1086,14 @@ function DashboardView({ onToggleView }: any) {
         };
         const runConnector = (method: any) => async () => {
             const { connector } = currentConnector();
-            if (!connector) return;
-            try { await (api.status as any)[method](connector.channelId, connector.metaDataId); }
-            catch (err: any) { toast(err.message, 'error'); }
-            refresh();
+            const picked = displayedRows.current?.chosenConnector;
+            if (!connector || picked?.channelId !== connector.channelId || picked?.metaDataId !== connector.metaDataId
+                || !(connector.state === 'PAUSED' || connector.state === (method === 'startConnector' ? 'STOPPED' : 'STARTED'))) return;
+            await control.connector(connector.channelId, connector.metaDataId, async () => {
+                try { await (api.status as any)[method](connector.channelId, connector.metaDataId); }
+                catch (err: any) { toast(err.message, 'error'); }
+                await refresh();
+            });
         };
         // Swing Frame.doStopConnector: a destination connector (metaDataId != 0)
         // can only be stopped individually when queueing is enabled; otherwise the
@@ -1173,8 +1205,13 @@ function DashboardView({ onToggleView }: any) {
     const treeData = loaded ? buildTreeData() : [];
     // Context menus outlive a render. Check their captured IDs against the
     // latest set of rows matching the filter when a menu item is invoked.
-    const displayedRows = useRef<{ statuses: typeof statuses; visibleStatuses: typeof visibleStatuses; treeData: typeof treeData } | null>(null);
-    useLayoutEffect(() => { displayedRows.current = { statuses, visibleStatuses, treeData }; });
+    const displayedRows = useRef<{
+        statuses: typeof statuses; visibleStatuses: typeof visibleStatuses; treeData: typeof treeData;
+        chosenSelected: ReadonlySet<string>; chosenConnector: typeof rememberedConnector;
+    } | null>(null);
+    useLayoutEffect(() => {
+        displayedRows.current = { statuses, visibleStatuses, treeData, chosenSelected, chosenConnector: rememberedConnector };
+    });
     useLayoutEffect(() => () => {
         // Leaving the dashboard ends the one-time "just deployed" cue.
         for (const st of displayedRows.current?.statuses ?? []) if (isJustDeployed(st)) seenDeploys.add(deployKey(st));
@@ -1185,7 +1222,7 @@ function DashboardView({ onToggleView }: any) {
     const channelsText = `${statuses.length} Deployed Channel${statuses.length === 1 ? '' : 's'}`;
     const countsText = !loaded ? '' : viewMode === 'channel'
         ? channelsText
-        : (() => { const rows = groupedStatuses(); return `${rows.length} Group${rows.length === 1 ? '' : 's'}, ${channelsText}`; })();
+        : `${grouped.length} Group${grouped.length === 1 ? '' : 's'}, ${channelsText}`;
     const emptyText = loaded
         ? (
             <div className="dt-empty">
@@ -1194,7 +1231,7 @@ function DashboardView({ onToggleView }: any) {
                 <div className="text-text-faint mt-[13px]">Deploy a channel from the Channels view to see it here.</div>
             </div>
         )
-        : <div className="loading-block" role="status"><div className="spinner" />Loading channels…</div>;
+        : <div className="loading-block"><div className="spinner" />Loading channels…</div>;
 
     return (
         <div className="view dash-shadcn">
@@ -1251,7 +1288,7 @@ function DashboardView({ onToggleView }: any) {
                         </div>
                     );
                 })()}
-                <div className="dash-content flex-1 min-h-0 grid grid-rows-[minmax(0,1fr)]"
+                <div data-region="results" className="dash-content flex-1 min-h-0 grid grid-rows-[minmax(0,1fr)]"
                     onClick={onEmptyClick}
                     onContextMenu={(e: any) => { if (!e.target.closest('tr') && !e.target.closest('thead')) onEmptyContextMenu(e); }}>
                     <TreeTable
@@ -1264,6 +1301,7 @@ function DashboardView({ onToggleView }: any) {
                         rowClassName={(n: any) => (n.kind === 'group' ? 'group-row' : '')}
                         autoGroupRow={false}
                         selectedKeys={selectedKeys}
+                        rangeId={(n: any) => n.kind === 'channel' ? n.st.channelId : null}
                         onSelect={onSelect}
                         onActivate={onActivate}
                         onRowContextMenu={onRowContextMenu}
@@ -1278,7 +1316,7 @@ function DashboardView({ onToggleView }: any) {
                         pinnedKeys={['state', 'name']}
                         emptyText={emptyText} />
                 </div>
-                <div className="dash-filterbar flex-none">
+                <div data-region="filter" className="dash-filterbar flex-none">
                     <DashFilterBar
                         statuses={statuses} tags={tags} countsText={countsText}
                         filterText={filterText} onFilterText={updateFilterText}
@@ -1290,9 +1328,9 @@ function DashboardView({ onToggleView }: any) {
                 </div>
                 {tabDefs.length > 0 && (
                     <>
-                        <div className="split-handle dash-split" data-orient="v" data-resize="next" />
+                        <div {...splitter('Dashboard details', 'horizontal')} className="split-handle dash-split" data-orient="v" data-resize="next" />
                         {/* Dock tabs via Radix (headless a11y: arrow-key nav, roving focus). */}
-                        <Tabs.Root
+                        <Tabs.Root data-region="detail"
                             value={activeTab ? (activeTab.id || activeTab.label) : undefined}
                             onValueChange={setActiveTabId}
                             className="dash-dock flex-none h-[clamp(140px,32vh,230px)] overflow-hidden flex flex-col">

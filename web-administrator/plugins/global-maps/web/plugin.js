@@ -1,4 +1,5 @@
 // plugins/global-maps/web/plugin.tsx
+import { editorRows, sortableHeader } from "/core/editor-rows.js";
 import { platform } from "@oie/web-shell";
 import { toDisplayString } from "@oie/web-api";
 var React = platform.React;
@@ -115,20 +116,31 @@ function register(platform2) {
     }, [filtered, sort]);
     const toggleSort = (key) => setSort((s) => s.key === key ? { key, dir: -s.dir } : { key, dir: 1 });
     const arrow = (key) => sort.key === key ? sort.dir > 0 ? " \u25B2" : " \u25BC" : "";
+    const rowId = (r) => JSON.stringify([r.serverId, r.channelId, r.key]);
+    const tableBody = React.useRef(null);
+    const [attach] = React.useState(editorRows);
+    React.useLayoutEffect(() => {
+      const host = tableBody.current;
+      if (host) return attach(host, error ? [] : sorted.map((r, i) => ({
+        key: rowId(r),
+        element: host.rows[i],
+        inspect: () => showValue(r)
+      })));
+    });
     let body;
     if (error) {
       body = /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("td", { colSpan: 4, className: "text-text-faint p-3" }, `Global maps unavailable: ${error}`));
     } else if (!filtered.length) {
       body = /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("td", { colSpan: 4, className: "text-text-faint p-3" }, "No global map variables are set."));
     } else {
-      body = sorted.map((r, i) => {
+      body = sorted.map((r) => {
         const value = r.value.replace(/\s+/g, " ").trim();
         return /* @__PURE__ */ React.createElement(
           "tr",
           {
-            key: `${r.serverId}|${r.channelId}|${r.key}|${i}`,
+            key: rowId(r),
             className: "cursor-pointer",
-            title: "Double-click for the full value",
+            title: "Enter or double-click for the full value",
             onDoubleClick: () => showValue(r)
           },
           /* @__PURE__ */ React.createElement("td", { className: "mono text-text-faint" }, r.serverId),
@@ -138,7 +150,7 @@ function register(platform2) {
         );
       });
     }
-    return /* @__PURE__ */ React.createElement("div", { className: "dt-wrap min-h-0" }, /* @__PURE__ */ React.createElement("table", { className: "dt global-maps" }, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", { className: "sortable", style: { cursor: "pointer" }, onClick: () => toggleSort("serverId") }, "Server Id", /* @__PURE__ */ React.createElement("span", { className: "sort-arrow" }, arrow("serverId"))), /* @__PURE__ */ React.createElement("th", { className: "sortable", style: { cursor: "pointer" }, onClick: () => toggleSort("channel") }, "Channel", /* @__PURE__ */ React.createElement("span", { className: "sort-arrow" }, arrow("channel"))), /* @__PURE__ */ React.createElement("th", { className: "sortable", style: { cursor: "pointer" }, onClick: () => toggleSort("key") }, "Key", /* @__PURE__ */ React.createElement("span", { className: "sort-arrow" }, arrow("key"))), /* @__PURE__ */ React.createElement("th", { className: "sortable", style: { cursor: "pointer" }, onClick: () => toggleSort("value") }, "Value", /* @__PURE__ */ React.createElement("span", { className: "sort-arrow" }, arrow("value"))))), /* @__PURE__ */ React.createElement("tbody", null, body)));
+    return /* @__PURE__ */ React.createElement("div", { className: "dt-wrap min-h-0" }, /* @__PURE__ */ React.createElement("table", { className: "dt global-maps" }, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", { className: "sortable", style: { cursor: "pointer" }, ...sortableHeader("serverId", sort, toggleSort) }, "Server Id", /* @__PURE__ */ React.createElement("span", { className: "sort-arrow", "aria-hidden": "true" }, arrow("serverId"))), /* @__PURE__ */ React.createElement("th", { className: "sortable", style: { cursor: "pointer" }, ...sortableHeader("channel", sort, toggleSort) }, "Channel", /* @__PURE__ */ React.createElement("span", { className: "sort-arrow", "aria-hidden": "true" }, arrow("channel"))), /* @__PURE__ */ React.createElement("th", { className: "sortable", style: { cursor: "pointer" }, ...sortableHeader("key", sort, toggleSort) }, "Key", /* @__PURE__ */ React.createElement("span", { className: "sort-arrow", "aria-hidden": "true" }, arrow("key"))), /* @__PURE__ */ React.createElement("th", { className: "sortable", style: { cursor: "pointer" }, ...sortableHeader("value", sort, toggleSort) }, "Value", /* @__PURE__ */ React.createElement("span", { className: "sort-arrow", "aria-hidden": "true" }, arrow("value"))))), /* @__PURE__ */ React.createElement("tbody", { ref: tableBody }, body)));
   }
   platform2.registerDashboardTab({
     id: "global-maps",

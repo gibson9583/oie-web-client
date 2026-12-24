@@ -35,7 +35,7 @@ function gate() {
 
 const name = (page: Page, text: string) => page.locator('.view-body').getByText(text, { exact: true });
 const refresh = (page: Page) => page.getByRole('button', { name: 'Refresh', exact: true });
-const status = (page: Page) => page.locator('.view-body [role="status"]');
+const loading = (page: Page) => page.locator('.view-body [role="status"]').filter({ hasText: /Loading channels/ });
 const settle = (page: Page) => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 // Dashboard also reads full channels for connector types. Hold/count the
 // Channels view's requests only; a dashboard read must not consume a gate.
@@ -44,7 +44,7 @@ const fromChannels = (request: Request) => new URL(request.headers().referer || 
 async function loaded(page: Page) {
     await expect(name(page, 'Demo Started')).toBeVisible();
     await expect(name(page, 'Demo Stopped')).toBeVisible();
-    await expect(status(page).filter({ hasText: /Loading channels/ })).toHaveCount(0);
+    await expect(loading(page)).toHaveCount(0);
     // Cached rows are already visible. Their drag affordance is restored only
     // once this mount's required reads have completed, without a loading banner.
     await expect(page.getByRole('row').filter({ has: page.getByText('Demo Started', { exact: true }) })).toHaveAttribute('draggable', 'true');
@@ -82,10 +82,14 @@ async function dismissError(page: Page) {
 }
 
 async function selectRow(page: Page, text: string) {
-    // A second pointer click can activate the row. Space deliberately selects
-    // after revalidation without depending on the browser's double-click clock.
+    // Space now toggles. Exercise deselection too if revalidation kept this
+    // channel selected, then select without invoking pointer activation.
     const row = page.getByRole('row').filter({ has: page.getByText(text, { exact: true }) });
     await row.focus();
+    if (await row.getAttribute('aria-selected') === 'true') {
+        await row.press('Space');
+        await expect(row).toHaveAttribute('aria-selected', 'false');
+    }
     await row.press('Space');
 }
 
@@ -97,7 +101,7 @@ test('first visit shows loading until the channel request completes', async ({ p
     } });
     try {
         await page.goto('/channels');
-        await expect(status(page)).toContainText('Loading channels');
+        await expect(loading(page)).toContainText('Loading channels');
         await expect(name(page, 'No channels')).toHaveCount(0);
         await expect(refresh(page)).toBeEnabled();
         await finishChannels(page, held);
@@ -302,7 +306,7 @@ test('a filter with no matches stays distinct from loading during a live refresh
         await refresh(page).click();
         await expect.poll(() => waiting).toBe(true);
         await expect(name(page, 'No matching channels')).toBeVisible();
-        await expect(status(page).filter({ hasText: /Loading channels/ })).toHaveCount(0);
+        await expect(loading(page)).toHaveCount(0);
         await finishChannels(page, held);
         await expect(name(page, 'No matching channels')).toBeVisible();
         await filter.clear();
@@ -387,7 +391,7 @@ test('an active Channels snapshot survives five minutes and a recent refresh', a
         // refreshed eleven seconds ago and must not have expired at 300s.
         await expect(name(page, 'Demo Started')).toBeVisible();
         await expect(name(page, 'Demo Stopped')).toBeVisible();
-        await expect(status(page)).toHaveCount(0);
+        await expect(loading(page)).toHaveCount(0);
         await finishChannels(page, returning);
         await loaded(page);
         expect(reads).toBe(3);
@@ -413,7 +417,7 @@ test('a departed Channels snapshot expires after five inactive minutes', async (
         expect(reads).toBe(1);
         await channels(page);
         await expect.poll(() => reads).toBe(2);
-        await expect(status(page)).toContainText('Loading channels');
+        await expect(loading(page)).toContainText('Loading channels');
         await expect(name(page, 'Demo Started')).toHaveCount(0);
         await expect(name(page, 'Demo Stopped')).toHaveCount(0);
         await finishChannels(page, returning);
@@ -442,7 +446,7 @@ test('revisiting Channels starts a new inactive cache lifetime on the next depar
         await channels(page);
         await expect.poll(() => reads).toBe(2);
         await expect(name(page, 'Demo Started')).toBeVisible();
-        await expect(status(page)).toHaveCount(0);
+        await expect(loading(page)).toHaveCount(0);
         await finishChannels(page, firstReturn);
         await loaded(page);
         await dashboard(page);
@@ -454,7 +458,7 @@ test('revisiting Channels starts a new inactive cache lifetime on the next depar
         await expect.poll(() => reads).toBe(3);
         await expect(name(page, 'Demo Started')).toBeVisible();
         await expect(name(page, 'Demo Stopped')).toBeVisible();
-        await expect(status(page)).toHaveCount(0);
+        await expect(loading(page)).toHaveCount(0);
         await finishChannels(page, secondReturn);
         await loaded(page);
         expect(reads).toBe(3);
@@ -780,7 +784,7 @@ test('logout clears cached channels and late reads cannot expose them to the nex
         await expect(page.locator('.shell')).toBeVisible();
         await channels(page);
         await expect.poll(() => reads).toBe(3);
-        await expect(status(page)).toContainText('Loading channels');
+        await expect(loading(page)).toContainText('Loading channels');
         await expect(name(page, 'Demo Started')).toHaveCount(0);
         await expect(name(page, 'Demo Stopped')).toHaveCount(0);
         await finishChannels(page, nextRead);
@@ -801,7 +805,7 @@ test('a full page reload does not restore the in-memory channel snapshot', async
         await loaded(page);
         reloading = true;
         await page.reload();
-        await expect(status(page)).toContainText('Loading channels');
+        await expect(loading(page)).toContainText('Loading channels');
         await expect(name(page, 'Demo Started')).toHaveCount(0);
         await finishChannels(page, held);
         await loaded(page);
@@ -1014,7 +1018,7 @@ test('Clone reads the current source and opens an independent draft until Save',
     } finally { held.release(); }
 });
 
-test('Clone rejects invalid and duplicate names, then allows cancel or discard without writing', async ({ page }) => {
+async function rejectCloneNames(page: Page, cases: [string, string][]) {
     const writes: string[] = [];
     await mockEngine(page, {
         ...fixtures,
@@ -1027,8 +1031,7 @@ test('Clone rejects invalid and duplicate names, then allows cancel or discard w
     await name(page, 'Demo Started').click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Clone Channel', exact: true }).click();
     const prompt = page.getByRole('dialog', { name: 'Clone Channel' });
-    for (const [input, message] of [['   ', 'empty'], ['a'.repeat(41), '40 characters'], ['a/b', 'special characters'],
-        ['Demo Started', 'already exists'], ['DEMO stopped', 'already exists']]) {
+    for (const [input, message] of cases) {
         await prompt.getByRole('textbox').fill(input);
         await prompt.getByRole('button', { name: 'OK' }).click();
         const warning = page.getByRole('dialog', { name: 'Warning' });
@@ -1037,6 +1040,21 @@ test('Clone rejects invalid and duplicate names, then allows cancel or discard w
     }
     await prompt.getByRole('button', { name: 'Cancel' }).click();
     await expect(page).toHaveURL(/\/channels$/);
+    await expect(prompt).toHaveCount(0);
+    expect(writes).toEqual([]);
+    return { prompt, writes };
+}
+
+test('Clone rejects invalid names and allows cancel without writing', async ({ page }) => {
+    await rejectCloneNames(page, [
+        ['   ', 'empty'], ['a'.repeat(41), '40 characters'], ['a/b', 'special characters'],
+    ]);
+});
+
+test('Clone rejects duplicate names and allows reopening and discarding without writing', async ({ page }) => {
+    const { prompt, writes } = await rejectCloneNames(page, [
+        ['Demo Started', 'already exists'], ['DEMO stopped', 'already exists'],
+    ]);
     await page.getByRole('button', { name: 'Clone Channel', exact: true }).click();
     await prompt.getByRole('textbox').fill('Temporary copy');
     await prompt.getByRole('textbox').press('Enter');

@@ -1,3 +1,4 @@
+import { actionList as bindActionList } from '../../core/action-list.js';
 import { withEditorSave } from '../save-lock.js';
 /*
  * Guided Alert builder — a step-by-step alternative to the classic alert editor,
@@ -27,7 +28,7 @@ import { platform } from '@oie/web-shell';
 import { getPref } from '../../core/prefs.js';
 import { useWizardModel, useWizardSteps, useLeaveGuard, WizardStepper, WizardHeader } from './wizard-frame.jsx';
 import {
-    newAlert, ERROR_EVENT_TYPES, ALERT_VARIABLES, eventTypeLabel, protocolsOf, recipientOptionsOf
+    newAlert, ERROR_EVENT_TYPES, ALERT_VARIABLES, eventTypeLabel, protocolsOf, recipientOptionsOf, useAlertInsertion
 } from './alert-editor.jsx';
 
 const STEPS = ['Basics', 'Trigger', 'Channels', 'Actions', 'Review'];
@@ -69,7 +70,6 @@ function AlertWizardInner({ alert, isNew }: any) {
     }, []);
     const [, forceRender] = useReducer((x: any) => x + 1, 0);
     const switchingRef = useRef(false);
-    const focusedRef = useRef('template');   // which text field a clicked variable inserts into
     const grp = alert.actionGroups.alertActionGroup[0];
 
     const dirtyRef = useRef(store.getState('editingAlertDirty') === true);
@@ -138,11 +138,7 @@ function AlertWizardInner({ alert, isNew }: any) {
     const patchAction = (i: any, patch: any) => setActions(actionList().map((a: any, idx: any) => (idx === i ? { ...a, ...patch } : a)));
     const removeAction = (i: any) => setActions(actionList().filter((_, idx) => idx !== i));
 
-    const insertVar = (v: any) => {
-        const key = focusedRef.current === 'subject' ? 'subject' : 'template';
-        grp[key] = `${grp[key] || ''}\${${v}}`;
-        bump();
-    };
+    const variables = useAlertInsertion((key, value) => { grp[key] = value; bump(); });
 
     // Recipients are stored by id; show the friendly name (channel/user) in the summary.
     const recipientLabel = (protocol: any, rid: any) => {
@@ -269,7 +265,7 @@ function AlertWizardInner({ alert, isNew }: any) {
             <WizardHeader icon="alerts" title={isNew ? 'New Alert — Wizard' : `${alert.name || 'Alert'} — Wizard`} />
             <WizardStepper steps={STEPS} step={step} maxStep={maxStep} onStep={setStep} />
 
-            <div className="view-body overflow-x-hidden">
+            <div data-region="detail" className="view-body overflow-x-hidden">
                 {dataError && <div className="panel border-danger text-danger max-w-[738px]" role="alert">
                     Failed to load channel and recipient choices: {dataError}
                 </div>}
@@ -359,18 +355,18 @@ function AlertWizardInner({ alert, isNew }: any) {
                                         const opts = (data.recipients as any)[a.protocol];
                                         return (
                                             <div key={i} className="flex items-center gap-2">
-                                                <select className="w-[144px] flex-none" value={a.protocol} onChange={(e: any) => patchAction(i, { protocol: e.target.value, recipient: '' })}>
+                                                <select className="w-[144px] flex-none" aria-label={`Action ${i + 1} protocol`} value={a.protocol} onChange={(e: any) => patchAction(i, { protocol: e.target.value, recipient: '' })}>
                                                     {data.protocols.map((p: any) => <option key={p} value={p}>{p}</option>)}
                                                 </select>
                                                 {Array.isArray(opts) ? (
-                                                    <select className="flex-1 min-w-0" value={a.recipient || ''} onChange={(e: any) => patchAction(i, { recipient: e.target.value })}>
+                                                    <select className="flex-1 min-w-0" aria-label={`Action ${i + 1} recipient`} value={a.recipient || ''} onChange={(e: any) => patchAction(i, { recipient: e.target.value })}>
                                                         <option value="">Select…</option>
                                                         {opts.map((o: any) => <option key={o.value} value={o.value}>{o.label}</option>)}
                                                     </select>
                                                 ) : (
-                                                    <input type="text" className="flex-1 min-w-0" placeholder="Recipient (e.g. name@example.com)" value={a.recipient || ''} onChange={(e: any) => patchAction(i, { recipient: e.target.value })} />
+                                                    <input type="text" className="flex-1 min-w-0" placeholder="Recipient (e.g. name@example.com)" aria-label={`Action ${i + 1} recipient`} value={a.recipient || ''} onChange={(e: any) => patchAction(i, { recipient: e.target.value })} />
                                                 )}
-                                                <button type="button" className="btn btn-sm btn-danger w-[27px] flex-none justify-center" onClick={() => removeAction(i)}><Icon name="trash" size={13} /></button>
+                                                <button type="button" className="btn btn-sm btn-danger w-[27px] flex-none justify-center" aria-label={`Remove action ${i + 1}`} onClick={() => removeAction(i)}><Icon name="trash" size={13} /></button>
                                             </div>
                                         );
                                     })}
@@ -384,28 +380,28 @@ function AlertWizardInner({ alert, isNew }: any) {
                                     <div className="panel-body flex flex-col gap-3">
                                         <label className="flex flex-col gap-1">
                                             <span className="text-text-dim text-[11px]">Subject</span>
-                                            <input type="text" className="w-full" value={grp.subject || ''} onFocus={() => { focusedRef.current = 'subject'; }} onChange={(e: any) => { grp.subject = e.target.value; bump(); }} />
+                                            <input type="text" className="w-full" value={grp.subject || ''} ref={variables.subjectRef} {...variables.events} onChange={(e: any) => { grp.subject = e.target.value; bump(); }} />
                                         </label>
                                         <label className="flex flex-col gap-1">
                                             <span className="text-text-dim text-[11px]">Template</span>
-                                            <textarea className="w-full" rows={8} value={grp.template || ''} onFocus={() => { focusedRef.current = 'template'; }} onChange={(e: any) => { grp.template = e.target.value; bump(); }} />
+                                            <textarea className="w-full" rows={8} value={grp.template || ''} ref={variables.templateRef} {...variables.events} onChange={(e: any) => { grp.template = e.target.value; bump(); }} />
                                         </label>
                                     </div>
                                 </div>
                                 <div className="panel !mt-0 w-full lg:w-[216px] flex-none">
                                     <div className="panel-header">Variables</div>
                                     <div className="panel-body flex flex-col gap-2">
-                                        <div className="border border-line rounded overflow-auto max-h-[324px] min-h-[108px]">
+                                        {variables.hint}
+                                        <div ref={el => el ? bindActionList(el) : undefined} role="group" aria-label="Alert variables" className="border border-line rounded overflow-auto max-h-[324px] min-h-[108px]">
                                             {ALERT_VARIABLES.map((v: any) => (
-                                                <div key={v} role="button" draggable
+                                                <button type="button" key={v} draggable
                                                     onDragStart={(e: any) => { e.dataTransfer.setData('text/plain', `\${${v}}`); e.dataTransfer.effectAllowed = 'copy'; }}
-                                                    onClick={() => insertVar(v)}
-                                                    className="step-item cursor-grab" title={`Click or drag to insert \${${v}}`}>
-                                                    <div className="flex-1 min-w-0"><div className="truncate">{v}</div></div>
-                                                </div>
+                                                    onClick={() => variables.insert(v)}
+                                                    className="step-item w-full text-left border-0 cursor-grab" title={`Click or drag to insert \${${v}}`}>
+                                                    <span className="flex-1 min-w-0"><span className="truncate">{v}</span></span>
+                                                </button>
                                             ))}
                                         </div>
-                                        <div className="hint">Click to insert into the focused field, or drag onto the subject/template.</div>
                                     </div>
                                 </div>
                             </div>

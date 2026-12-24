@@ -32,8 +32,9 @@ class Element extends EventTarget {
         return true;
     } };
 }
-const editorBody = source.slice(source.indexOf('export class CodeEditor'), source.indexOf('/* Insert text')).replace('export class', 'class');
-const Editor = new Function('h', `${editorBody}\nreturn CodeEditor;`)(() => new Element());
+const editorBody = source.slice(source.indexOf('function tabModeShortcut'), source.indexOf('/* Insert text')).replace('export class', 'class');
+const Editor = new Function('h', 'navigator', `${editorBody}\nreturn CodeEditor;`)(() => new Element(), { userAgent: 'Test' });
+const keyEvent = init => Object.assign(new Event('keydown', { cancelable: true }), { getModifierState: () => false }, init);
 
 test('the factory requests only the editor language and carries it through the delayed upgrade', async () => {
     for (const language of [undefined, 'javascript', 'sample-plugin']) {
@@ -53,9 +54,9 @@ test('fallback honors plugin indentation in standard and literal input modes', (
     for (const literalInput of [false, true]) {
         for (const tabSize of [2, 4, 8]) {
             const editor = new Editor({ language: 'sample-plugin', value: '', literalInput, tabSize, insertSpaces: true });
-            editor.handleKey({ key: 'Tab', preventDefault() {} });
+            editor.handleKey(keyEvent({ key: 'Tab' }));
             assert.equal(editor.getValue(), ' '.repeat(tabSize));
-            editor.handleKey({ key: 'Tab', shiftKey: true, preventDefault() {} });
+            editor.handleKey(keyEvent({ key: 'Tab', shiftKey: true }));
             assert.equal(editor.getValue(), '');
         }
     }
@@ -110,8 +111,7 @@ for (const [name, value, shiftKey, start, end, expected, literalInput = true] of
         const changed = expected !== editor.getValue();
         editor.area.selectionStart = start;
         editor.area.selectionEnd = end;
-        const key = new Event('keydown', { cancelable: true });
-        Object.assign(key, { key: 'Tab', shiftKey });
+        const key = keyEvent({ key: 'Tab', shiftKey });
         editor.area.dispatchEvent(key);
         assert.equal(key.defaultPrevented, true);
         assert.equal(editor.getValue(), expected);
@@ -134,7 +134,7 @@ for (const mode of ['input', 'silent', 'cancel', 'throw', 'unfocused']) {
         editor.area.setSelectionRange(4, 6, 'backward');
         editor.area.commandMode = mode;
         if (mode === 'unfocused') editor.area.ownerDocument.activeElement = {};
-        editor.handleKey({ key: 'Tab', shiftKey, preventDefault() {} });
+        editor.handleKey(keyEvent({ key: 'Tab', shiftKey }));
         const changed = mode === 'input' || mode === 'silent';
         assert.equal(editor.getValue(), changed ? (shiftKey ? 'AB' : '    \t') : '    AB');
         assert.equal(changes, changed ? 1 : 0, 'notify exactly once per actual edit');
@@ -147,6 +147,20 @@ for (const mode of ['input', 'silent', 'cancel', 'throw', 'unfocused']) {
     });
 }
 
+test('composition and platform modifiers leave fallback indentation and navigation unchanged', () => {
+    const editor = new Editor({ value: 'AB' });
+    for (const modifiers of [{ isComposing: true }, { keyCode: 229 }, { getModifierState: name => name === 'AltGraph' },
+        { altKey: true }, { metaKey: true }]) {
+        for (const binding of [{ key: 'm', ctrlKey: true }, { key: 'Tab' }]) {
+            const event = keyEvent({ ...binding, ...modifiers });
+            editor.area.dispatchEvent(event);
+            assert.equal(event.defaultPrevented, false);
+            assert.equal(editor._tabFocus, undefined);
+            assert.equal(editor.getValue(), 'AB');
+        }
+    }
+});
+
 for (const toggles of [1, 2]) {
     test(`delayed upgrade preserves ${toggles} explicit Tab-navigation toggles without edits`, async () => {
         let resolve, mounts = 0, changes = 0;
@@ -154,7 +168,7 @@ for (const toggles of [1, 2]) {
         const factory = new Function('CodeEditor', 'ensureMonaco', 'mountMonaco',
             `${factoryBody}\nreturn factory;`)(Editor, () => loaded, () => { mounts++; });
         const editor = factory({ value: 'AB', literalInput: true, onChange: () => { changes++; } });
-        for (let i = 0; i < toggles; i++) editor.handleKey({ key: 'm', ctrlKey: true, preventDefault() {} });
+        for (let i = 0; i < toggles; i++) editor.handleKey(keyEvent({ key: 'm', ctrlKey: true }));
         resolve({});
         await loaded;
         assert.equal(mounts, 0);

@@ -137,6 +137,8 @@ async function pickFromRow(page: any, id: any, parent: string, stage: string) {
     await row(page, id).click({ button: 'right' });
     await page.getByRole('menuitem', { name: parent }).hover();
     await page.getByRole('menuitem', { name: stage, exact: true }).click();
+    // Wait for the freshly validated anchor before changing row or channel.
+    if (parent === 'Select for Compare') await expect(page.locator('.compare-chip')).toContainText(`Msg ${id}`);
 }
 
 /* Every text node in the document, joined. Deliberately textContent rather than
@@ -247,7 +249,7 @@ test('two channels that both have a message 12345 compare, distinguishably', asy
     /* The channel picker, NOT page.goto: the anchor is memory-only by design, so a
        full page load is meant to wipe it (see the reload test below). What has to
        survive is navigation WITHIN the app, which is what the picker does. */
-    await page.getByLabel('Channel').selectOption(CID2);
+    await page.getByRole('combobox', { name: 'Channel', exact: true }).selectOption(CID2);
     // 12346 is only in the first channel — its absence proves the switch landed.
     await expect(row(page, '12346')).toHaveCount(0);
     await expect(row(page, '12345')).toBeVisible();
@@ -488,7 +490,7 @@ test('navigating away releases the comparison', async ({ page }) => {
     // has to be a route change, not a reload — a reload discards everything
     // anyway and would prove nothing about the unmount.
     await page.goto('/messages');
-    await page.getByLabel('Channel').selectOption(CID);
+    await page.getByRole('combobox', { name: 'Channel', exact: true }).selectOption(CID);
     await expect(row(page, '12345')).toBeVisible();
 
     await pickFromRow(page, '12345', 'Select for Compare', 'Raw');

@@ -124,9 +124,15 @@ function idSetToMetaData(set: any, destinations: any) {
  */
 
 function Field({ label, hint, children }: any) {
-    return (
-        <div className="field">
-            <label>{label}</label>
+    const id = React.useId();
+        return (
+        <div className="field" ref={(host: HTMLElement | null) => {
+                const input = host?.querySelector('input,textarea,select');
+                if (input && !input.closest('label') && !input.matches('[aria-label],[aria-labelledby]')) {
+                    input.setAttribute('aria-labelledby', id);
+                }
+            }}>
+            <label id={id}>{label}</label>
             {children}
             {hint ? <div className="hint">{hint}</div> : null}
         </div>
