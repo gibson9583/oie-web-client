@@ -174,11 +174,14 @@ Node runtime. Discovery lists cases without executing a second suite.
 No automatic PR event can publish an image. To request a preview, a
 maintainer runs **CI** from **main** with the open same-repository PR number
 and its exact reviewed head SHA. The trusted workflow validates the head
-before checkout, runs full checks at that SHA and rechecks the PR immediately
-before Docker login. A stale SHA, fork, missing artifact, wrong architecture,
-failed digest or incomplete prerequisite blocks promotion. This path tags
-only `pr-N` and the usual temporary validation tags. Request another full
-run to refresh it after a push.
+before checkout and runs full checks at that SHA. It rechecks the open PR,
+repository and head before Docker login and again after both temporary
+uploads, immediately before publishing `pr-N`. A stale SHA, fork, missing
+artifact, wrong architecture, failed digest or incomplete prerequisite blocks
+promotion. A failed final check can leave temporary validation tags.
+Preview publication and cleanup on close share a per-PR concurrency group
+so they run one at a time. A push after the final check still needs a new
+preview request.
 
 Main pushes and version tags use the same full gate. Pinned live OIE 4.6.0
 Node and WAR contracts with and without Web Support, companion API tests,

@@ -40,6 +40,15 @@ test('shared XML parsing and script completions require full browser coverage', 
     }
 });
 
+test('shared runtime exports of @oie/web-api and @oie/web-ui require full browser coverage', () => {
+    for (const name of ['columns', 'mappings', 'oie', 'serialize', 'xstream']) {
+        for (const extension of ['ts', 'js']) {
+            const file = `web-administrator/client/core/${name}.${extension}`;
+            assert.equal(modeFor('pull_request', [file]), 'full', file);
+        }
+    }
+});
+
 test('the merge diff covers both sides of moves and rejects stale or incomplete history', () => {
     const event = { pull_request: { base: { sha }, head: { sha: head } } };
     const file = 'web-administrator/client/react/views/users.tsx';
@@ -137,6 +146,33 @@ test('cancelled, skipped, absent or failed prerequisites prevent promotion and r
     assert.match(beforeLogin, /\.head\.sha == \$sha/);
     assert.doesNotMatch(beforeLogin, /docker push/);
     assert.match(promote.steps.at(-1).run, /TAGS="\$IMAGE_NAME:pr-\$PR"/);
+});
+
+test('preview promotion rechecks the PR after uploads and serializes with close cleanup', () => {
+    const cleanup = workflow('docker-cleanup.yml').concurrency;
+    assert.equal(cleanup.group, 'docker-cleanup-pr-${{ github.event.pull_request.number }}');
+    assert.equal(promote.concurrency.group,
+        "${{ github.event_name == 'workflow_dispatch' && format('docker-cleanup-pr-{0}', inputs.pr) || format('docker-publish-{0}', github.run_id) }}");
+    assert.equal(promote.concurrency['cancel-in-progress'], false);
+    assert.equal(promote.concurrency.queue, 'max');
+
+    const { steps } = promote;
+    const login = steps.findIndex(step => step.uses?.startsWith('docker/login-action'));
+    const upload = steps.findIndex(step => step.run?.includes('docker push'));
+    const manifest = steps.findIndex(step => step.run?.includes('docker buildx imagetools create'));
+    assert(login > 0 && login < upload && upload < manifest - 1);
+    const check = steps[manifest - 1];
+    assert.deepEqual(check, steps[login - 1]);
+    assert.equal(check.if, "github.event_name == 'workflow_dispatch'");
+    assert.equal(check['continue-on-error'], undefined);
+    assert.equal(check.env.GH_TOKEN, '${{ github.token }}');
+    assert.equal(check.env.SOURCE_SHA, '${{ inputs.source }}');
+    assert.equal(check.env.PR, '${{ inputs.pr }}');
+    assert.match(check.run, /set -euo pipefail/);
+    assert.match(check.run, /gh api "repos\/\$GITHUB_REPOSITORY\/pulls\/\$PR" \|\s+jq -e/);
+    assert.match(check.run, /\.state == "open" and \.head\.repo\.full_name == \$repo and \.head\.sha == \$sha/);
+    assert.equal(steps[upload].env.GH_TOKEN, undefined);
+    assert.equal(steps[manifest].env.GH_TOKEN, undefined);
 });
 
 test('one mocked execution step consumes exactly one generated matrix, with evidence for every shard', () => {

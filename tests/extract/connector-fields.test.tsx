@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { fireEvent, render } from '@testing-library/react';
+import { fireEvent, isInaccessible, render } from '@testing-library/react';
 import { platform } from '@oie/web-shell';
 import { register as database } from '../../web-administrator/plugins/connector-database/web/plugin.js';
 import { register as dicom } from '../../web-administrator/plugins/connector-dicom/web/plugin.js';
@@ -69,8 +69,13 @@ for (const c of CASES.filter(c => c.edit)) {
         const mount = await setup(c);
         const { field, save } = await mount();
         const { key, value } = c.edit!;
-        expect(field(key).disabled).toBe(false);
-        fireEvent.change(field(key), { target: { value } });
+        const input = field(key);
+        // fireEvent can change a field even when a user cannot edit it.
+        expect(isInaccessible(input)).toBe(false);
+        expect(input.closest('[inert], [aria-disabled="true"]')).toBeNull();
+        expect(input.matches(':disabled')).toBe(false);
+        expect(input.readOnly).toBe(false);
+        fireEvent.change(input, { target: { value } });
         const expected: any = c.properties();
         const path = key.split('.');
         const leaf = path.pop()!;

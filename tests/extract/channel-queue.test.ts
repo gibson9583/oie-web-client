@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { reactView, setReactTasksHost } from '../../web-administrator/client/react/mount.js';
 import { ChannelsView } from '../../web-administrator/client/react/views/channels.js';
@@ -8,9 +8,10 @@ import { ChannelWizardView } from '../../web-administrator/client/react/views/ch
 import { channelEnabledIntents, enabledWrites } from '../../web-administrator/client/react/channel-persistence.js';
 import { clearListState } from '../../web-administrator/client/react/list-state.js';
 import { queryClient } from '../../web-administrator/client/react/queries.js';
-import { setState, getState } from '../../web-administrator/client/core/store.js';
+import { setState } from '../../web-administrator/client/core/store.js';
 import { makeChannel } from '../../e2e/connector-fixtures.js';
 import { installEngine, type EngineRequest } from '../engine.js';
+import { mountApp } from '../components/app.jsx';
 import { gate } from './gate.js';
 
 const action = (label: string) => screen.getByRole('button', { name: label });
@@ -29,13 +30,6 @@ function pause() {
     gates.push(pending);
     return pending;
 }
-
-beforeEach(() => {
-    document.body.innerHTML = '<div class="content-row"><aside></aside><main></main></div>';
-    setReactTasksHost(document.querySelector('aside'));
-    setState('user', { id: 1 });
-    setState('serverVersion', '4.6.0');
-});
 
 afterEach(async () => {
     await act(async () => {
@@ -80,12 +74,17 @@ async function select(ids: string[], toggle = false) {
 async function editOverlap(...others: string[]) {
     await select(others, true);
     await click('Edit Channel');
-    await open('/channels/overlap/edit');
+    if (view) await open('/channels/overlap/edit');
+    else {
+        await screen.findByDisplayValue('RT overlap');
+        expect(location.pathname).toBe('/channels/overlap/edit');
+    }
 }
 
 const failure = (status: number, error: string) => ({ __status: status, body: { error } });
 
 async function arrange(channels: any[], options: {
+    shell?: boolean;
     overrides?: Record<string, unknown>;
     first?: ReturnType<typeof gate>;
     save?: (submitted: any, commit: () => void) => unknown;
@@ -93,7 +92,7 @@ async function arrange(channels: any[], options: {
     const byId = (id: string) => channels.find(c => c.id === id);
     const writes: string[] = [];
     const deploys: string[][] = [];
-    const requests = await installEngine({
+    const fixtures = {
         'GET /channels': () => ({ list: { channel: channels } }),
         'GET /channels/statuses': { list: { dashboardStatus: [] } },
         'GET /channels/*': (request: EngineRequest) => ({ channel: byId(new URL(request.url()).pathname.split('/').at(-1)!) }),
@@ -122,10 +121,21 @@ async function arrange(channels: any[], options: {
             return '';
         },
         ...options.overrides
-    });
+    };
+    if (options.shell) {
+        // The lost receipt must navigate through the shell's save lock and leave guard.
+        const app = await mountApp('/channels', { fixtures });
+        await screen.findByText('RT overlap');
+        return { writes, deploys, app };
+    }
+    document.body.innerHTML = '<div class="content-row"><aside></aside><main></main></div>';
+    setReactTasksHost(document.querySelector('aside'));
+    setState('user', { id: 1 });
+    setState('serverVersion', '4.6.0');
+    await installEngine(fixtures);
     history.replaceState(null, '', '/channels');
     await open('/channels');
-    return { writes, deploys, requests };
+    return { writes, deploys };
 }
 
 for (const [change, receipt, stage] of [
@@ -334,7 +344,8 @@ for (const receipt of ['accepted', 'lost', 'rejected', 'unchanged']) {
         const overlap = channel('overlap');
         const channels = [channel('target'), overlap];
         const snapshot = pause(), saved = pause();
-        const { writes, deploys } = await arrange(channels, {
+        const { writes, deploys, app } = await arrange(channels, {
+            shell: receipt === 'lost',
             overrides: {
                 'GET /channels': async (request: EngineRequest) => {
                     const rows = structuredClone(channels);
@@ -367,19 +378,24 @@ for (const receipt of ['accepted', 'lost', 'rejected', 'unchanged']) {
         expect(deploys).toEqual([canStillDeploy ? ['target', 'overlap'] : ['target']]);
         expect(overlap.exportData.metadata.enabled).toBe(canStillDeploy);
         if (receipt === 'lost') {
+            const { store, requests } = app!;
             expect(location.pathname).toBe('/dashboard');
-            const leave = getState('navGuard')({ path: '/dashboard', params: {} });
-            const prompt = dialog('Unsaved Changes');
-            fireEvent.click(within(prompt).getByRole('button', { name: "Don't Save" }));
-            expect(await leave).not.toBe(false);
-            expect(getState('editingChannel')).toBeNull();
+            const prompt = await screen.findByRole('dialog', { name: 'Unsaved Changes' });
+            await act(async () => { fireEvent.click(within(prompt).getByRole('button', { name: "Don't Save" })); });
+            expect(store.getState('editingChannel')).toBeNull();
             await close('Warning', 'Disabled channels will not be deployed.');
+            await screen.findByText('Dashboard Tasks');
             overlap.exportData.metadata.enabled = true;
-            history.replaceState(null, '', '/channels');
-            await open('/channels');
+            await click('Channels');
+            await screen.findByText('RT overlap');
+            expect(location.pathname).toBe('/channels');
             await select(['target', 'overlap']);
             await click('Deploy Channel');
             expect(deploys).toEqual([['target'], ['target', 'overlap']]);
+            const mutations = requests.filter(r => r.method !== 'GET' && r.path.startsWith('/api/channels'));
+            expect(mutations.map(r => r.method + ' ' + r.path)).toEqual([
+                'PUT /api/channels/overlap', 'POST /api/channels/_deploy', 'POST /api/channels/_deploy'
+            ]);
         }
         expect(writes).toEqual(['save=false']);
     });
