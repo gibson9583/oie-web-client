@@ -33,6 +33,13 @@ test('ordinary code changes on either PR origin use reduced coverage, shared cha
     for (const event of ['push', 'workflow_dispatch', 'unknown', undefined]) assert.equal(modeFor(event, ordinary), 'full');
 });
 
+test('shared XML parsing and script completions require full browser coverage', () => {
+    for (const file of ['web-administrator/client/core/message-xml.ts', 'web-administrator/client/core/message-xml.js',
+        'web-administrator/client/core/script-completions.ts', 'web-administrator/client/core/script-completions.js']) {
+        assert.equal(modeFor('pull_request', [file]), 'full', file);
+    }
+});
+
 test('the merge diff covers both sides of moves and rejects stale or incomplete history', () => {
     const event = { pull_request: { base: { sha }, head: { sha: head } } };
     const file = 'web-administrator/client/react/views/users.tsx';
