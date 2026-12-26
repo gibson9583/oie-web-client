@@ -49,6 +49,15 @@ test('shared runtime exports of @oie/web-api and @oie/web-ui require full browse
     }
 });
 
+test('the shell time zone and shared data type registry and editor require full browser coverage', () => {
+    for (const path of ['core/timezone.ts', 'core/timezone.js', 'datatypes/index.ts', 'datatypes/index.js',
+        'datatypes/props-editor.tsx', 'datatypes/props-editor.jsx']) {
+        const file = `web-administrator/client/${path}`;
+        assert.equal(modeFor('pull_request', [file]), 'full', file);
+    }
+    assert.equal(modeFor('pull_request', ['web-administrator/plugins/datatype-xml/web/plugin.tsx']), 'ordinary');
+});
+
 test('the merge diff covers both sides of moves and rejects stale or incomplete history', () => {
     const event = { pull_request: { base: { sha }, head: { sha: head } } };
     const file = 'web-administrator/client/react/views/users.tsx';

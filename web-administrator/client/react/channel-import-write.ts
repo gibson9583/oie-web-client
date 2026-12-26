@@ -3,7 +3,8 @@ import { getState } from '../core/store.js';
 import { updateChannelWithConflict } from '../core/channel-save.js';
 import { confirmChannelOverwrite } from './channel-persistence.js';
 
-/** Swing imports omit startEdit so the engine supplies its own clock.
+/** Web imports omit startEdit for both XML and JSON so the engine uses server time.
+ * Swing sends the client's current time as startEdit on overwrite.
  * Resubmit only the resolved channel body if the save guard allows it. */
 export function writeImportedChannel(channel: { id: string; name?: string }, assertSession: () => void, xml?: string) {
     return updateChannelWithConflict(channel.id, override => xml === undefined
