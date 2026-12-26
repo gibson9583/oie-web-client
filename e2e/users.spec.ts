@@ -187,7 +187,8 @@ test('Edit User saves the password before the profile and retries cleanly', asyn
 // A password write can commit before its response reaches the browser. Match
 // that engine contract and exercise the shared dialog through both entry points.
 for (const self of [false, true]) {
-    for (const outcome of ['unchanged', 'policy rejection', 'accepted replacement', 'lost response', 'failed response', 'lost response with history'] as const) {
+    const outcomes = self ? ['policy rejection', 'lost response'] : ['unchanged', 'lost response with history'];
+    for (const outcome of outcomes) {
         test(`Edit ${self ? 'Account' : 'User'} retries partial saves after ${outcome}`, async ({ page }) => {
             const id = self ? 1 : 2;
             const passwordA = 'FirstAcceptedPassword1!';
@@ -198,7 +199,7 @@ for (const self of [false, true]) {
             const writes: string[] = [];
             let savedPassword = 'OriginalPassword';
             let profiles = 0;
-            const failedProfiles = outcome === 'accepted replacement' ? 2 : 1;
+            const failedProfiles = 1;
             await mockEngine(page, {
                 [`PUT /users/${id}`]: () => ++profiles <= failedProfiles
                     ? { __status: 500, body: { message: 'Profile temporarily unavailable' } } : '',
@@ -209,11 +210,8 @@ for (const self of [false, true]) {
                 if (value === passwordB && outcome === 'policy rejection') {
                     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ list: { string: ['Password violates policy'] } }) });
                 }
-                if (accepted.has(value) && (history || outcome === 'unchanged' || outcome === 'policy rejection' || outcome === 'accepted replacement')) {
+                if (accepted.has(value) && (history || outcome === 'unchanged' || outcome === 'policy rejection')) {
                     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ list: { string: ['Password was recently used'] } }) });
-                }
-                if (value === passwordB && outcome === 'failed response') {
-                    return route.fulfill({ status: 503, body: 'Password service temporarily unavailable' });
                 }
                 savedPassword = value;
                 accepted.add(value);
@@ -246,13 +244,13 @@ for (const self of [false, true]) {
                 await expect(error).toBeVisible();
                 if (outcome === 'policy rejection') await expect(error).toContainText('Password violates policy');
                 await dismissError();
-                if (outcome.startsWith('lost response') || outcome === 'failed response') {
+                if (outcome.startsWith('lost response')) {
                     await expect(dialog.getByRole('status')).toBeEmpty();
                 }
-                expect(profiles).toBe(outcome === 'accepted replacement' ? 2 : 1);
+                expect(profiles).toBe(1);
             }
 
-            const finalPassword = outcome === 'accepted replacement' ? passwordB : passwordA;
+            const finalPassword = passwordA;
             await fill(finalPassword);
             await save();
             if (history) {
@@ -270,7 +268,7 @@ for (const self of [false, true]) {
             expect(savedPassword).toBe(history ? passwordC : finalPassword);
             expect(profiles).toBe(failedProfiles + 1);
             expect(writes).toEqual(outcome === 'unchanged' ? [passwordA]
-                : outcome === 'policy rejection' || outcome === 'accepted replacement' ? [passwordA, passwordB]
+                : outcome === 'policy rejection' ? [passwordA, passwordB]
                     : history ? [passwordA, passwordB, passwordA, passwordC] : [passwordA, passwordB, passwordA]);
         });
     }

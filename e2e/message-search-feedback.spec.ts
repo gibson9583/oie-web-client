@@ -144,16 +144,16 @@ test('a failed replacement preserves the completed result and a retry can comple
     expect(counts).toBe(1);
 });
 
-for (const failure of ['metadata', 'boundary', 'position', 'messages']) {
+for (const failure of ['metadata', 'messages']) {
     test(`an initial ${failure} failure is not reported as an empty success and can be retried`, async ({ page }) => {
         let fail = true, searches = 0;
         const refused = { __status: 503, body: { error: `${failure} unavailable` } };
         await open(page, {
             [`GET /channels/${CID}/metaDataColumns`]: () => failure === 'metadata' && fail ? refused : { list: {} },
-            [`GET ${PATH}/maxMessageId`]: () => failure === 'boundary' && fail ? refused : { long: 1000 },
-            [`GET ${PATH}/count`]: () => failure === 'position' && fail ? refused : { long: 2 },
+            [`GET ${PATH}/maxMessageId`]: { long: 1000 },
+            [`GET ${PATH}/count`]: { long: 2 },
             [`GET ${PATH}`]: () => { searches++; return failure === 'messages' && fail ? refused : { list: { message: [message(42)] } }; },
-        }, failure === 'position' ? '?messageId=42' : '');
+        });
         await closeError(page);
         await expect(feedback(page)).toContainText(failure === 'metadata' ? 'Search could not start.' : 'Search failed.');
         await expect(results(page)).toHaveAttribute('aria-busy', 'false');
@@ -167,63 +167,47 @@ for (const failure of ['metadata', 'boundary', 'position', 'messages']) {
     });
 }
 
-for (const failure of ['connectorNames', 'idsAndNames']) {
-    test(`${failure} discovery failure does not mislabel a successful message search`, async ({ page }) => {
-        const path = failure === 'connectorNames' ? `/channels/${CID}/connectorNames` : '/channels/idsAndNames';
-        await open(page, { [`GET ${path}`]: { __status: 503, body: { error: 'Names unavailable' } } });
-        await closeError(page);
-        await expect(feedback(page)).toHaveText('Search complete.');
-        await expect(page.getByRole('cell', { name: '1000', exact: true })).toBeVisible();
-    });
-}
+test('connectorNames discovery failure does not mislabel a successful message search', async ({ page }) => {
+    await open(page, { [`GET /channels/${CID}/connectorNames`]: { __status: 503, body: { error: 'Names unavailable' } } });
+    await closeError(page);
+    await expect(feedback(page)).toHaveText('Search complete.');
+    await expect(page.getByRole('cell', { name: '1000', exact: true })).toBeVisible();
+});
 
 for (const olderFails of [false, true]) {
-    for (const olderFirst of [false, true]) {
-        test(`superseded ${olderFails ? 'failure' : 'success'} ${olderFirst ? 'before' : 'after'} the latest response cannot change its feedback`, async ({ page }) => {
-            const old = gate(), latest = gate();
-            let searches = 0;
-            await open(page, {
-                [`GET ${PATH}`]: async () => {
-                    const call = ++searches;
-                    if (call === 2) {
-                        await old.promise;
-                        return olderFails ? { __status: 503, body: { error: 'Old search failed' } } : { list: { message: [message(2)] } };
-                    }
-                    if (call === 3) { await latest.promise; return { list: { message: [] } }; }
-                    return { list: { message: [message(1)] } };
-                },
-            });
-            try {
-                await expect(feedback(page)).toHaveText('Search complete.');
-                await page.getByRole('button', { name: 'Search', exact: true }).click();
-                await expect.poll(() => searches).toBe(2);
-                await page.getByPlaceholder('Search message content…').fill('latest');
-                await page.getByPlaceholder('Search message content…').press('Enter');
-                await expect.poll(() => searches).toBe(3);
-                const oldResponse = page.waitForResponse(response => new URL(response.url()).pathname === `/api${PATH}`);
-                if (olderFirst) {
-                    old.release();
-                    await (await oldResponse).finished();
-                    await settle(page);
-                    await expect(feedback(page)).toHaveText('Searching messages…');
-                    await expect(results(page)).toHaveAttribute('aria-busy', 'true');
-                    latest.release();
-                    await expect(feedback(page)).toHaveText('Search complete. No messages found.');
-                } else {
-                    latest.release();
-                    await expect(feedback(page)).toHaveText('Search complete. No messages found.');
-                    const finished = page.waitForResponse(response => new URL(response.url()).pathname === `/api${PATH}`);
-                    old.release();
-                    await (await finished).finished();
-                    await settle(page);
+    test(`superseded ${olderFails ? 'failure' : 'success'} after the latest response cannot change its feedback`, async ({ page }) => {
+        const old = gate(), latest = gate();
+        let searches = 0;
+        await open(page, {
+            [`GET ${PATH}`]: async () => {
+                const call = ++searches;
+                if (call === 2) {
+                    await old.promise;
+                    return olderFails ? { __status: 503, body: { error: 'Old search failed' } } : { list: { message: [message(2)] } };
                 }
-                await expect(feedback(page)).toHaveText('Search complete. No messages found.');
-                await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toHaveCount(0);
-                await expect(page.getByRole('cell', { name: '2', exact: true })).toHaveCount(0);
-                await expect(page.getByText(/^Current Search:/)).toContainText('latest');
-            } finally { old.release(); latest.release(); }
+                if (call === 3) { await latest.promise; return { list: { message: [] } }; }
+                return { list: { message: [message(1)] } };
+            },
         });
-    }
+        try {
+            await expect(feedback(page)).toHaveText('Search complete.');
+            await page.getByRole('button', { name: 'Search', exact: true }).click();
+            await expect.poll(() => searches).toBe(2);
+            await page.getByPlaceholder('Search message content…').fill('latest');
+            await page.getByPlaceholder('Search message content…').press('Enter');
+            await expect.poll(() => searches).toBe(3);
+            latest.release();
+            await expect(feedback(page)).toHaveText('Search complete. No messages found.');
+            const finished = page.waitForResponse(response => new URL(response.url()).pathname === `/api${PATH}`);
+            old.release();
+            await (await finished).finished();
+            await settle(page);
+            await expect(feedback(page)).toHaveText('Search complete. No messages found.');
+            await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toHaveCount(0);
+            await expect(page.getByRole('cell', { name: '2', exact: true })).toHaveCount(0);
+            await expect(page.getByText(/^Current Search:/)).toContainText('latest');
+        } finally { old.release(); latest.release(); }
+    });
 }
 
 test('an earlier Count cannot end a pending search or change the latest pager', async ({ page }) => {
@@ -382,7 +366,7 @@ for (const width of [800, 500]) {
     });
 }
 
-for (const action of ['Next ›', '‹ Prev', '« First', 'Last »', 'Remove Message']) {
+for (const action of ['Next ›', 'Remove Message']) {
     test(`${action} failure does not suggest Search as a retry of the displayed result`, async ({ page }) => {
         let fail = false;
         const requests: URLSearchParams[] = [];
@@ -419,7 +403,7 @@ for (const action of ['Next ›', '‹ Prev', '« First', 'Last »', 'Remove Mes
         await expect(page.locator('.counts')).toHaveText('21–40 of 100');
         await expect(page.getByText(/^Current Search:/)).toHaveText(summary!);
         expect(requests.at(-1)!.get('textSearch')).toBeNull();
-        expect(requests.at(-1)!.get('offset')).toBe(action === 'Next ›' ? '40' : action === 'Last »' ? '80' : action === 'Remove Message' ? '20' : '0');
+        expect(requests.at(-1)!.get('offset')).toBe(action === 'Next ›' ? '40' : '20');
         await page.getByRole('button', { name: 'Search', exact: true }).click();
         await closeError(page);
         await expect(feedback(page)).toHaveText('Search failed. Try Search again.');

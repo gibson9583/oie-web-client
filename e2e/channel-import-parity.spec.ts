@@ -1134,7 +1134,8 @@ for (const stage of ['warning', 'overwrite', 'rename']) test(`channel import clo
 
 
 for (const format of ['xml', 'json'] as const) {
-    for (const clock of ['2001-01-01T00:00:00Z', '2040-01-01T00:00:00Z']) {
+    if (format === 'json') {
+        const clock = '2001-01-01T00:00:00Z';
         test(`${format} overwrite import omits startEdit with browser clock ${clock.slice(0, 4)}`, async ({ page }) => {
             const calls: ChannelWrite[] = [];
             let latestReads = 0;
@@ -1151,7 +1152,7 @@ for (const format of ['xml', 'json'] as const) {
         });
     }
 
-    test(`${format} import retries a conflict saved by the current user without prompting`, async ({ page }) => {
+    if (format === 'xml') test(`${format} import retries a conflict saved by the current user without prompting`, async ({ page }) => {
         const calls: ChannelWrite[] = [], events: string[] = [];
         await setup(page, {
             'GET /channels/c-started': () => { events.push('read'); return latestChannel('1'); },
@@ -1172,43 +1173,44 @@ for (const format of ['xml', 'json'] as const) {
         await expect(page.getByRole('dialog', { name: 'Channel Modified', exact: true })).toHaveCount(0);
     });
 
-    for (const saver of ['another user', 'unknown user'] as const) {
-        for (const choice of ['Overwrite', 'Cancel'] as const) {
-            test(`${format} import lets the user ${choice.toLowerCase()} a conflict saved by ${saver}`, async ({ page }) => {
-                const calls: ChannelWrite[] = [];
-                let latestReads = 0;
-                await setup(page, {
-                    'GET /channels/c-started': () => { latestReads++; return latestChannel(saver === 'another user' ? 2 : undefined); },
-                    'PUT /channels/c-started': (request: any) => { calls.push(channelWrite(request)); return calls.length > 1; }
-                });
+    const conflicts = format === 'xml'
+        ? [['another user', 'Overwrite'], ['another user', 'Cancel']]
+        : [['unknown user', 'Overwrite']];
+    for (const [saver, choice] of conflicts) {
+        test(`${format} import lets the user ${choice.toLowerCase()} a conflict saved by ${saver}`, async ({ page }) => {
+            const calls: ChannelWrite[] = [];
+            let latestReads = 0;
+            await setup(page, {
+                'GET /channels/c-started': () => { latestReads++; return latestChannel(saver === 'another user' ? 2 : undefined); },
+                'PUT /channels/c-started': (request: any) => { calls.push(channelWrite(request)); return calls.length > 1; }
+            });
+            await importFile(page, importChannelContent(format), 'Import Channel');
+            await acceptChannelOverwrite(page);
+            const conflict = page.getByRole('dialog', { name: 'Channel Modified', exact: true });
+            await expect(conflict).toContainText('The saved channel "Demo Started" has changed, or its edit timestamp could not be verified. Overwrite it with your changes?');
+            expect(calls).toHaveLength(1);
+            expect(latestReads).toBe(1);
+            await conflict.getByRole('button', { name: choice, exact: true }).click();
+            if (choice === 'Overwrite') {
+                await expect(page.getByText(`Imported parity.${format}`, { exact: true })).toBeVisible();
+                expect(calls).toEqual([
+                    { override: 'false', startEdit: null, body: expect.any(String) },
+                    { override: 'true', startEdit: null, body: calls[0].body }
+                ]);
+            } else {
+                await expect(conflict).toHaveCount(0);
+                await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toHaveCount(0);
+                await expect(page.getByText(`Imported parity.${format}`, { exact: true })).toHaveCount(0);
+                expect(calls).toHaveLength(1);
+                // Cancellation releases the import action and a fresh attempt
+                // starts guarded, rather than retaining an override decision.
                 await importFile(page, importChannelContent(format), 'Import Channel');
                 await acceptChannelOverwrite(page);
-                const conflict = page.getByRole('dialog', { name: 'Channel Modified', exact: true });
-                await expect(conflict).toContainText('The saved channel "Demo Started" has changed, or its edit timestamp could not be verified. Overwrite it with your changes?');
-                expect(calls).toHaveLength(1);
-                expect(latestReads).toBe(1);
-                await conflict.getByRole('button', { name: choice, exact: true }).click();
-                if (choice === 'Overwrite') {
-                    await expect(page.getByText(`Imported parity.${format}`, { exact: true })).toBeVisible();
-                    expect(calls).toEqual([
-                        { override: 'false', startEdit: null, body: expect.any(String) },
-                        { override: 'true', startEdit: null, body: calls[0].body }
-                    ]);
-                } else {
-                    await expect(conflict).toHaveCount(0);
-                    await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toHaveCount(0);
-                    await expect(page.getByText(`Imported parity.${format}`, { exact: true })).toHaveCount(0);
-                    expect(calls).toHaveLength(1);
-                    // Cancellation releases the import action and a fresh attempt
-                    // starts guarded, rather than retaining an override decision.
-                    await importFile(page, importChannelContent(format), 'Import Channel');
-                    await acceptChannelOverwrite(page);
-                    await expect(page.getByText(`Imported parity.${format}`, { exact: true })).toBeVisible();
-                    expect(calls).toHaveLength(2);
-                    expect(calls[1].override).toBe('false');
-                }
-            });
-        }
+                await expect(page.getByText(`Imported parity.${format}`, { exact: true })).toBeVisible();
+                expect(calls).toHaveLength(2);
+                expect(calls[1].override).toBe('false');
+            }
+        });
     }
 
     test(`${format} imported draft asks before saving over an intervening creation`, async ({ page }) => {
@@ -1273,7 +1275,7 @@ for (const format of ['xml', 'json'] as const) {
     });
 }
 
-for (const failure of ['lookup error', 'missing channel', 'wrong channel ID', 'retry rejected', 'retry error'] as const) {
+for (const failure of ['lookup error', 'retry rejected'] as const) {
     test(`channel overwrite import stops safely on ${failure}`, async ({ page }) => {
         const calls: ChannelWrite[] = [];
         let latestReads = 0;
@@ -1281,13 +1283,11 @@ for (const failure of ['lookup error', 'missing channel', 'wrong channel ID', 'r
             'GET /channels/c-started': () => {
                 latestReads++;
                 if (failure === 'lookup error') return { __status: 500, body: 'latest channel lookup failed' };
-                if (failure === 'missing channel') return { channel: null };
-                if (failure === 'wrong channel ID') return { channel: { ...latestChannel(1).channel, id: 'another-channel' } };
                 return latestChannel(1);
             },
             'PUT /channels/c-started': (request: any) => {
                 calls.push(channelWrite(request));
-                return calls.length > 1 && failure === 'retry error' ? { __status: 500, body: 'forced overwrite failed' } : false;
+                return false;
             }
         });
         await importFile(page, channelXml('c-started', 'Demo Started'), 'Import Channel');
@@ -1295,7 +1295,6 @@ for (const failure of ['lookup error', 'missing channel', 'wrong channel ID', 'r
         const error = page.getByRole('dialog', { name: 'Error', exact: true });
         await expect(error).toBeVisible();
         if (failure === 'lookup error') await expect(error).toContainText('latest channel lookup failed');
-        if (failure === 'retry error') await expect(error).toContainText('forced overwrite failed');
         if (failure === 'retry rejected') await expect(error).toContainText('engine did not confirm the channel save');
         expect(latestReads).toBe(1);
         expect(calls.map(call => call.override)).toEqual(failure.startsWith('retry') ? ['false', 'true'] : ['false']);

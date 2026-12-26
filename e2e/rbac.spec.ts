@@ -59,35 +59,18 @@ async function expectDenied(page: Page, errors: string[], message = "You don't h
     expect(errors).toEqual([]);
 }
 
-// Every route family and each independently denied prerequisite. Child views
-// must require their parent permission even when their own action is allowed.
+// These deep links also exercise native navigation and dialog behavior.
+// tests/components/rbac.test.ts checks the remaining prerequisite matrix.
 const deniedRoutes = [
     ['/dashboard', 'view', 'doShowDashboard', 'Dashboard'],
     ['/channels', 'view', 'doShowChannel', 'Channels'],
-    ['/messages', 'view', 'doShowMessages', 'Messages'],
-    ['/events', 'view', 'doShowEvents', 'Events'],
-    ['/alerts', 'view', 'doShowAlerts', 'Alerts'],
-    ['/users', 'view', 'doShowUsers', 'Users'],
     ['/settings?tab=server', 'view', 'doShowSettings', 'Settings'],
-    ['/extensions', 'view', 'doShowExtensions', 'Extensions'],
-    ['/code-templates', 'channel', 'doEditCodeTemplates', 'Code Templates'],
-    ['/global-scripts', 'channel', 'doEditGlobalScripts', 'Global Scripts'],
     ['/messages/c-started', 'view', 'doShowMessages'],
-    ...['edit', 'guided', 'filter/0', 'transformer/0', 'response/1'].map(path => [`/channels/c-started/${path}`, 'view', 'doShowChannel']),
-    ...['edit', 'guided'].map(path => [`/channels/c-started/${path}`, 'channel', 'doEditChannel']),
-    ['/channels/c-started/filter/0', 'channelEdit', 'doEditFilter'],
+    ['/channels/c-started/edit', 'channel', 'doEditChannel'],
     ['/channels/c-started/transformer/0', 'channelEdit', 'doEditTransformer'],
-    ['/channels/c-started/response/1', 'channelEdit', 'doEditResponseTransformer'],
-    ...['edit', 'guided'].map(path => [`/alerts/al-1/${path}`, 'view', 'doShowAlerts']),
-    ...['edit', 'guided'].map(path => [`/alerts/al-1/${path}`, 'alert', 'doEditAlert']),
-    ...['/channels/new/guided'].flatMap(path => [
-        [path, 'view', 'doShowChannel'], [path, 'channel', 'doNewChannel'],
-    ]),
-    ['/channels/new-channel/edit?new=1', 'view', 'doShowChannel'],
-    ...['/alerts/new/guided'].flatMap(path => [
-        [path, 'view', 'doShowAlerts'], [path, 'alert', 'doNewAlert'],
-    ]),
-    ['/alerts/new-alert/edit?new=1', 'view', 'doShowAlerts'],
+    ['/alerts/al-1/edit', 'alert', 'doEditAlert'],
+    ['/channels/new/guided', 'channel', 'doNewChannel'],
+    ['/alerts/new/guided', 'alert', 'doNewAlert'],
 ];
 
 for (const [path, group, task, nav] of deniedRoutes) {

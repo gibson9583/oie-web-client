@@ -11,16 +11,22 @@
   ],
   "scripts": {
     "lint": "eslint .",
-    "typecheck": "tsc -p type-tests/tsconfig.json && tsc -p web-administrator/tsconfig.json && tsc -p web-administrator/tsconfig.server.json --noEmit && tsc -p web-administrator/tsconfig.plugins.json && tsc -p web-administrator/tsconfig.views.json && tsc -p e2e/tsconfig.json",
+    "typecheck": "tsc -p type-tests/tsconfig.json && tsc -p web-administrator/tsconfig.json && tsc -p web-administrator/tsconfig.server.json --noEmit && tsc -p web-administrator/tsconfig.plugins.json && tsc -p web-administrator/tsconfig.views.json && tsc -p e2e/tsconfig.json && tsc -p tests/tsconfig.json",
     "pree2e": "npm run build -w web-administrator",
     "e2e": "playwright test",
     "e2e:live": "E2E_LIVE=1 playwright test --project=live",
     "pretest": "node web-administrator/tools/build-vendor.mjs",
-    "test": "npm test -w web-administrator && node --test tools/*.test.mjs",
+    "test": "npm test -w web-administrator && node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tools/case-reporter.mjs --test-reporter-destination=.node-cases.jsonl tools/*.test.mjs",
     "build:war": "npm run build:war -w web-administrator",
     "wiki:screenshots": "playwright test --config tools/wiki-playwright.config.ts",
     "vendor:zip": "esbuild node_modules/@zip.js/zip.js/lib/zip-core.js --bundle --format=esm --minify --legal-comments=none --outfile=web-administrator/client/vendor/zipjs.min.js",
-    "gen:userapi": "node web-administrator/tools/gen-userapi.mjs"
+    "gen:userapi": "node web-administrator/tools/gen-userapi.mjs",
+    "test:fast": "vitest run",
+    "test:watch": "vitest",
+    "test:http": "node --experimental-strip-types --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tools/case-reporter.mjs --test-reporter-destination=.http-cases.jsonl tools/packaged/http.test.mjs",
+    "test:fast:ci": "vitest run --reporter=default --reporter=json --outputFile.json=.fast-cases.json",
+    "test:manifest": "node tools/browser-audit.mjs manifest",
+    "test:baseline": "node tools/browser-audit.mjs baseline"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.13.0",
@@ -29,6 +35,8 @@
     "@babel/plugin-syntax-jsx": "^8.0.1",
     "@babel/preset-typescript": "^8.0.1",
     "@playwright/test": "^1.64.1",
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/react": "16.3.3",
     "@types/express": "^5.0.6",
     "@types/node": "^26.1.2",
     "@types/react": "^19.2.18",
@@ -37,7 +45,10 @@
     "eslint-plugin-react": "^7.37.5",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.8.0",
-    "typescript": "^7.0.2"
+    "jsdom": "26.1.0",
+    "typescript": "^7.0.2",
+    "vitest": "4.1.12",
+    "yaml": "2.9.1"
   },
   "overrides": {
     "eslint-plugin-react": {

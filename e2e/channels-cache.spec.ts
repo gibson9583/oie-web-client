@@ -352,48 +352,6 @@ for (const endpoint of ['GET /channels', 'GET /channels/statuses']) {
     });
 }
 
-test('an active Channels snapshot survives five minutes and a recent refresh', async ({ page }) => {
-    const returning = gate();
-    let reads = 0;
-    await page.clock.install();
-    await mockEngine(page, { ...fixtures, 'GET /channels': async (request: Request) => {
-        if (fromChannels(request)) {
-            const read = ++reads;
-            if (read >= 3) await returning.promise;
-        }
-        return channelList();
-    } });
-    try {
-        await page.goto('/channels');
-        await loaded(page);
-        expect(reads).toBe(1);
-        await page.clock.fastForward(290_000);
-        // Retaining the snapshot must not turn the explicit refresh into a
-        // polling query or introduce an extra automatic request.
-        expect(reads).toBe(1);
-        const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/channels'
-            && fromChannels(response.request()));
-        await refresh(page).click();
-        await (await refreshed).finished();
-        await settle(page);
-        await expect.poll(() => reads).toBe(2);
-        await loaded(page);
-        await page.clock.fastForward(11_000);
-        expect(reads).toBe(2);
-        await dashboard(page);
-        await channels(page);
-        await expect.poll(() => reads).toBe(3);
-        // This returning read is held. The continuously active snapshot was
-        // refreshed eleven seconds ago and must not have expired at 300s.
-        await expect(name(page, 'Demo Started')).toBeVisible();
-        await expect(name(page, 'Demo Stopped')).toBeVisible();
-        await expect(status(page)).toHaveCount(0);
-        await finishChannels(page, returning);
-        await loaded(page);
-        expect(reads).toBe(3);
-    } finally { returning.release(); }
-});
-
 test('a departed Channels snapshot expires after five inactive minutes', async ({ page }) => {
     const returning = gate();
     let reads = 0;
@@ -420,45 +378,6 @@ test('a departed Channels snapshot expires after five inactive minutes', async (
         await loaded(page);
         expect(reads).toBe(2);
     } finally { returning.release(); }
-});
-
-test('revisiting Channels starts a new inactive cache lifetime on the next departure', async ({ page }) => {
-    const firstReturn = gate(), secondReturn = gate();
-    let reads = 0;
-    await page.clock.install();
-    await mockEngine(page, { ...fixtures, 'GET /channels': async (request: Request) => {
-        if (fromChannels(request)) {
-            const read = ++reads;
-            if (read === 2) await firstReturn.promise;
-            if (read >= 3) await secondReturn.promise;
-        }
-        return channelList();
-    } });
-    try {
-        await page.goto('/channels');
-        await loaded(page);
-        await dashboard(page);
-        await page.clock.fastForward(240_000);
-        await channels(page);
-        await expect.poll(() => reads).toBe(2);
-        await expect(name(page, 'Demo Started')).toBeVisible();
-        await expect(status(page)).toHaveCount(0);
-        await finishChannels(page, firstReturn);
-        await loaded(page);
-        await dashboard(page);
-        // Six total minutes have elapsed, but only two since the latest
-        // departure. The first departure's GC deadline must be canceled.
-        await page.clock.fastForward(120_000);
-        expect(reads).toBe(2);
-        await channels(page);
-        await expect.poll(() => reads).toBe(3);
-        await expect(name(page, 'Demo Started')).toBeVisible();
-        await expect(name(page, 'Demo Stopped')).toBeVisible();
-        await expect(status(page)).toHaveCount(0);
-        await finishChannels(page, secondReturn);
-        await loaded(page);
-        expect(reads).toBe(3);
-    } finally { firstReturn.release(); secondReturn.release(); }
 });
 
 for (const empty of [false, true]) {

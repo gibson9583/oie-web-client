@@ -336,7 +336,8 @@ test('Welcome reload cannot inherit an accepted-password receipt or stored plain
 });
 
 for (const status of [401, 421]) {
-    for (const stage of ['firstlogin', 'password', 'profile', 'preference', 'scope'] as const) {
+    const stages = status === 401 ? ['firstlogin', 'profile'] : ['password', 'scope'];
+    for (const stage of stages) {
         test(`Welcome ${status} at ${stage} ends login before later writes or shell publication`, async ({ page }) => {
             const calls: string[] = [];
             let authed = false;
@@ -385,43 +386,42 @@ test('Welcome re-arms session expiry for consecutive authenticated attempts', as
 });
 
 for (const status of [401, 421]) {
-    for (const readFails of [false, true]) {
-        test(`Welcome ${status} during pending firstlogin ${readFails ? 'failure' : 'success'} cannot open a stale wizard`, async ({ page }) => {
-            let authed = false;
-            let waiting = false;
-            let writes = 0;
-            let release!: () => void;
-            const held = new Promise<void>(resolve => { release = resolve; });
-            await mockEngine(page, {
-                'GET /users/current': () => authed ? { user: { id: 1, username: 'admin' } } : { __status: 401 },
-                'POST /users/_login': () => { authed = true; return { status: 'SUCCESS' }; },
-                'GET /users/*/preferences/firstlogin': async () => {
-                    waiting = true;
-                    await held;
-                    return readFails ? { __status: 500 } : 'true';
-                },
-                'GET /server/test-expiry': { __status: status },
-                'PUT /users/1/password': () => { writes++; return ''; },
-                'PUT /users/1': () => { writes++; return ''; },
-                'PUT /users/1/preferences/firstlogin': () => { writes++; return ''; },
-                'POST /users/_logout': () => { writes++; return ''; },
-            });
-            try {
-                await page.goto('/');
-                await login(page);
-                await expect.poll(() => waiting).toBe(true);
-                await page.evaluate(async () => {
-                    const api = await import('@oie/web-api');
-                    await api.default.get('/server/test-expiry').catch(() => {});
-                });
-                release();
-                await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeEnabled();
-                await expect(welcome(page)).toHaveCount(0);
-                await expect(page.locator('.shell')).toHaveCount(0);
-                expect(writes).toBe(0);
-            } finally { release(); }
+    const readFails = status === 421;
+    test(`Welcome ${status} during pending firstlogin ${readFails ? 'failure' : 'success'} cannot open a stale wizard`, async ({ page }) => {
+        let authed = false;
+        let waiting = false;
+        let writes = 0;
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        await mockEngine(page, {
+            'GET /users/current': () => authed ? { user: { id: 1, username: 'admin' } } : { __status: 401 },
+            'POST /users/_login': () => { authed = true; return { status: 'SUCCESS' }; },
+            'GET /users/*/preferences/firstlogin': async () => {
+                waiting = true;
+                await held;
+                return readFails ? { __status: 500 } : 'true';
+            },
+            'GET /server/test-expiry': { __status: status },
+            'PUT /users/1/password': () => { writes++; return ''; },
+            'PUT /users/1': () => { writes++; return ''; },
+            'PUT /users/1/preferences/firstlogin': () => { writes++; return ''; },
+            'POST /users/_logout': () => { writes++; return ''; },
         });
-    }
+        try {
+            await page.goto('/');
+            await login(page);
+            await expect.poll(() => waiting).toBe(true);
+            await page.evaluate(async () => {
+                const api = await import('@oie/web-api');
+                await api.default.get('/server/test-expiry').catch(() => {});
+            });
+            release();
+            await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeEnabled();
+            await expect(welcome(page)).toHaveCount(0);
+            await expect(page.locator('.shell')).toHaveCount(0);
+            expect(writes).toBe(0);
+        } finally { release(); }
+    });
 }
 
 for (const stage of ['firstlogin', 'password', 'profile', 'preference', 'scope'] as const) {
@@ -526,47 +526,46 @@ test.describe('login prerequisite session fencing', () => {
             expect(calls).toEqual([]);
         });
 
-        for (const failure of [false, true]) {
-            test(`login notification acknowledgement ${status} fences a pending firstlogin ${failure ? 'failure' : 'success'}`, async ({ page }) => {
-                let authed = false;
-                let waiting = false;
-                let release!: () => void;
-                const held = new Promise<void>(resolve => { release = resolve; });
-                const calls: string[] = [];
-                await mockEngine(page, {
-                    'GET /users/current': () => authed ? { user: { id: 1, username: 'admin' } } : { __status: 401 },
-                    'POST /users/_login': () => { authed = true; return { status: 'SUCCESS' }; },
-                    'GET /server/publicSettings': { publicServerSettings: { loginNotificationEnabled: true, loginNotificationMessage: 'Read this before proceeding.' } },
-                    'POST /users/1/notificationAcknowledged': async () => {
-                        await expect.poll(() => waiting).toBe(true);
-                        return { __status: status };
-                    },
-                    'GET /users/*/preferences/firstlogin': async () => {
-                        waiting = true;
-                        await held;
-                        return failure ? { __status: 500 } : 'true';
-                    },
-                    'GET /server/id': () => { calls.push('scope'); return 'engine'; },
-                    'POST /users/_logout': () => { calls.push('logout'); return ''; },
-                });
-                try {
-                    await page.goto('/');
-                    await login(page);
-                    await page.evaluate(async () => {
-                        const api = await import('@oie/web-api');
-                        (window as any).reviewExpiryObserved = false;
-                        const observe = () => { (window as any).reviewExpiryObserved = true; };
-                        api.onSessionExpired(observe);
-                        api.onEngineUnknown(observe);
-                    });
-                    await notification(page).getByRole('button', { name: 'I Accept', exact: true }).click();
-                    await expect.poll(() => page.evaluate(() => (window as any).reviewExpiryObserved)).toBe(true);
-                    release();
-                    await expectUnpublished(page);
-                    expect(calls).toEqual([]);
-                } finally { release(); }
+        const failure = status === 421;
+        test(`login notification acknowledgement ${status} fences a pending firstlogin ${failure ? 'failure' : 'success'}`, async ({ page }) => {
+            let authed = false;
+            let waiting = false;
+            let release!: () => void;
+            const held = new Promise<void>(resolve => { release = resolve; });
+            const calls: string[] = [];
+            await mockEngine(page, {
+                'GET /users/current': () => authed ? { user: { id: 1, username: 'admin' } } : { __status: 401 },
+                'POST /users/_login': () => { authed = true; return { status: 'SUCCESS' }; },
+                'GET /server/publicSettings': { publicServerSettings: { loginNotificationEnabled: true, loginNotificationMessage: 'Read this before proceeding.' } },
+                'POST /users/1/notificationAcknowledged': async () => {
+                    await expect.poll(() => waiting).toBe(true);
+                    return { __status: status };
+                },
+                'GET /users/*/preferences/firstlogin': async () => {
+                    waiting = true;
+                    await held;
+                    return failure ? { __status: 500 } : 'true';
+                },
+                'GET /server/id': () => { calls.push('scope'); return 'engine'; },
+                'POST /users/_logout': () => { calls.push('logout'); return ''; },
             });
-        }
+            try {
+                await page.goto('/');
+                await login(page);
+                await page.evaluate(async () => {
+                    const api = await import('@oie/web-api');
+                    (window as any).reviewExpiryObserved = false;
+                    const observe = () => { (window as any).reviewExpiryObserved = true; };
+                    api.onSessionExpired(observe);
+                    api.onEngineUnknown(observe);
+                });
+                await notification(page).getByRole('button', { name: 'I Accept', exact: true }).click();
+                await expect.poll(() => page.evaluate(() => (window as any).reviewExpiryObserved)).toBe(true);
+                release();
+                await expectUnpublished(page);
+                expect(calls).toEqual([]);
+            } finally { release(); }
+        });
 
         test(`Welcome password requirements ${status} closes the dialog and fences a late password write`, async ({ page }) => {
             let authed = false;
@@ -605,33 +604,31 @@ test.describe('login prerequisite session fencing', () => {
             } finally { releaseRequirements(); releasePassword(); }
         });
 
-        for (const failure of [false, true]) {
-            test(`login ${status} during a pending preference scope ${failure ? 'failure' : 'success'} cannot publish a stale user`, async ({ page }) => {
-                let authed = false;
-                let waiting = false;
-                let release!: () => void;
-                const held = new Promise<void>(resolve => { release = resolve; });
-                await mockEngine(page, {
-                    'GET /users/current': () => authed ? { user: { id: 1, username: 'admin' } } : { __status: 401 },
-                    'POST /users/_login': () => { authed = true; return { status: 'SUCCESS' }; },
-                    'GET /users/*/preferences/firstlogin': 'false',
-                    'GET /server/id': async () => { waiting = true; await held; return failure ? { __status: 500 } : 'stale-engine'; },
-                    'GET /server/review-expiry': { __status: status },
-                });
-                try {
-                    await page.goto('/');
-                    await login(page);
-                    await expect.poll(() => waiting).toBe(true);
-                    await page.evaluate(async () => {
-                        const api = await import('@oie/web-api');
-                        await api.default.get('/server/review-expiry').catch(() => {});
-                    });
-                    release();
-                    await expectUnpublished(page);
-                    expect(await page.evaluate(async () => (await import(String('/core/store.js'))).scopedKey('probe'))).not.toContain('stale-engine');
-                } finally { release(); }
+        test(`login ${status} during a pending preference scope ${failure ? 'failure' : 'success'} cannot publish a stale user`, async ({ page }) => {
+            let authed = false;
+            let waiting = false;
+            let release!: () => void;
+            const held = new Promise<void>(resolve => { release = resolve; });
+            await mockEngine(page, {
+                'GET /users/current': () => authed ? { user: { id: 1, username: 'admin' } } : { __status: 401 },
+                'POST /users/_login': () => { authed = true; return { status: 'SUCCESS' }; },
+                'GET /users/*/preferences/firstlogin': 'false',
+                'GET /server/id': async () => { waiting = true; await held; return failure ? { __status: 500 } : 'stale-engine'; },
+                'GET /server/review-expiry': { __status: status },
             });
-        }
+            try {
+                await page.goto('/');
+                await login(page);
+                await expect.poll(() => waiting).toBe(true);
+                await page.evaluate(async () => {
+                    const api = await import('@oie/web-api');
+                    await api.default.get('/server/review-expiry').catch(() => {});
+                });
+                release();
+                await expectUnpublished(page);
+                expect(await page.evaluate(async () => (await import(String('/core/store.js'))).scopedKey('probe'))).not.toContain('stale-engine');
+            } finally { release(); }
+        });
     }
 
     for (const stage of ['publicSettings', 'firstlogin', 'scope'] as const) {

@@ -1,6 +1,8 @@
 # End-to-end tests
 
-Playwright tests for the web admin's core workflows. Two modes:
+Start with the [test workflow and coverage audit](TESTING.md). It covers Node,
+Vitest, post-build HTTP checks, the mocked PR budget and the publication gates.
+Playwright has two kinds of projects.
 
 - **`ui` (default, mocked)** — `/api/*` is intercepted in the browser
   (`mock.ts` + `fixtures.ts`), so the suite runs deterministically with **no
@@ -13,19 +15,21 @@ Playwright tests for the web admin's core workflows. Two modes:
 ## Run
 
 ```bash
-npm run e2e                 # mocked suite (each worker boots its own Node server)
-npm run e2e -- --headed     # watch it in a browser
-npm run e2e -- e2e/login.spec.ts
-E2E_WORKERS=1 npm run e2e   # serial, e.g. to bisect a flake
+npm run e2e -- --project=ui --workers=1 e2e/login.spec.ts
+# After a production build, for test-only edits
+npx playwright test --project=ui --workers=1 e2e/login.spec.ts
+OIE_BROWSER_MODE=ordinary npx playwright test --project=firefox --workers=1 e2e/login.spec.ts
 ```
 
-First time only: `npx playwright install chromium firefox webkit`.
+First time only, install the selected engines with
+`npx playwright install chromium firefox webkit`. Apply workspace preflight
+and watchdog requirements to discovery and test runs. Run one project at
+a time locally, starting with Chromium, with no concurrent builds or suites.
 
-The default run includes the full `ui` catalog in Chromium and critical release
-flows in `firefox` and `webkit`. Use `--project=ui` for the Chromium catalog or
-`--project=firefox --project=webkit` for the additional engines. The critical
-selection covers editor saves, pending-action dialogs, keyboard accessibility,
-downloads, Monaco and textarea fallback, authentication and plugin recovery.
+By default, `ui` runs every mocked case in Chromium. The `firefox` and `webkit`
+projects use the full retained cross-browser catalog unless ordinary mode is
+explicit. Native interactions, downloads, Monaco and textarea fallback,
+authentication and plugin recovery are represented in both modes.
 Playwright WebKit coverage does not substitute for a release check in Safari.
 On macOS, the step-control test uses Safari's
 [Option-Tab keyboard navigation](https://support.apple.com/en-ae/guide/safari/cpsh003/mac).
@@ -34,7 +38,7 @@ engine authentication endpoints remain mocked. Multipart tests inspect the
 submitted FormData because WebKit's interception data omits Blob part contents;
 live engine contracts are the check for actual multipart delivery.
 
-The mocked suite runs in parallel: every worker starts its own web-administrator
+CI runs mocked cases in parallel. Locally the default is one worker. In both settings, every worker starts its own web-administrator
 on a free port with a **fixed config** (`e2e/base.ts`), so a run is hermetic —
 it neither reads your `config.json` nor probes whatever engine you have running,
 and it never collides with a dev server on `:3030`. Specs import `test` from
@@ -47,20 +51,20 @@ Start OIE and the deployment under test, then:
 
 ```bash
 # web admin already running on :3030, proxying to your engine
-E2E_USER=admin E2E_PASS=admin npm run e2e:live
+E2E_USER=admin E2E_PASS=admin npm run e2e:live -- --workers=1
 
 # Docker/Node on another local port
-E2E_BASE_URL=http://localhost:3031 E2E_USER=admin E2E_PASS=admin npm run e2e:live
+E2E_BASE_URL=http://localhost:3031 E2E_USER=admin E2E_PASS=admin npm run e2e:live -- --workers=1
 
 # WAR mounted in the local OIE servlet container (self-signed TLS is accepted)
 E2E_BASE_URL=https://localhost:8443/oie-webadmin E2E_EXPECT_DEPLOYMENT=war \
-  E2E_USER=admin E2E_PASS=admin npm run e2e:live
+  E2E_USER=admin E2E_PASS=admin npm run e2e:live -- --workers=1
 ```
 
-`reuseExistingServer` makes the `live` project use the already-running target
-and its real engine. The live test logs in, creates an undeployed disposable
-channel, reads it from the channel list, and deletes it again. It requires engine
-4.6.0 and client 1.0.0 by default; override `E2E_EXPECT_ENGINE_VERSION` or
+The live projects use an already running deployment and its real engine. They
+discover ten separate cases per enabled project in four files. Some require
+disposable infrastructure and state from the owned contract runner. The basic
+smoke test creates, reads and deletes an undeployed channel. Override `E2E_EXPECT_ENGINE_VERSION` or
 `E2E_EXPECT_CLIENT_VERSION` only when deliberately validating another release.
 Set `E2E_EXPECT_DEPLOYMENT=war` to require the WAR deployment marker.
 
@@ -68,14 +72,14 @@ Set `E2E_EXPECT_DEPLOYMENT=war` to require the WAR deployment marker.
 
 | File | Purpose |
 |---|---|
-| `playwright.config.ts` (repo root) | `ui` + `live` projects; parallel workers |
+| `playwright.config.ts` (repo root) | Mocked Chromium, Firefox and WebKit plus opt-in live Chromium and WebKit |
 | `base.ts` | the `test` specs import: one server per worker, fixed config, per-worker `baseURL` |
 | `server-harness.ts` | `startWebAdmin()` — boots a real web-administrator server on a free port |
 | `sso.spec.ts` | the engine-hosted OIDC flow, mocked in the browser: provider, engine endpoints, and the ticket login |
 | `fixtures.ts` | canned engine responses in the XStream wire shapes the client expects |
 | `mock.ts` | `mockEngine(page, overrides)` route interceptor + `login()` helper |
 | `*.spec.ts` | mocked workflow tests (login, dashboard + `cards` card view, channels, `channel-wizard`/`alert-wizard` guided builders, …) |
-| `live.spec.ts` | opt-in real-engine login + channel CRUD smoke |
+| `live.spec.ts` and `*.live.spec.ts` | Opt-in real-engine smoke, runtime, message removal and upgrade contracts |
 
 ## Adding tests / fixtures
 

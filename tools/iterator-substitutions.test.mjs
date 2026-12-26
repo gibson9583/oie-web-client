@@ -511,3 +511,41 @@ test('an empty or ambiguous imported prefix never matches an unrelated mapping',
     assert.equal(child.mapping, mapped);
     assert.equal(child.defaultValue, unrelated);
 });
+
+// Assert the wire children after a move, including a reload before detachment.
+// Browser coverage still drives the picker, hierarchy and actual save endpoint.
+for (const { name, prefixes = [prefix], inboundDataType = 'HL7V2', source, expected, detach = false, builder = false } of [
+    { name: 'overlapping HL7 prefixes', prefixes: [prefix, prefix + "[i]['OBX.5']"],
+        source: prefix + "[0]['OBX.5'][0]", expected: prefix + "[i]['OBX.5'][i]" },
+    { name: 'fixed HL7 repetition', source: prefix + "[0]['OBX.5'][1]['OBX.5.1'].toString()",
+        expected: prefix + "[i]['OBX.5'][1]['OBX.5.1'].toString()" },
+    { name: 'partial XML prefix', inboundDataType: 'XML', prefixes: ['msg.rows'],
+        source: 'msg.rowsExtra[0].value.toString()', expected: 'msg.rowsExtra[0].value.toString()' },
+    { name: 'unrelated Builder target', inboundDataType: 'XML', builder: true,
+        source: "tmp['aux'][1]", expected: "tmp['aux'][1]" },
+    { name: 'HL7 signed suffix', detach: true, source: prefix + "[0]['OBX.5'].toString().slice(-2)",
+        expected: prefix + "[i][0]['OBX.5'].toString().slice(-2)" },
+    { name: 'HL7 fallback', detach: true, source: prefix + "[0]['OBX.5'].toString() || 'unknown'",
+        expected: prefix + "[i][0]['OBX.5'].toString() || 'unknown'" },
+    { name: 'JSON regex on msg', inboundDataType: 'JSON', prefixes: ['msg'], detach: true,
+        source: "msg[0]['OBX.5'].toString().replace(/-/g, '')", expected: "msg[i]['OBX.5'].toString().replace(/-/g, '')" }
+]) {
+    test('serialized Iterator assignment preserves ' + name, () => {
+        const model = { inboundDataType };
+        const loop = { ...iterator, properties: { target: prefixes[0], indexVariable: 'i', prefixSubstitutions: { string: prefixes } } };
+        const step = builder
+            ? { __type: 'com.mirth.connect.plugins.messagebuilder.MessageBuilderStep', mapping: "'changed'", messageSegment: source }
+            : { __type: 'com.mirth.connect.plugins.mapper.MapperStep', mapping: source };
+        relocateElementIteratorVariables(step, [], [loop], model);
+        const wire = serializeEditorElements([{ ...loop, __children: [step] }]);
+        const saved = wire[loop.__type][0].properties.children;
+        assert.equal(saved[step.__type].length, 1);
+        assert.equal(saved[step.__type][0][builder ? 'messageSegment' : 'mapping'], expected);
+        if (builder) assert.equal(saved[step.__type][0].mapping, "'changed'");
+        if (detach) {
+            const [reloaded] = elementsToArray(JSON.parse(JSON.stringify(saved)));
+            relocateElementIteratorVariables(reloaded, [loop], [], model);
+            assert.equal(serializeEditorElements([reloaded])[step.__type][0].mapping, source);
+        }
+    });
+}

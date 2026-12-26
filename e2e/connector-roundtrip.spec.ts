@@ -1,6 +1,6 @@
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
-import { CASES, makeChannel } from './connector-fixtures.js';
+import { CASES, findNullSchemeProperties, makeChannel } from './connector-fixtures.js';
 
 /*
  * Per-connector serialization safety net. The existing channel-roundtrip.spec.js
@@ -21,9 +21,14 @@ for (const c of CASES) {
     test(`${c.name} (${c.mode}) round-trips its properties`, async ({ page }) => {
         const id = `rt-${c.name.toLowerCase().replace(/\s+/g, '-')}-${c.mode.toLowerCase()}`;
         const expected = c.properties();
-        const channel = c.mode === 'SOURCE'
-            ? makeChannel(id, { source: { transportName: c.name, properties: c.properties() } })
-            : makeChannel(id, { destination: { transportName: c.name, properties: c.properties() } });
+        // Legacy File exports may include this key as null. Serializing it
+        // again produces an abstract SchemeProperties element on the engine.
+        const isFile = c.name === 'File Reader' || c.name === 'File Writer';
+        const properties = isFile ? { ...c.properties(), schemeProperties: null } : c.properties();
+        const channel = makeChannel(id, {
+            [c.mode === 'SOURCE' ? 'source' : 'destination']: { transportName: c.name, properties }
+        });
+        channel.exportData = { metadata: { enabled: true } };
 
         await mockEngine(page, { [`GET /channels/${id}`]: { channel } });
 
@@ -62,7 +67,12 @@ for (const c of CASES) {
         await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
         await expect.poll(() => putBody, { timeout: 8000 }).not.toBeNull();
 
-        const sent = JSON.parse(putBody).channel;
+        const payload = JSON.parse(putBody);
+        const sent = payload.channel;
+        expect(sent.name).toBe('Edited Channel');
+        expect(sent.exportData.metadata.enabled).toBe(true);
+        expect(putBody).not.toContain('"schemeProperties":null');
+        expect(findNullSchemeProperties(payload)).toEqual([]);
         const props = c.mode === 'SOURCE'
             ? sent.sourceConnector.properties
             : asArray(sent.destinationConnectors.connector)[0].properties;
@@ -83,7 +93,9 @@ function setAt(obj: any, key: any, val: any) {
     ks.reduce((o: any, k: any) => o[k], obj)[last] = val;
 }
 
-for (const c of CASES.filter((x) => x.edit)) {
+// Keep a nested source field and a destination file edit here. The remaining
+// field edits use the same registered panels and PUT serializer in Vitest.
+for (const c of CASES.filter(x => ['TCP Listener', 'File Writer'].includes(x.name))) {
     test(`${c.name} (${c.mode}) round-trips an edited panel field`, async ({ page }) => {
         const id = `wt-${c.name.toLowerCase().replace(/\s+/g, '-')}-${c.mode.toLowerCase()}`;
         const channel = c.mode === 'SOURCE'

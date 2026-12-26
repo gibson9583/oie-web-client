@@ -86,11 +86,16 @@ test('F20: failed catalog requests can be retried without reloading the applicat
     let failed = true;
     const combo = await openChannelWriter(page, 'ch-alpha-2', () => failed
         ? { __status: 503, body: { message: 'catalog unavailable' } } : IDS_AND_NAMES);
-    await expect(page.getByRole('status')).toContainText('Could not load channels');
+    const picker = combo.locator('..');
+    const status = picker.getByRole('status');
+    const storedId = picker.getByPlaceholder('<None>', { exact: true });
+    await expect(status).toContainText('Could not load channels');
     await expect(combo).toBeDisabled();
-    await expect(page.locator('input[placeholder="<None>"]')).toHaveValue('ch-alpha-2');
+    await expect(storedId).toHaveValue('ch-alpha-2');
     failed = false;
-    await page.getByRole('button', { name: 'Refresh channels', exact: true }).click();
+    await picker.getByRole('button', { name: 'Refresh channels', exact: true }).click();
     await expect(combo).toBeEnabled();
     await expect(combo).toHaveValue('Alpha Channel');
+    await expect(storedId).toHaveValue('ch-alpha-2');
+    await expect(status).toHaveText('');
 });

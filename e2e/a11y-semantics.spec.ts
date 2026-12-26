@@ -22,12 +22,20 @@ test.beforeEach(async ({ page }) => {
 
 /* ---- dialogs ---------------------------------------------------------------- */
 
-test('a dialog is labelled, traps Tab, and restores focus on Escape', async ({ page }) => {
+test('a dialog is labelled, traps Tab, and restores focus on Escape', async ({ page, browserName }) => {
     await page.goto('/channels');
     await page.locator('tr', { hasText: 'Demo Started' }).first().click();
 
     const opener = page.getByRole('button', { name: 'Delete Channel', exact: true });
-    await opener.click();
+    // The dialog restores document.activeElement. WebKit doesn't focus a
+    // button on mouse click, so enter from the keyboard there.
+    if (browserName === 'webkit') {
+        await opener.focus();
+        await expect(opener).toBeFocused();
+        await page.keyboard.press('Enter');
+    } else {
+        await opener.click();
+    }
 
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();

@@ -33,9 +33,10 @@ import { channelDraftFromXml } from '../../core/channel-draft-xml.js';
 import { isInvalidChannelPlaceholder } from '../../core/channel-xml.js';
 import { channelMessageStorageMode, isXStreamBooleanTrue, xStreamText, decodeChannelTemplates, validateMetaDataNames } from '../../core/oie.js';
 import { channelScripts, channelScriptsMatch, normalizeImportedChannelRecords, normalizeImportedChannelScripts } from '../channel-settings.js';
-import { beginImportedChannelEdit, channelEditState, loadChannelForClone, readOriginalInvalidChannels, updateChannelWithConflict } from '../../core/channel-save.js';
+import { beginImportedChannelEdit, channelEditState, loadChannelForClone, readOriginalInvalidChannels } from '../../core/channel-save.js';
+import { writeImportedChannel } from '../channel-import-write.js';
 import { normalizeChannelDataTypeArrays } from '../../core/datatype-arrays.js';
-import { acknowledgedEnabledWrites, channelEnabledIntents, confirmChannelOverwrite, enabledWrites, isChannelDisabled, localEnabledWrite, pendingChannelOperation, readSavedChannel, validateChannelScripts, writeChannelEnabled, type ChannelEnabledIntent } from '../channel-persistence.js';
+import { acknowledgedEnabledWrites, channelEnabledIntents, enabledWrites, isChannelDisabled, localEnabledWrite, pendingChannelOperation, readSavedChannel, validateChannelScripts, writeChannelEnabled, type ChannelEnabledIntent } from '../channel-persistence.js';
 import * as router from '../../core/router.js';
 import { getPref, setPrefs } from '../../core/prefs.js';
 import { checkImportVersion, checkImportVersionFromDoc, compareVersions } from '../../core/import-guard.js';
@@ -615,11 +616,7 @@ async function importChannelElement(channelEl: Element, existing: any, {
             || isInvalidChannelPlaceholder(savedChannel)) throw new Error(`The engine saved "${resolved.name}" as an invalid channel. Verify that the required extensions are installed.`);
         return { ...resolved, openSaved: true };
     }
-    // Omit startEdit so the engine supplies its own clock. PUT also accepts
-    // new IDs; a reported conflict follows the editor's Swing-style choices.
-    const saved = await updateChannelWithConflict(resolved.id,
-        override => api.putXml(`/channels/${encodeURIComponent(resolved.id)}`, body, { override }),
-        { userId: store.getState('user')?.id, confirmConflict: () => confirmChannelOverwrite(resolved), assertSession });
+    const saved = await writeImportedChannel(resolved, assertSession, body);
     return saved ? resolved : false;
 }
 
@@ -1601,9 +1598,7 @@ export function ChannelsView() {
                 if (opensEditor) {
                     draft = { model: decodeChannelTemplates(obj) };
                 } else {
-                    const saved = await updateChannelWithConflict(obj.id,
-                        override => api.channels.update(obj.id, obj, override),
-                        { userId: store.getState('user')?.id, confirmConflict: () => confirmChannelOverwrite(obj), assertSession });
+                    const saved = await writeImportedChannel(obj, assertSession);
                     if (!saved) return;
                 }
             }

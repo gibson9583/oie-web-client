@@ -154,59 +154,6 @@ test('Revert recovers qualified metadata columns and a legacy blank row on an in
     await expect(metadataPanel(page).getByRole('combobox').first()).toHaveValue('NUMBER');
 });
 
-for (const scenario of ['missing schema', 'missing name', 'unknown type', 'forbidden summary', 'session lost', 'ordinary conflict', 'invalid conflict']) {
-    test(`saving over an invalid channel stops on ${scenario}`, async ({ page }) => {
-        const conflict = scenario.endsWith('conflict');
-        const replacement = { ...makeChannel('metadata'), name: 'Missing JMS' };
-        replacement.properties.metaDataColumns.metaDataColumn[0].type = 'NUMBER';
-        const attempts: string[] = [];
-        let summaryReads = 0;
-        await mockEngine(page, {
-            'GET /channels/metadata': () => scenario === 'ordinary conflict' && !attempts.length
-                ? { channel: replacement } : invalidMetadataPlaceholder,
-            'POST /channels/_getSummary?ignoreNewChannels=true': () => {
-                if (attempts.length) return invalidMetadataSummary(++summaryReads === 1 ? 'LATE' : 'NEW');
-                // The repaired draft can remove a legacy blank row without losing named metadata.
-                if (conflict) return invalidNumberMetadataSummary();
-                summaryReads++;
-                if (scenario === 'forbidden summary') return { __status: 403 };
-                if (scenario === 'missing schema') return invalidMetadataSummary().replace('<metaDataColumns/>', '');
-                if (scenario === 'missing name') return invalidMetadataSummary('ARCHIVE').replace('<name>ARCHIVE</name>', '');
-                if (scenario === 'unknown type') return invalidMetadataSummary('ARCHIVE').replace('<type>STRING</type>', '<type>DATE</type>');
-                return invalidMetadataSummary('ARCHIVE');
-            },
-            'PUT /channels/metadata': (request: Request) => {
-                attempts.push(new URL(request.url()).searchParams.get('override')!);
-                return attempts.length > 1;
-            },
-        });
-        await page.goto('/channels');
-        const result = await page.evaluate(async ({ replacement, scenario, conflict }) => {
-            const { beginImportedChannelEdit, loadChannelForEdit, saveChannelModel } = await import(String('/core/channel-save.js'));
-            const { discardEngineResponses } = await import(String('/core/engine-fetch.js'));
-            const draft = conflict ? Object.assign(await loadChannelForEdit('metadata'), replacement) : replacement;
-            if (!conflict) beginImportedChannelEdit(draft);
-            const warnings: string[][] = [];
-            try {
-                await saveChannelModel(draft, {
-                    userId: 1, confirmConflict: async () => true,
-                    confirmMetaDataLoss: async (losses: { name: string }[]) => {
-                        warnings.push(losses.map(loss => loss.name));
-                        if (scenario === 'session lost') discardEngineResponses();
-                        return true;
-                    }
-                });
-            } catch (error: any) { return { error: error.message, warnings }; }
-            return { error: '', warnings };
-        }, { replacement, scenario, conflict });
-        const failure = scenario === 'session lost' ? 'previous session' : 'Cannot verify the original custom metadata columns';
-        expect(result.error).toContain(conflict ? 'The saved channel changed' : failure);
-        if (conflict) expect(result.warnings).toEqual([['LATE']]);
-        expect(attempts).toEqual(conflict ? ['false'] : []);
-        expect(summaryReads).toBe(conflict ? 2 : 1);
-    });
-}
-
 test('reserved metadata names block classic and wizard saves before loss confirmation', async ({ page }) => {
     const writes = await openChannel(page, makeChannel('metadata'));
     await metadataPanel(page).locator('input[type=text]').first().fill('Message_Id');

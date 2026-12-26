@@ -1,0 +1,249 @@
+{"file":"e2e/a11y-semantics.spec.ts","path":["a context menu takes focus, moves on arrows, type-aheads, and Escape restores focus"]}
+{"file":"e2e/a11y-semantics.spec.ts","path":["a dialog is labelled, traps Tab, and restores focus on Escape"]}
+{"file":"e2e/a11y-semantics.spec.ts","path":["a sortable column header announces its sort state and sorts from the keyboard"]}
+{"file":"e2e/a11y-semantics.spec.ts","path":["the settings tabs are a tablist with arrow-key navigation and one tab stop"]}
+{"file":"e2e/a11y-semantics.spec.ts","path":["the status board is a treegrid with roving row focus and arrow navigation"]}
+{"file":"e2e/a11y-semantics.spec.ts","path":["toasts are announced through a polite live region"]}
+{"file":"e2e/alert-import-parity.spec.ts","path":["alert conflict cancel stops the batch and reports completed imports"]}
+{"file":"e2e/alert-import-parity.spec.ts","path":["alert import discards a name decision after session expiry"]}
+{"file":"e2e/alert-import-parity.spec.ts","path":["invalid alert may be renamed; imported names participate in subsequent conflicts"]}
+{"file":"e2e/alert-import-parity.spec.ts","path":["session expiry during the first alert write prevents subsequent writes and stale success"]}
+{"file":"e2e/alert-save-lifecycle.spec.ts","path":["F11: alert edit locks the submitted form until failure"]}
+{"file":"e2e/alert-save-lifecycle.spec.ts","path":["F11: alert guided locks the submitted form until success"]}
+{"file":"e2e/authorization-bootstrap.spec.ts","path":["an ordinary plugin import failure does not disable access"]}
+{"file":"e2e/authorization-bootstrap.spec.ts","path":["concurrent and completed loadPlugins calls share one registration"]}
+{"file":"e2e/authorization-bootstrap.spec.ts","path":["declared authorization provider: module request failure blocks bootstrap"]}
+{"file":"e2e/authorization-bootstrap.spec.ts","path":["known authorization provider: throw after installing blocks bootstrap"]}
+{"file":"e2e/authorization-bootstrap.spec.ts","path":["logout during delayed registration cannot reopen the prior session"]}
+{"file":"e2e/authorization-bootstrap.spec.ts","path":["reload retries discovery and opens the shell only after it succeeds"]}
+{"file":"e2e/authorization-bootstrap.spec.ts","path":["session invalidation during plugin publication cannot release authorization"]}
+{"file":"e2e/channel-dependencies.spec.ts","path":["F02: classic saves the core graph without Web Support and preserves fresh Swing edges"]}
+{"file":"e2e/channel-dependencies.spec.ts","path":["F02: wizard cancels a library conflict like Swing"]}
+{"file":"e2e/channel-import-parity.spec.ts","path":["Channel backup restores XStream control characters through the import dialog"]}
+{"file":"e2e/channel-import-parity.spec.ts","path":["Import Channel rejects an engine XML channel list without writing channels"]}
+{"file":"e2e/channel-import-parity.spec.ts","path":["XML import retains and validates typed lifecycle script text before deployment"]}
+{"file":"e2e/channel-import-parity.spec.ts","path":["bundled libraries abort following writes on partial template failure"]}
+{"file":"e2e/channel-import-parity.spec.ts","path":["group conflict retry sends the same channel without repeating bundled library writes"]}
+{"file":"e2e/channel-import-parity.spec.ts","path":["json import lets the user overwrite a conflict saved by unknown user"]}
+{"file":"e2e/channel-import-parity.spec.ts","path":["json overwrite import omits startEdit with browser clock 2001"]}
+{"file":"e2e/channel-import-parity.spec.ts","path":["warns when the engine saves an imported draft as invalid and preserves recovery XML"]}
+{"file":"e2e/channel-import-parity.spec.ts","path":["xml import lets the user cancel a conflict saved by another user"]}
+{"file":"e2e/channel-import-parity.spec.ts","path":["xml import retries a conflict saved by the current user without prompting"]}
+{"file":"e2e/channel-load-errors.spec.ts","path":["classic channel load reports a generic 500 and can be reopened after recovery"]}
+{"file":"e2e/channel-load-errors.spec.ts","path":["transient list failure keeps live models, denial revokes them, and retry restores the list"]}
+{"file":"e2e/channel-tags.spec.ts","path":["edit: unverifiable tags block save and retain edits for retry (\"<set><channelTag>\")"]}
+{"file":"e2e/channel-tags.spec.ts","path":["guided: unverifiable tags block save and retain edits for retry (\"<set><channelTag>\")"]}
+{"file":"e2e/channel-tags.spec.ts","path":["tag API rejects invalid XML instead of returning an empty set (\"<set><channelTag>\")"]}
+{"file":"e2e/channels-cache.spec.ts","path":["Clone rejects invalid and duplicate names, then allows cancel or discard without writing"]}
+{"file":"e2e/channels-cache.spec.ts","path":["a cached channel opens its current engine model by ID with Enter"]}
+{"file":"e2e/channels-cache.spec.ts","path":["a departed Channels snapshot expires after five inactive minutes"]}
+{"file":"e2e/channels-cache.spec.ts","path":["a full page reload does not restore the in-memory channel snapshot"]}
+{"file":"e2e/channels-cache.spec.ts","path":["a superseded refresh cannot overwrite newer rows or the next navigation snapshot"]}
+{"file":"e2e/channels-cache.spec.ts","path":["cached rows report GET /channels failure and recover on retry"]}
+{"file":"e2e/channels-cache.spec.ts","path":["keyboard Clone opens one prompt and preserves selection on cancel"]}
+{"file":"e2e/channels-cache.spec.ts","path":["large channel lists decode off the UI thread and match the native XML reader"]}
+{"file":"e2e/channels-cache.spec.ts","path":["large channel lists fall back after a worker script failure"]}
+{"file":"e2e/channels-cache.spec.ts","path":["large channel lists fall back after a worker stall failure"]}
+{"file":"e2e/channels-cache.spec.ts","path":["logout clears cached channels and late reads cannot expose them to the next user"]}
+{"file":"e2e/channels-cache.spec.ts","path":["returning from Dashboard displays the snapshot but gates actions that need channel models"]}
+{"file":"e2e/code-template-library-import.spec.ts","path":["an import holds the editor lock and prevents a duplicate picker or write"]}
+{"file":"e2e/code-template-library-import.spec.ts","path":["importing a library as a copy gives its templates new IDs and preserves original ownership"]}
+{"file":"e2e/code-template-library-import.spec.ts","path":["malformed library XML fails before any update"]}
+{"file":"e2e/code-template-library-import.spec.ts","path":["retrying a partially saved library copy reuses its generated library and template IDs"]}
+{"file":"e2e/code-template-links.spec.ts","path":["a deep-linked library retains the existing unsaved-navigation guard"]}
+{"file":"e2e/code-template-links.spec.ts","path":["failed initial library load retains the link target for retry"]}
+{"file":"e2e/code-template-types.spec.ts","path":["built-in type changes keep the JavaScript editor and its undo history"]}
+{"file":"e2e/code-template-types.spec.ts","path":["custom function declarations reach JavaScript suggestions and the Monaco worker without custom source"]}
+{"file":"e2e/code-template-types.spec.ts","path":["schema failures prevent all writes while incomplete custom source remains saveable"]}
+{"file":"e2e/command-palette-associations.spec.ts","path":["messages palette follows a late association removal with a pending catalog read"]}
+{"file":"e2e/command-palette-associations.spec.ts","path":["palette follows guided creation when a related save fails and retries"]}
+{"file":"e2e/command-palette-fallback.spec.ts","path":["a fallback 401 follows session expiry and removes the palette"]}
+{"file":"e2e/command-palette-fallback.spec.ts","path":["closing and reopening while pending prevents the earlier response from replacing current results"]}
+{"file":"e2e/command-palette-permissions.spec.ts","path":["permission removal requires reselection instead of running the next Settings command"]}
+{"file":"e2e/command-palette-permissions.spec.ts","path":["queued command rechecks logout after closing the palette"]}
+{"file":"e2e/command-palette-suggestions.spec.ts","path":["Enter waits for ArrowDown to reselect after a delayed template recent removes the chosen view"]}
+{"file":"e2e/command-palette-suggestions.spec.ts","path":["Enter waits for ArrowUp to reselect after a delayed template recent removes the chosen view"]}
+{"file":"e2e/command-palette-suggestions.spec.ts","path":["keyboard selection retains the recent destination when templates arrive above it"]}
+{"file":"e2e/command-palette-suggestions.spec.ts","path":["stationary pointer preserves keyboard selection and real movement restores hover"]}
+{"file":"e2e/command-palette-suggestions.spec.ts","path":["suggestions respect edit and template permissions at render and at activation"]}
+{"file":"e2e/command-palette.spec.ts","path":["Control+k cancels an early shortcut request without fetching channels"]}
+{"file":"e2e/command-palette.spec.ts","path":["Escape cancels an early shortcut request without fetching channels"]}
+{"file":"e2e/command-palette.spec.ts","path":["a queued shortcut stays blocked if a provider fails after installing its controller"]}
+{"file":"e2e/command-palette.spec.ts","path":["an early shortcut opens only after bootstrap and uses the verified permissions"]}
+{"file":"e2e/command-palette.spec.ts","path":["arrow keys move the selection and only one option is selected"]}
+{"file":"e2e/command-palette.spec.ts","path":["opens on the shortcut, closes on Escape, and returns focus"]}
+{"file":"e2e/connector-type-switch.spec.ts","path":["DESTINATION: prompt follows action-time edits and stops after reverting to defaults"]}
+{"file":"e2e/connector-type-switch.spec.ts","path":["confirmation cannot apply to a replaced session"]}
+{"file":"e2e/connector-type-switch.spec.ts","path":["target default factory failure preserves the old connector and allows retry"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["DICOM Sender: localPort loads, edits and saves Velocity expressions and numeric literals"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["DICOM Sender: port loads, edits and saves Velocity expressions and numeric literals"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["Document Writer imports rebind dimension edits without changing the original connector"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["Document Writer keeps typing focus, presets and units synchronized through save retry"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["Document Writer: pageHeight loads, edits and saves Velocity expressions and numeric literals"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["Document Writer: pageWidth loads, edits and saves Velocity expressions and numeric literals"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["HTTP Sender: proxyPort loads, edits and saves Velocity expressions and numeric literals"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["HTTP Sender: socketTimeout loads, edits and saves Velocity expressions and numeric literals"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["SMTP Sender: localPort loads, edits and saves Velocity expressions and numeric literals"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["SMTP Sender: smtpPort loads, edits and saves Velocity expressions and numeric literals"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["SMTP Sender: timeout loads, edits and saves Velocity expressions and numeric literals"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["TCP Listener: listenerConnectorProperties.port loads, edits and saves Velocity expressions and numeric literals"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["TCP Listener: remotePort loads, edits and saves Velocity expressions and numeric literals"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["TCP Listener: responsePort loads, edits and saves Velocity expressions and numeric literals"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["TCP Sender: localPort loads, edits and saves Velocity expressions and numeric literals"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["TCP Sender: port expressions survive mode changes and http save failure before retry"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["TCP Sender: remotePort loads, edits and saves Velocity expressions and numeric literals"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["Web Service Sender: socketTimeout loads, edits and saves Velocity expressions and numeric literals"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["channel wizard keeps Document Writer dimensions editable through navigation and creation"]}
+{"file":"e2e/connector-velocity.spec.ts","path":["channel wizard saves TCP source and destination port expressions"]}
+{"file":"e2e/dashboard.spec.ts","path":["Send Message uses the explicit channel from a channel context menu"]}
+{"file":"e2e/dashboard.spec.ts","path":["boots straight to the dashboard with channel rows"]}
+{"file":"e2e/database-driver-validation.spec.ts","path":["Database Reader: SQL placeholder blocks Validate and Save before any PUT"]}
+{"file":"e2e/database-driver-validation.spec.ts","path":["SQL and script modes validate drivers consistently for both boolean wire shapes"]}
+{"file":"e2e/datapruner-save.spec.ts","path":["Data Pruner Save Changes refuses navigation when newer edits still need saving"]}
+{"file":"e2e/datapruner-save.spec.ts","path":["Data Pruner retains newer edits after failed save and saves them on retry"]}
+{"file":"e2e/datatype-channel-actions.spec.ts","path":["failed JSON channel write retries with the same normalized payload"]}
+{"file":"e2e/dependency-handoff.spec.ts","path":["F09: graph-only edits stay dirty through both editor switches"]}
+{"file":"e2e/destination-grid-scroll.spec.ts","path":["a long destinations grid scrolls and keeps the editor visible"]}
+{"file":"e2e/destination-mappings.spec.ts","path":["classic file Monaco: channel mappings follow selection and insert through rail and code view"]}
+{"file":"e2e/destination-mappings.spec.ts","path":["classic file textarea: channel mappings follow selection and insert through rail and code view"]}
+{"file":"e2e/destination-mappings.spec.ts","path":["classic js Monaco: channel mappings follow selection and insert through rail and code view"]}
+{"file":"e2e/destination-mappings.spec.ts","path":["wizard file Monaco: channel mappings follow selection and insert through rail and code view"]}
+{"file":"e2e/destination-mappings.spec.ts","path":["wizard js Monaco: channel mappings follow selection and insert through rail and code view"]}
+{"file":"e2e/editor-export.spec.ts","path":["channel editor XML export preserves failure handling"]}
+{"file":"e2e/editor-export.spec.ts","path":["channel editor XML export preserves success handling"]}
+{"file":"e2e/editor-export.spec.ts","path":["channel editor XML export stops quietly after logout during the picker"]}
+{"file":"e2e/editor-export.spec.ts","path":["connector JSON export preserves success handling"]}
+{"file":"e2e/editor-export.spec.ts","path":["transformer JSON export preserves success handling"]}
+{"file":"e2e/editor-handoff.spec.ts","path":["F10: alerts retains dirty protection after classic to wizard"]}
+{"file":"e2e/editor-handoff.spec.ts","path":["F10: channels retains dirty protection after classic to wizard to classic"]}
+{"file":"e2e/editor-import-parity.spec.ts","path":["Swing destination XML appends with fresh identity and unique name, preserves original and aligns inbound type"]}
+{"file":"e2e/editor-import-parity.spec.ts","path":["cancelled replacement and malformed XML preserve the edited draft"]}
+{"file":"e2e/engine-plugins.spec.ts","path":["WAR mode authenticates engine plugin assets before importing them"]}
+{"file":"e2e/engine-plugins.spec.ts","path":["loads and registers a plugin served by the engine over /api/webplugins"]}
+{"file":"e2e/engine-plugins.spec.ts","path":["node plugin context reads lazy text assets from the manifest root"]}
+{"file":"e2e/engine-plugins.spec.ts","path":["skips (before import) an engine plugin that needs a newer @oie apiMin"]}
+{"file":"e2e/engine-plugins.spec.ts","path":["war plugin context reads lazy text assets from the manifest root"]}
+{"file":"e2e/generated-script.spec.ts","path":["response transformer displays generated non-JS code with textarea fallback"]}
+{"file":"e2e/generated-script.spec.ts","path":["source filter displays generated non-JS code with Monaco"]}
+{"file":"e2e/global-scripts.spec.ts","path":["Global Scripts accepts CDATA and rejects incomplete, duplicate and nested XML loads"]}
+{"file":"e2e/global-scripts.spec.ts","path":["Global Scripts cancelled and invalid imports retain the current draft"]}
+{"file":"e2e/global-scripts.spec.ts","path":["Global Scripts file read abort releases the import lock without changing drafts"]}
+{"file":"e2e/global-scripts.spec.ts","path":["Global Scripts ignores a local file load after forced session expiry"]}
+{"file":"e2e/global-scripts.spec.ts","path":["Global Scripts import locks edits, repeated actions and navigation while the file is read"]}
+{"file":"e2e/global-scripts.spec.ts","path":["Global Scripts import stages Swing drafts and preserves later edits until an explicit save"]}
+{"file":"e2e/global-scripts.spec.ts","path":["Global Scripts locks the submitted draft during validation and ignores completion after logout"]}
+{"file":"e2e/global-scripts.spec.ts","path":["Global Scripts validates all bodies through /extensions/websupport Rhino without requiring the manual validation task"]}
+{"file":"e2e/http-request-header-size.spec.ts","path":["a failed save retains the value and retry submits the latest edit"]}
+{"file":"e2e/http-request-header-size.spec.ts","path":["invalid explicit sizes cannot be saved and highlight the editable setting"]}
+{"file":"e2e/iterator-substitutions.spec.ts","path":["Message Segment drops preserve the parent Iterator and reject a wildcard attribute write"]}
+{"file":"e2e/iterator-substitutions.spec.ts","path":["a namespaced tree drop preserves the draft and accepts a manually indexed Message Segment"]}
+{"file":"e2e/iterator-substitutions.spec.ts","path":["assign a Mapper below a repeated sample row to a Swing-authored Iterator"]}
+{"file":"e2e/iterator-substitutions.spec.ts","path":["assign, reload and detach a Mapper with defaults and replacements"]}
+{"file":"e2e/iterator-substitutions.spec.ts","path":["cancelling the chooser or losing its source leaves the destination untouched"]}
+{"file":"e2e/iterator-substitutions.spec.ts","path":["dropping a repeated tree field into an existing Mapper uses the Iterator over msg['OBX']"]}
+{"file":"e2e/iterator-substitutions.spec.ts","path":["filter Iterator options survive a save and drive the generated predicate"]}
+{"file":"e2e/iterator-substitutions.spec.ts","path":["renaming a populated Iterator updates child paths and rejects a nested index in use"]}
+{"file":"e2e/jms-templates.spec.ts","path":["Back dismisses each open template dialog without submitting a write"]}
+{"file":"e2e/jms-templates.spec.ts","path":["JMS Listener keeps focus on a later field edit while a template save finishes"]}
+{"file":"e2e/jms-templates.spec.ts","path":["JMS Listener returns keyboard focus to Save after canceling an overwrite"]}
+{"file":"e2e/jms-templates.spec.ts","path":["JMS Sender keeps focus on a later field edit while a template save finishes"]}
+{"file":"e2e/jms-templates.spec.ts","path":["JMS Sender returns keyboard focus to Save after canceling an overwrite"]}
+{"file":"e2e/jms-templates.spec.ts","path":["Save snapshots submitted settings across a retry and confirms a newly discovered overwrite"]}
+{"file":"e2e/message-import.spec.ts","path":["local TAR/BZip2 import works in the browser"]}
+{"file":"e2e/message-import.spec.ts","path":["local ZIP import includes nested files and preserves per-message failure counts"]}
+{"file":"e2e/message-import.spec.ts","path":["local folder import includes nested messages"]}
+{"file":"e2e/message-import.spec.ts","path":["message import ignores a file load after forced session expiry"]}
+{"file":"e2e/message-import.spec.ts","path":["message import preserves successful XML requests"]}
+{"file":"e2e/message-removal.spec.ts","path":["a confirmation cannot delete after its session expires"]}
+{"file":"e2e/message-removal.spec.ts","path":["menu removal keeps the destination scope"]}
+{"file":"e2e/message-result-lifecycle.spec.ts","path":["Remove Results operation continuation stops after expiry"]}
+{"file":"e2e/message-result-lifecycle.spec.ts","path":["Reprocess Results operation continuation finishes normally"]}
+{"file":"e2e/message-search-feedback.spec.ts","path":["Next › failure does not suggest Search as a retry of the displayed result"]}
+{"file":"e2e/message-search-feedback.spec.ts","path":["metadata failure feedback uses the full narrow row at 500px"]}
+{"file":"e2e/message-search-feedback.spec.ts","path":["metadata failure feedback uses the full narrow row at 800px"]}
+{"file":"e2e/message-search-feedback.spec.ts","path":["pending replacements remain visible with collapsed filters and guard stale paging and Count clicks"]}
+{"file":"e2e/message-search-feedback.spec.ts","path":["pending search indicators respect reduced motion"]}
+{"file":"e2e/message-search-warning.spec.ts","path":["Search and Enter warn before a new query, preserve the page on cancellation and skip paging"]}
+{"file":"e2e/message-source-navigation.spec.ts","path":["a trail wider than the header opens scrolled to the current message"]}
+{"file":"e2e/message-source-navigation.spec.ts","path":["singular source links from a destination open source content and preserve Back and reload"]}
+{"file":"e2e/message-source-navigation.spec.ts","path":["source links block both middle and normal clicks after the browser session changes"]}
+{"file":"e2e/message-source-navigation.spec.ts","path":["source navigation permits Enter, new searches, and manual exact criteria"]}
+{"file":"e2e/message-trees.spec.ts","path":["XML text stays visible beside attributes and through Hide empty fields"]}
+{"file":"e2e/message-trees.spec.ts","path":["dropping an inbound field onto the transformer grid creates a Mapper"]}
+{"file":"e2e/message-trees.spec.ts","path":["message tree passes an accessibility scan in the dark theme"]}
+{"file":"e2e/message-trees.spec.ts","path":["message tree passes an accessibility scan in the light theme"]}
+{"file":"e2e/message-trees.spec.ts","path":["message tree rows drop their accessor into a script editor"]}
+{"file":"e2e/message-trees.spec.ts","path":["message tree rows map, drag and copy their accessors"]}
+{"file":"e2e/message-trees.spec.ts","path":["message tree text meets AA contrast in the dark theme"]}
+{"file":"e2e/message-trees.spec.ts","path":["message tree text meets AA contrast in the light theme"]}
+{"file":"e2e/message-trees.spec.ts","path":["tree drops in the expanded Monaco editor use the modifier held at release"]}
+{"file":"e2e/message-trees.spec.ts","path":["tree drops in the expanded textarea use the modifier held at release"]}
+{"file":"e2e/metadata-search.spec.ts","path":["shares metadata discovery and permits retry (first: bootstrap, failure: true)"]}
+{"file":"e2e/nav-customize.spec.ts","path":["Alt+Arrow moves an item and hops groups at the edges"]}
+{"file":"e2e/nav-customize.spec.ts","path":["collapsed, the chrome rows match the nav icons"]}
+{"file":"e2e/nav-customize.spec.ts","path":["right-click is the other way in, and can hide from the menu"]}
+{"file":"e2e/nav-customize.spec.ts","path":["the customize row is labelled plainly and lines up with the nav items"]}
+{"file":"e2e/rbac-permission-surfaces.spec.ts","path":["Data Pruner rechecks stale Save and confirmation permissions before sending requests"]}
+{"file":"e2e/rbac.spec.ts","path":["Channel wizard %6eew rejects a denied create action before protected reads"]}
+{"file":"e2e/rbac.spec.ts","path":["denied routes preserve navigation and back/forward through allowed pages"]}
+{"file":"e2e/rbac.spec.ts","path":["direct /channels denies view/doShowChannel before protected reads"]}
+{"file":"e2e/rbac.spec.ts","path":["permissions revoked while a view module loads are checked again before mounting"]}
+{"file":"e2e/rbac.spec.ts","path":["signing in again in the same tab gets a fresh page"]}
+{"file":"e2e/reference-list.spec.ts","path":["script autocomplete offers the editor context's Reference entries"]}
+{"file":"e2e/reference-list.spec.ts","path":["the JavaScript Reader and Writer editors complete in their own contexts, not the Scripts tab's"]}
+{"file":"e2e/reference-list.spec.ts","path":["the batch script dialog completes in CHANNEL_BATCH and gives the Reader its scope back"]}
+{"file":"e2e/resilience.spec.ts","path":["a view that throws","retry remounts the view rather than re-rendering it"]}
+{"file":"e2e/resilience.spec.ts","path":["connection status in the status bar","a browser with no network says so, and does not blame the engine"]}
+{"file":"e2e/resilience.spec.ts","path":["connection status in the status bar","the status bar keeps its clock and truncates only the message"]}
+{"file":"e2e/responsive.spec.ts","path":["destination connector editor stacks the cform and left-aligns wait-for-previous when narrow"]}
+{"file":"e2e/responsive.spec.ts","path":["responsive — phone (375px)","rail is an off-canvas drawer that starts closed and toggles open/closed"]}
+{"file":"e2e/responsive.spec.ts","path":["transformer sub-editor stacks its split panes on a narrow viewport"]}
+{"file":"e2e/save-lifecycle.spec.ts","path":["F11: channel serializes edits and saves until failure"]}
+{"file":"e2e/save-lifecycle.spec.ts","path":["F11: channel serializes edits and saves until success"]}
+{"file":"e2e/save-lifecycle.spec.ts","path":["F11: scripts serializes edits and saves until failure"]}
+{"file":"e2e/save-lifecycle.spec.ts","path":["F11: scripts serializes edits and saves until success"]}
+{"file":"e2e/save-lifecycle.spec.ts","path":["F11: settings serializes edits and saves until failure"]}
+{"file":"e2e/save-lifecycle.spec.ts","path":["F11: settings serializes edits and saves until success"]}
+{"file":"e2e/save-lifecycle.spec.ts","path":["F11: templates serializes edits and saves until failure"]}
+{"file":"e2e/save-lifecycle.spec.ts","path":["F11: templates serializes edits and saves until success"]}
+{"file":"e2e/send-message.spec.ts","path":["F06: a definite engine rejection allows correction and retry without a duplicate warning"]}
+{"file":"e2e/send-message.spec.ts","path":["F06: an unknown send outcome requires an explicit duplicate-risk decision before retry"]}
+{"file":"e2e/send-message.spec.ts","path":["F06: repeated submission while processing sends one message"]}
+{"file":"e2e/send-message.spec.ts","path":["F07: malformed XML deployed discovery blocks sending and can be retried"]}
+{"file":"e2e/server-log.spec.ts","path":["Reset stays compact and accessible at desktop and narrow widths while loading"]}
+{"file":"e2e/server-log.spec.ts","path":["a failed Reset exposes an error and a second Reset retries without resuming a paused log"]}
+{"file":"e2e/server-log.spec.ts","path":["a proven restart survives a failed history read and never mixes processes"]}
+{"file":"e2e/settings-import-parity.spec.ts","path":["configuration includes are selected before replacing the draft and preserve file order"]}
+{"file":"e2e/settings-import-parity.spec.ts","path":["session expiry during include selection cancels the import without a stale draft or dialog"]}
+{"file":"e2e/settings-plugin-lifecycle.spec.ts","path":["a current plugin save keeps the draft on failure"]}
+{"file":"e2e/settings-plugin-lifecycle.spec.ts","path":["tab prompt from a removed panel cannot discard a new activation with the same label"]}
+{"file":"e2e/settings-rbac-integration.spec.ts","path":["all-denied Settings mounts no plugin editor and recovers without remounting a surviving draft"]}
+{"file":"e2e/settings-save.spec.ts","path":["Backup Config picker is discarded after expiry"]}
+{"file":"e2e/settings-save.spec.ts","path":["Backup Config picker writes the current configuration"]}
+{"file":"e2e/settings-save.spec.ts","path":["Configuration Map file error is discarded after expiry"]}
+{"file":"e2e/settings-save.spec.ts","path":["Server restore file read opens the existing restore confirmation"]}
+{"file":"e2e/settings-save.spec.ts","path":["server restore rejects reserved metadata before confirmation"]}
+{"file":"e2e/step-replacements.spec.ts","path":["messagebuilder.MessageBuilderStep singleton replacements survive a failed save and preview after retry"]}
+{"file":"e2e/tcp-transmission-mode.spec.ts","path":["incomplete and throwing mode initializers leave the previous settings intact"]}
+{"file":"e2e/users.spec.ts","path":["Edit Account retries partial saves after lost response"]}
+{"file":"e2e/users.spec.ts","path":["Edit User retries partial saves after lost response with history"]}
+{"file":"e2e/users.spec.ts","path":["Save and Create stay disabled until the required fields are filled, like Swing"]}
+{"file":"e2e/welcome-retry.spec.ts","path":["Welcome 421 at password ends login before later writes or shell publication"]}
+{"file":"e2e/welcome-retry.spec.ts","path":["Welcome expiry closes an in-flight password dialog and discards its late continuation"]}
+{"file":"e2e/welcome-retry.spec.ts","path":["Welcome reload cannot inherit an accepted-password receipt or stored plaintext"]}
+{"file":"e2e/welcome-retry.spec.ts","path":["Welcome retries only unfinished writes after preference failure"]}
+{"file":"e2e/welcome-retry.spec.ts","path":["Welcome retry and dialog parity","Welcome DOM fallback serializes Finish and retries only unfinished writes after preference failure"]}
+{"file":"e2e/welcome-retry.spec.ts","path":["Welcome serializes Finish, prevents pending dismissal and snapshots profile before awaiting"]}
+{"file":"e2e/welcome.spec.ts","path":["first-login welcome wizard","a password the engine policy rejects keeps the wizard open"]}
+{"file":"e2e/welcome.spec.ts","path":["first-login welcome wizard","prompts for password + profile on first login, then clears the flag"]}
+{"file":"e2e/wizard-recovery.spec.ts","path":["F08: a lost creation response with cleared metadata columns and description \"Recovery description\" resumes pending libraries without another create"]}
+{"file":"e2e/wizard-recovery.spec.ts","path":["F08: a lost creation response with default metadata columns and description \"null\" resumes pending libraries without another create"]}
+{"file":"e2e/wizard-recovery.spec.ts","path":["F08: existing wizard resumes after deployment failure"]}
+{"file":"e2e/wizard-recovery.spec.ts","path":["F08: existing wizard resumes after library failure"]}
+{"file":"e2e/wizard-recovery.spec.ts","path":["F08: new wizard resumes after channel failure"]}
+{"file":"e2e/wizard-recovery.spec.ts","path":["F08: new wizard resumes after graph failure"]}
+{"file":"e2e/wizard-recovery.spec.ts","path":["classic save before leaving stops after idle logout during readback"]}
+{"file":"e2e/wizard-recovery.spec.ts","path":["transformer save stops after idle logout during readback"]}
+{"file":"e2e/wizard-recovery.spec.ts","path":["wizard save continues after an ordinary readback failure"]}
+{"file":"e2e/welcome-retry.spec.ts","path":["Welcome engine/account replacement during password cannot continue the old login"]}
+{"file":"e2e/welcome-retry.spec.ts","path":["Welcome engine/account replacement during preference cannot continue the old login"]}

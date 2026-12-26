@@ -107,32 +107,7 @@ test('a fallback expression offers the same single new-Iterator target as Swing'
     expect(props.children[MAPPER][0].mapping).toBe(expression + '[i]');
 });
 
-test('assigning a Mapper applies overlapping Iterator prefixes in configured order', async ({ page }) => {
-    const field = "['OBX.5']";
-    const save = await openEditor(page, [
-        { ...mapper(), mapping: PREFIX + '[0]' + field + '[0]' },
-        iterator('Observations', 'i', [], [PREFIX, PREFIX + '[i]' + field])
-    ], 'transformer', '', 'HL7V2');
-    await assign(page, 'Observation', 'Observations');
-    expect(children(await save(), 'Observations')[MAPPER][0].mapping).toBe(PREFIX + '[i]' + field + '[i]');
-});
-
-test('assignment preserves a fixed repetition after the chosen HL7 field', async ({ page }) => {
-    const suffix = "['OBX.5'][1]['OBX.5.1'].toString()";
-    const save = await openEditor(page, [{ ...mapper(), mapping: PREFIX + '[0]' + suffix }, iterator('Segments')], 'transformer', '', 'HL7V2');
-    await assign(page, 'Observation', 'Segments');
-    expect(children(await save(), 'Segments')[MAPPER][0].mapping).toBe(PREFIX + '[i]' + suffix);
-});
-
-test('assignment keeps a Mapper reading an XML element that shares only part of the prefix', async ({ page }) => {
-    const mapping = 'msg.rowsExtra[0].value.toString()';
-    const save = await openEditor(page, [{ ...mapper(), mapping }, iterator('Rows', 'i', [], ['msg.rows'])], 'transformer', '', 'XML');
-    await assign(page, 'Observation', 'Rows');
-    expect(children(await save(), 'Rows')[MAPPER][0].mapping).toBe(mapping);
-});
-
 for (const [label, prefix, before, after] of [
-    ['a fixed repetition outside the loop', PREFIX, "tmp['aux'][1]", "tmp['aux'][1]"],
     ['a qualified child inside the loop', "tmp['group']", "tmp['group'][0][new QName('urn:value','child')]", "tmp['group'][i][new QName('urn:value','child')]"],
 ]) {
     test(`assignment preserves the Message Builder target for ${label}`, async ({ page }) => {
@@ -145,8 +120,6 @@ for (const [label, prefix, before, after] of [
 
 for (const { name, dataType, prefix, suffix } of [
     { name: 'HL7 regex cleanup', dataType: 'HL7V2', prefix: PREFIX, suffix: "['OBX.5'].toString().replace(/-/g, '')" },
-    { name: 'HL7 signed suffix', dataType: 'HL7V2', prefix: PREFIX, suffix: "['OBX.5'].toString().slice(-2)" },
-    { name: 'HL7 fallback', dataType: 'HL7V2', prefix: PREFIX, suffix: "['OBX.5'].toString() || 'unknown'" },
     { name: 'wildcard XML regex cleanup', dataType: 'XML', prefix: "msg.*::['row']", suffix: "['value'].toString().replace(/-/g, '')" },
 ]) {
     test(`assigning and detaching a Mapper preserves its ${name} and first-row selector`, async ({ page }) => {
@@ -162,7 +135,7 @@ for (const { name, dataType, prefix, suffix } of [
     });
 }
 
-for (const prefix of [PREFIX, 'msg']) {
+for (const prefix of [PREFIX]) {
     test(`a JSON regex Mapper reads each object in ${prefix} and the first object on detach`, async ({ page }) => {
         const path = (index: string) => `${prefix}[${index}]['OBX.5'].toString().replace(/-/g, '')`;
         const save = await openEditor(page, [{ ...mapper(), mapping: path('0') }, iterator('Groups', 'i', [], [prefix])],

@@ -275,14 +275,9 @@ test('Document Writer keeps typing focus, presets and units synchronized through
     await expect(preset).toHaveValue('CUSTOM');
 });
 
-// Keep each save/reload sample independent so all six round trips do not share
-// a single test deadline on slower CI runners.
+// Keep a native reload per preset. Additional literals use the mounted panel in Vitest.
 for (const [w, h, u, name] of [
     ['8.5D', '11D', 'INCHES', 'Letter'],
-    ['8.5d', '11f', 'INCHES', 'Letter'],
-    ['+85e-1F', '1.1e+1d', 'INCHES', 'Letter'],
-    ['.85e1', '11.', 'INCHES', 'Letter'],
-    [' 8.5D ', ' 11D ', 'INCHES', 'Letter'],
     ['0210.0F', '0297D', 'MM', 'A4'],
 ]) {
     test(`Document Writer recognizes Java decimal dimensions without changing saved text: ${JSON.stringify(w)}`, async ({ page }) => {

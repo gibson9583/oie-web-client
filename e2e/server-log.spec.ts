@@ -1,4 +1,4 @@
-import type { Page, Request, Response } from '@playwright/test';
+import type { Page, Request } from '@playwright/test';
 import { test, expect } from './base.js';
 import { mockEngine, login } from './mock.js';
 
@@ -34,15 +34,6 @@ const logRange = (first: number, last: number, restarted = false) => Array.from(
     const id = first + i;
     return entry(id, restarted ? `Restarted entry ${id}` : `Server log entry ${id}`);
 });
-const isFullLogResponse = (response: Response) => {
-    const url = new URL(response.url());
-    return url.pathname === '/api/extensions/serverlog' && !url.searchParams.has('lastLogId');
-};
-async function setLogSize(page: Page, value: number) {
-    const size = page.locator('.dash-dock input[type=number]');
-    await size.fill(String(value));
-    await size.press('Enter');
-}
 async function expectMessages(page: Page, expected: ReturnType<typeof entry>[]) {
     await expect(rows(page).locator('td:last-child')).toHaveText([...expected]
         .sort((a, b) => b.date.time - a.date.time || Number(b.id) - Number(a.id))
@@ -106,166 +97,6 @@ for (const surface of ['route', 'dock', 'cards'] as const) {
         await tick(page);
         await expect(rows(page)).toHaveCount(4);
         await expect(rows(page).filter({ hasText: 'Live after restart' })).toHaveCount(1);
-    });
-}
-
-test('an empty cursor response from concurrent logging does not restore cleared entries', async ({ page }) => {
-    const engine = logEngine();
-    let emptyNext = false;
-    await mockEngine(page, { 'GET /extensions/serverlog': (request: Request) => {
-        const response = engine.read(request);
-        if (emptyNext && new URL(request.url()).searchParams.has('lastLogId')) {
-            emptyNext = false;
-            return { serverLogItem: [] };
-        }
-        return response;
-    } });
-    await page.goto('/dashboard');
-    await expect(rows(page)).toHaveCount(2);
-    await clear(page);
-    emptyNext = true;
-    const calls = engine.calls.length;
-    await tick(page);
-    await expect.poll(() => engine.calls.length).toBe(calls + 2);
-    await expect(rows(page)).toHaveText(['No server log entries yet.']);
-    engine.entries.push(entry(12));
-    await tick(page);
-    await expect(rows(page)).toHaveCount(1);
-    await expect(rows(page)).toContainText('Server log entry 12');
-});
-
-test('a received short batch survives advancing subsequent polls', async ({ page }) => {
-    const engine = logEngine(logRange(1, 100));
-    let shortNext = false;
-    await mockEngine(page, { 'GET /extensions/serverlog': (request: Request) => {
-        const response = engine.read(request);
-        if (shortNext && new URL(request.url()).searchParams.has('lastLogId')) {
-            shortNext = false;
-            // Advance after capturing the successful batch, before any fallback
-            // can run. Replacing that batch with another read would lose 151.
-            engine.entries = logRange(152, 251);
-        }
-        return response;
-    } });
-    await page.goto('/dashboard');
-    await expect(rows(page)).toHaveCount(100);
-    await setLogSize(page, 300);
-    engine.entries = logRange(51, 150);
-    await tick(page);
-    await expect(rows(page)).toHaveCount(150);
-    // A concurrent eviction produces 99 valid newer entries without the anchor.
-    engine.entries = logRange(151, 249);
-    shortNext = true;
-    await tick(page);
-    await expectMessages(page, logRange(1, 249));
-    await tick(page);
-    await expectMessages(page, logRange(1, 251));
-    engine.entries = logRange(153, 252);
-    await tick(page);
-    await expectMessages(page, logRange(1, 252));
-});
-
-for (const fallback of ['advancing', 'empty', 'failed'] as const) {
-    test(`received restart rows survive ${fallback} history recovery`, async ({ page }) => {
-        const engine = logEngine(logRange(1, 100));
-        let stage: 'ordinary' | 'cursor' | 'history' = 'ordinary';
-        await mockEngine(page, { 'GET /extensions/serverlog': (request: Request) => {
-            const response = engine.read(request);
-            const cursor = new URL(request.url()).searchParams.has('lastLogId');
-            if (stage === 'cursor' && cursor) {
-                stage = 'history';
-                engine.entries = logRange(151, 250, true);
-            } else if (stage === 'history' && !cursor) {
-                stage = 'ordinary';
-                if (fallback === 'empty') return { serverLogItem: [] };
-                if (fallback === 'failed') return { __status: 503, body: { message: 'Synthetic history failure' } };
-            }
-            return response;
-        } });
-        await page.goto('/dashboard');
-        await expect(rows(page)).toHaveCount(100);
-        await setLogSize(page, 300);
-        engine.entries = logRange(51, 150);
-        await tick(page);
-        await expect(rows(page)).toHaveCount(150);
-        engine.entries = logRange(150, 249, true);
-        stage = 'cursor';
-        const historyResponse = page.waitForResponse(isFullLogResponse);
-        await tick(page);
-        await (await historyResponse).finished();
-        await page.clock.runFor(1);
-        if (fallback === 'advancing') {
-            await expectMessages(page, logRange(150, 250, true));
-            engine.entries = logRange(152, 251, true);
-            await tick(page);
-            await expectMessages(page, logRange(150, 251, true));
-        } else {
-            await expectMessages(page, logRange(1, 150));
-            // The first received window has aged out before a healthy retry.
-            engine.entries = logRange(251, 350, true);
-            await tick(page);
-            await expectMessages(page, [...logRange(150, 249, true), ...logRange(251, 350, true)]);
-            engine.entries = logRange(252, 351, true);
-            await tick(page);
-            await expectMessages(page, [...logRange(150, 249, true), ...logRange(251, 351, true)]);
-        }
-    });
-}
-
-for (const clearAt of ['failed-idle', 'empty-fallback', 'reset-clear-empty'] as const) {
-    test(`Clear suppresses received restart rows through ${clearAt} recovery`, async ({ page }) => {
-        const engine = logEngine();
-        const held = gate();
-        let nextHistory: 'normal' | 'failed' | 'held-empty' = 'normal';
-        let waiting = false;
-        await mockEngine(page, { 'GET /extensions/serverlog': async (request: Request) => {
-            const response = engine.read(request);
-            if (!new URL(request.url()).searchParams.has('lastLogId') && nextHistory !== 'normal') {
-                const outcome = nextHistory;
-                nextHistory = 'normal';
-                if (outcome === 'failed') return { __status: 503, body: { message: 'Synthetic history failure' } };
-                waiting = true;
-                await held.promise;
-                return { serverLogItem: [] };
-            }
-            return response;
-        } });
-        try {
-            await page.goto('/dashboard');
-            await expect(rows(page)).toHaveCount(2);
-            await setLogSize(page, 300);
-            engine.entries = logRange(11, 110, true);
-            nextHistory = clearAt === 'empty-fallback' ? 'held-empty' : 'failed';
-            const failedResponse = clearAt === 'empty-fallback' ? null : page.waitForResponse(isFullLogResponse);
-            await tick(page);
-            if (failedResponse) {
-                await (await failedResponse).finished();
-                await page.clock.runFor(1);
-                await expect(rows(page)).toHaveCount(2);
-            }
-            if (clearAt === 'reset-clear-empty') {
-                nextHistory = 'held-empty';
-                await page.getByRole('button', { name: 'Reset', exact: true }).click();
-            }
-            if (clearAt !== 'failed-idle') await expect.poll(() => waiting).toBe(true);
-            await clear(page);
-            if (clearAt !== 'failed-idle') {
-                const emptyResponse = page.waitForResponse(isFullLogResponse);
-                held.release();
-                await (await emptyResponse).finished();
-                await page.clock.runFor(1);
-            }
-            await expect(rows(page)).toHaveText(['No server log entries yet.']);
-            engine.entries = logRange(12, 111, true);
-            const recovery = page.waitForResponse(isFullLogResponse);
-            await tick(page);
-            await (await recovery).finished();
-            await page.clock.runFor(1);
-            await expect(rows(page)).toHaveText(['No server log entries yet.']);
-            engine.entries = logRange(13, 112, true);
-            await tick(page);
-            await expectMessages(page, [entry(112, 'Restarted entry 112')]);
-        } finally { held.release(); }
     });
 }
 

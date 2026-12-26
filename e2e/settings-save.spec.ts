@@ -1,22 +1,7 @@
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
 
-const panels = [
-    { tab: 'Server', path: '/server/settings', failure: 'Save failed:' },
-    { tab: 'Administrator', path: '/users/1/preferences/backgroundColor', failure: 'Could not save background color:' },
-    { tab: 'Tags', path: '/server/channelTags', failure: 'Save failed:' },
-    { tab: 'Configuration Map', path: '/server/configurationMap', failure: 'Save failed:' },
-    { tab: 'Resources', path: '/server/resources', failure: 'Save failed:' },
-];
-const fixtures = {
-    'GET /server/settings': { serverSettings: { serverName: 'Original server' } },
-    'GET /server/channelTags': { set: { channelTag: [{ id: 'tag-1', name: 'Original tag', channelIds: { string: [] } }] } },
-    'GET /server/configurationMap': { map: { entry: [{ string: 'key', 'com.mirth.connect.util.ConfigurationProperty': { value: 'value', comment: '' } }] } },
-    'GET /server/resources': { list: { 'com.mirth.connect.plugins.directoryresource.DirectoryResourceProperties': [{
-        id: 'Default Resource', name: 'Default Resource', type: 'Directory', pluginPointName: 'Directory Resource', directory: 'custom-lib',
-    }] } },
-};
-const serverConfiguration = '<serverConfiguration version="4.6.0"><date>test backup</date></serverConfiguration>';
+import { actions, fixtures, panels, serverConfiguration } from './settings-save-fixtures.js';
 
 async function chooseConfig(page: any, button: string, content: string) {
     const chooser = page.waitForEvent('filechooser');
@@ -139,8 +124,11 @@ test('Administrator failed background color retains the draft and blocks Save Ch
     await expect(page.locator('.toast-msg', { hasText: 'Preferences saved' })).toBeVisible();
 });
 
+// Companion expiry and error cases run against the same view in Vitest.
 for (const panel of panels) {
-    for (const expired of [false, true]) {
+    const outcomes = panel.tab === 'Server' ? [false, true]
+        : panel.tab === 'Administrator' ? [] : [panel.tab === 'Tags'];
+    for (const expired of outcomes) {
         test(`${panel.tab} save ${expired ? 'discards completion after expiry' : 'still reports a current-session failure'}`, async ({ page }) => {
             await mockEngine(page, fixtures);
             let release!: () => void, writes = 0;
@@ -340,59 +328,50 @@ for (const expired of [false, true]) {
     });
 }
 
-const actions = [
-    { tab: 'Server', button: 'Restore Config', confirm: 'Restore Server Configuration', accept: 'Restore', path: '/server/configuration', method: 'PUT' },
-    { tab: 'Server', button: 'Send Test Email', confirm: 'Send Test Email', accept: 'Send', path: '/server/_testEmail', method: 'POST' },
-    { tab: 'Server', button: 'Clear All Statistics', confirm: 'Clear All Statistics', accept: 'Clear', path: '/channels/_clearAllStatistics', method: 'POST' },
-    { tab: 'Resources', button: 'Reload Resource', confirm: 'Select an Option', accept: 'Yes', select: 'Default Resource', path: '/server/resources/Default%20Resource/_reload', method: 'POST' },
-    { tab: 'Database Tasks', button: 'Run Task', select: 'Compact tables', confirm: 'Run Database Task', accept: 'Run', path: '/databaseTasks/task-1/_run', method: 'POST' },
-    { tab: 'Database Tasks', button: 'Cancel Task', select: 'Compact tables', path: '/databaseTasks/task-1/_cancel', method: 'POST' },
-];
 for (const action of actions) {
-    for (const expired of [false, true]) {
-        test(`${action.button} ${expired ? 'discards completion after expiry' : 'reports a current-session failure'}`, async ({ page }) => {
-            let taskReads = 0;
-            await mockEngine(page, { ...fixtures, 'GET /databaseTasks': () => {
-                taskReads++;
-                return { map: { entry: [{ string: 'task-1', databaseTask: {
-                    id: 'task-1', name: 'Compact tables', description: '', status: action.button === 'Cancel Task' ? 'RUNNING' : 'IDLE',
-                } }] } };
-            } });
-            let release!: () => void, writes = 0;
-            const gate = new Promise<void>(resolve => { release = resolve; });
-            await page.route(`**/api${action.path}*`, async route => {
-                if (route.request().method() !== action.method) return route.fallback();
-                writes++;
-                await gate;
-                await route.fulfill({ status: expired ? 200 : 503, body: expired ? '' : 'Synthetic action failure' });
-            });
-            try {
-                await page.goto(`/settings?tab=${encodeURIComponent(action.tab)}`);
-                await expect(page.locator('.tab-body .loading-block')).toHaveCount(0);
-                if (action.select) await page.getByRole('cell', { name: action.select, exact: true }).click();
-                if (action.button === 'Restore Config') await chooseConfig(page, action.button, serverConfiguration);
-                else await page.getByRole('button', { name: action.button, exact: true }).click();
-                if (action.confirm) await page.getByRole('dialog', { name: action.confirm, exact: true })
-                    .getByRole('button', { name: action.accept, exact: true }).click();
-                await expect.poll(() => writes).toBe(1);
-                if (expired) await expire(page);
-                const completed = page.waitForResponse(response => response.request().method() === action.method
-                    && new URL(response.url()).pathname === `/api${action.path}`);
-                release();
-                await completed;
-                await settle(page);
-                if (expired) {
-                    await expect(page.getByRole('dialog')).toHaveCount(0);
-                    await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
-                    await expect(page.locator('.toast-msg')).toHaveCount(0);
-                    if (action.tab === 'Database Tasks') expect(taskReads).toBe(1);
-                } else {
-                    await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText('Synthetic action failure');
-                }
-                expect(writes).toBe(1);
-            } finally { release(); }
+    const expired = ['Send Test Email', 'Reload Resource', 'Cancel Task'].includes(action.button);
+    test(`${action.button} ${expired ? 'discards completion after expiry' : 'reports a current-session failure'}`, async ({ page }) => {
+        let taskReads = 0;
+        await mockEngine(page, { ...fixtures, 'GET /databaseTasks': () => {
+            taskReads++;
+            return { map: { entry: [{ string: 'task-1', databaseTask: {
+                id: 'task-1', name: 'Compact tables', description: '', status: action.button === 'Cancel Task' ? 'RUNNING' : 'IDLE',
+            } }] } };
+        } });
+        let release!: () => void, writes = 0;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        await page.route(`**/api${action.path}*`, async route => {
+            if (route.request().method() !== action.method) return route.fallback();
+            writes++;
+            await gate;
+            await route.fulfill({ status: expired ? 200 : 503, body: expired ? '' : 'Synthetic action failure' });
         });
-    }
+        try {
+            await page.goto(`/settings?tab=${encodeURIComponent(action.tab)}`);
+            await expect(page.locator('.tab-body .loading-block')).toHaveCount(0);
+            if (action.select) await page.getByRole('cell', { name: action.select, exact: true }).click();
+            if (action.button === 'Restore Config') await chooseConfig(page, action.button, serverConfiguration);
+            else await page.getByRole('button', { name: action.button, exact: true }).click();
+            if (action.confirm) await page.getByRole('dialog', { name: action.confirm, exact: true })
+                .getByRole('button', { name: action.accept, exact: true }).click();
+            await expect.poll(() => writes).toBe(1);
+            if (expired) await expire(page);
+            const completed = page.waitForResponse(response => response.request().method() === action.method
+                && new URL(response.url()).pathname === `/api${action.path}`);
+            release();
+            await completed;
+            await settle(page);
+            if (expired) {
+                await expect(page.getByRole('dialog')).toHaveCount(0);
+                await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+                await expect(page.locator('.toast-msg')).toHaveCount(0);
+                if (action.tab === 'Database Tasks') expect(taskReads).toBe(1);
+            } else {
+                await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText('Synthetic action failure');
+            }
+            expect(writes).toBe(1);
+        } finally { release(); }
+    });
 }
 
 test('Run Task shows the engine confirmation as plain text and names the task', async ({ page }) => {

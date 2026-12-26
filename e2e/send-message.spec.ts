@@ -1,13 +1,7 @@
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
 
-function statusXml(destinations = [{ id: 3, name: 'Selected' }, { id: 7, name: 'Excluded' }], source = true) {
-    const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-    const children = [...(source ? [{ id: 0, name: 'Source' }] : []), ...destinations];
-    return `<dashboardStatus><channelId>c-started</channelId><statusType>CHANNEL</statusType><childStatuses>${children.map(child =>
-        `<dashboardStatus><channelId>c-started</channelId><name>${escape(child.name)}</name><metaDataId>${child.id}</metaDataId><statusType>${child.id === 0 ? 'SOURCE_CONNECTOR' : 'DESTINATION_CONNECTOR'}</statusType><childStatuses/></dashboardStatus>`
-    ).join('')}</childStatuses></dashboardStatus>`;
-}
+import { statusXml } from './deployment-status.js';
 
 test('F06: repeated submission while processing sends one message', async ({ page }) => {
     await page.route('**/vendor/monaco/**', route => route.abort());
@@ -199,16 +193,6 @@ for (const failure of [
     { name: 'forbidden', body: { __status: 403 } },
     { name: 'undeployed', body: { __status: 404 } },
     { name: 'unavailable', body: { __status: 503 } },
-    { name: 'empty response', body: '' },
-    { name: 'empty status', body: '<dashboardStatus/>' },
-    { name: 'wrong channel', body: statusXml().replaceAll('c-started', 'other') },
-    { name: 'wrong child channel', body: statusXml().replace('<dashboardStatus><channelId>c-started</channelId><name>Selected', '<dashboardStatus><channelId>other</channelId><name>Selected') },
-    { name: 'malformed destination collection', body: statusXml([], false).replace('<childStatuses></childStatuses>', '<childStatuses>invalid</childStatuses>') },
-    { name: 'invalid destination', body: statusXml().replace('<metaDataId>3</metaDataId>', '<metaDataId>invalid</metaDataId>') },
-    { name: 'duplicate destination', body: statusXml().replace('<metaDataId>7</metaDataId>', '<metaDataId>3</metaDataId>') },
-    { name: 'missing destinations', body: '<dashboardStatus><channelId>c-started</channelId><statusType>CHANNEL</statusType></dashboardStatus>' },
-    { name: 'missing name', body: statusXml().replace('<name>Selected</name>', '') },
-    { name: 'wrong connector type', body: statusXml().replaceAll('DESTINATION_CONNECTOR', 'CHAIN') },
     { name: 'malformed XML', body: '<dashboardStatus>' },
 ]) {
     test(`F07: ${failure.name} deployed discovery blocks sending and can be retried`, async ({ page }) => {

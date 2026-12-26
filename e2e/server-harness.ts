@@ -31,11 +31,11 @@ export async function listen(handler: http.RequestListener): Promise<{ server: h
  * serves the pre-auth config document. Reports the child's stderr on failure —
  * without it a misconfiguration reads as a bare 20s timeout.
  */
-export async function startWebAdmin(config: unknown): Promise<{ process: ChildProcess; url: string; stop: () => void }> {
+export async function startWebAdmin(config: unknown, root = process.cwd()): Promise<{ process: ChildProcess; url: string; stop: () => void }> {
     const port = await freePort();
     const url = `http://localhost:${port}`;
     // Playwright runs from the repo root (the config's directory).
-    const serverDir = path.resolve(process.cwd(), 'web-administrator');
+    const serverDir = path.resolve(root, 'web-administrator');
     const stderr: string[] = [];
     const child = spawn('node', ['server/index.js'], {
         cwd: serverDir,

@@ -95,79 +95,78 @@ for (const surface of ['classic', 'wizard', 'transformer']) for (const leave of 
     });
 }
 
-for (const fresh of [true, false]) {
-    for (const failure of ['channel', 'library', 'graph', 'deployment']) {
-        test(`F08: ${fresh ? 'new' : 'existing'} wizard resumes after ${failure} failure`, async ({ page }) => {
-            let channel: any = fresh ? null : makeChannel('recovery');
-            let failed = false;
-            let graph: any[] = [];
-            const attempts: string[] = [], accepted: string[] = [], creates: string[] = [];
-            let libraries = structuredClone(DEFAULT_FIXTURES['GET /codeTemplateLibraries']);
-            const result = (stage: string, success: any) => {
-                attempts.push(stage);
-                if (stage === failure && !failed) { failed = true; return { __status: 503, body: { error: `synthetic ${stage} failure` } }; }
-                accepted.push(stage);
-                return success();
-            };
-            await mockEngine(page, {
-                'GET /channels/*': () => ({ channel }),
-                'GET /channels/idsAndNames': { map: { entry: [{ string: ['root', 'Prerequisite'] }] } },
-                'GET /codeTemplateLibraries': () => libraries,
-                'POST /channels': (req: any) => result('channel', () => {
-                    channel = req.postDataJSON().channel;
-                    channel.revision = 1;
-                    creates.push(channel.id);
-                    return true;
-                }),
-                'PUT /channels/*': (req: any) => result('channel', () => { channel = req.postDataJSON().channel; return true; }),
-                'POST /codeTemplateLibraries/_bulkUpdate': () => result('library', () => {
-                    libraries = structuredClone(libraries);
-                    libraries.list.codeTemplateLibrary[0].enabledChannelIds = { string: [channel.id] } as any;
-                    return { result: { librariesSuccess: true, overrideNeeded: false } };
-                }),
-                'GET /server/channelDependencies': () => ({ set: { channelDependency: graph } }),
-                'PUT /server/channelDependencies': (req: any) => result('graph', () => {
-                    graph = req.postDataJSON().set.channelDependency;
-                    expect(graph).toEqual([{ dependentId: channel.id, dependencyId: 'root' }]);
-                    return '';
-                }),
-                'POST /channels/*/_deploy': () => result('deployment', () => ''),
-            });
-            await page.goto(fresh ? '/channels/new/guided' : '/channels/recovery/guided');
-            await page.locator('.view-body input').first().fill('Recovery channel');
-            const next = page.getByRole('button', { name: 'Next', exact: true });
-            await next.click();
-            await page.getByRole('checkbox').first().check();
-            await page.getByRole('tab', { name: 'Deploy/Start Dependencies', exact: true }).click();
-            await page.getByRole('button', { name: 'Add channel', exact: true }).first().click();
-            await page.locator('.modal').getByText('Prerequisite', { exact: true }).click();
-            await page.locator('.modal').getByRole('button', { name: /^Add/ }).click();
-            for (let step = 0; step < 5; step++) await next.click();
-            await page.getByRole('main').getByRole('button', { name: fresh ? 'Create & Deploy' : 'Save & Deploy', exact: true }).click();
-            const error = page.getByRole('dialog', { name: failure === 'deployment' ? 'Channel Deployment Failed' : 'Error', exact: true });
-            await expect(error).toContainText(`synthetic ${failure} failure`);
-            await error.getByRole('button', { name: /Close|OK/, exact: true }).last().click();
-            await expect(page).toHaveURL(/\/guided$/);
-            await expect(page.getByRole('status').filter({ hasText: failure === 'deployment' ? 'Deployment failed' : /pending|save failed/ })).toBeVisible();
-            if (failure !== 'deployment') expect(attempts).not.toContain('deployment');
-            expect(await page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })))).toBe(failure !== 'deployment');
-            const retry = page.getByRole('main').getByRole('button', { name: failure === 'deployment' ? 'Retry Deploy' : (fresh && failure === 'channel' ? 'Create & Deploy' : 'Save & Deploy'), exact: true });
-            await retry.click();
-            if (fresh && failure === 'channel') {
-                await page.getByRole('dialog', { name: 'Creation Outcome Unknown', exact: true }).getByRole('button', { name: 'Retry Creation', exact: true }).click();
-            }
-            await expect(page).toHaveURL(/\/dashboard$/);
-            expect(accepted).toEqual(['channel', 'library', 'graph', 'deployment']);
-            expect(attempts.filter(stage => stage === failure)).toHaveLength(2);
-            expect(creates).toHaveLength(fresh ? 1 : 0);
+// Keep one full browser journey per interrupted stage. The opposite
+// create/update variants run the mounted wizard in tests/models.
+for (const [fresh, failure] of [[true, 'channel'], [true, 'graph'], [false, 'library'], [false, 'deployment']] as const) {
+    test(`F08: ${fresh ? 'new' : 'existing'} wizard resumes after ${failure} failure`, async ({ page }) => {
+        let channel: any = fresh ? null : makeChannel('recovery');
+        let failed = false;
+        let graph: any[] = [];
+        const attempts: string[] = [], accepted: string[] = [], creates: string[] = [];
+        let libraries = structuredClone(DEFAULT_FIXTURES['GET /codeTemplateLibraries']);
+        const result = (stage: string, success: any) => {
+            attempts.push(stage);
+            if (stage === failure && !failed) { failed = true; return { __status: 503, body: { error: `synthetic ${stage} failure` } }; }
+            accepted.push(stage);
+            return success();
+        };
+        await mockEngine(page, {
+            'GET /channels/*': () => ({ channel }),
+            'GET /channels/idsAndNames': { map: { entry: [{ string: ['root', 'Prerequisite'] }] } },
+            'GET /codeTemplateLibraries': () => libraries,
+            'POST /channels': (req: any) => result('channel', () => {
+                channel = req.postDataJSON().channel;
+                channel.revision = 1;
+                creates.push(channel.id);
+                return true;
+            }),
+            'PUT /channels/*': (req: any) => result('channel', () => { channel = req.postDataJSON().channel; return true; }),
+            'POST /codeTemplateLibraries/_bulkUpdate': () => result('library', () => {
+                libraries = structuredClone(libraries);
+                libraries.list.codeTemplateLibrary[0].enabledChannelIds = { string: [channel.id] } as any;
+                return { result: { librariesSuccess: true, overrideNeeded: false } };
+            }),
+            'GET /server/channelDependencies': () => ({ set: { channelDependency: graph } }),
+            'PUT /server/channelDependencies': (req: any) => result('graph', () => {
+                graph = req.postDataJSON().set.channelDependency;
+                expect(graph).toEqual([{ dependentId: channel.id, dependencyId: 'root' }]);
+                return '';
+            }),
+            'POST /channels/*/_deploy': () => result('deployment', () => ''),
         });
-    }
+        await page.goto(fresh ? '/channels/new/guided' : '/channels/recovery/guided');
+        await page.locator('.view-body input').first().fill('Recovery channel');
+        const next = page.getByRole('button', { name: 'Next', exact: true });
+        await next.click();
+        await page.getByRole('checkbox').first().check();
+        await page.getByRole('tab', { name: 'Deploy/Start Dependencies', exact: true }).click();
+        await page.getByRole('button', { name: 'Add channel', exact: true }).first().click();
+        await page.locator('.modal').getByText('Prerequisite', { exact: true }).click();
+        await page.locator('.modal').getByRole('button', { name: /^Add/ }).click();
+        for (let step = 0; step < 5; step++) await next.click();
+        await page.getByRole('main').getByRole('button', { name: fresh ? 'Create & Deploy' : 'Save & Deploy', exact: true }).click();
+        const error = page.getByRole('dialog', { name: failure === 'deployment' ? 'Channel Deployment Failed' : 'Error', exact: true });
+        await expect(error).toContainText(`synthetic ${failure} failure`);
+        await error.getByRole('button', { name: /Close|OK/, exact: true }).last().click();
+        await expect(page).toHaveURL(/\/guided$/);
+        await expect(page.getByRole('status').filter({ hasText: failure === 'deployment' ? 'Deployment failed' : /pending|save failed/ })).toBeVisible();
+        if (failure !== 'deployment') expect(attempts).not.toContain('deployment');
+        expect(await page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })))).toBe(failure !== 'deployment');
+        const retry = page.getByRole('main').getByRole('button', { name: failure === 'deployment' ? 'Retry Deploy' : (fresh && failure === 'channel' ? 'Create & Deploy' : 'Save & Deploy'), exact: true });
+        await retry.click();
+        if (fresh && failure === 'channel') {
+            await page.getByRole('dialog', { name: 'Creation Outcome Unknown', exact: true }).getByRole('button', { name: 'Retry Creation', exact: true }).click();
+        }
+        await expect(page).toHaveURL(/\/dashboard$/);
+        expect(accepted).toEqual(['channel', 'library', 'graph', 'deployment']);
+        expect(attempts.filter(stage => stage === failure)).toHaveLength(2);
+        expect(creates).toHaveLength(fresh ? 1 : 0);
+    });
 }
 
 for (const { columns, description } of [
-    { columns: 'default', description: 'Recovery description' },
+    { columns: 'default', description: 'null' },
     { columns: 'cleared', description: 'Recovery description' },
-    ...['123', 'false', 'null', '1.0'].map(description => ({ columns: 'default', description })),
 ]) {
     test(`F08: a lost creation response with ${columns} metadata columns and description ${JSON.stringify(description)} resumes pending libraries without another create`, async ({ page }) => {
         let channel: any = null, creates = 0, updates = 0, libraryWrites = 0;
@@ -235,16 +234,6 @@ for (const { columns, description } of [
         expect(libraryWrites).toBe(0);
         expect(await page.evaluate(() => (window as any).submittedLibraries)).toHaveLength(0);
         await error.getByRole('button', { name: 'Close', exact: true }).last().click();
-        if (description === '1.0') {
-            // Same ID and receipt stamp, but a different Java String. Another
-            // writer's content must not acknowledge our interrupted creation.
-            channel.description = '1';
-            await page.getByRole('main').getByRole('button', { name: 'Create Channel', exact: true }).click();
-            await expect(error).toContainText('interrupted creation could not be verified');
-            expect([creates, updates, libraryWrites]).toEqual([1, 0, 0]);
-            await error.getByRole('button', { name: 'Close', exact: true }).last().click();
-            channel.description = description;
-        }
         await page.getByRole('main').getByRole('button', { name: 'Create Channel', exact: true }).click();
         await expect(page).toHaveURL(/\/channels$/);
         expect(creates).toBe(1);

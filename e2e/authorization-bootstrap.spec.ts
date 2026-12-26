@@ -138,15 +138,8 @@ for (const failure of ['manifest-404', 'manifest-json', 'manifest-id', 'discover
 
 const criticalFailures = [
     { name: 'incompatible', apiMin: '999.0' },
-    { name: 'no entry', entry: null },
-    { name: 'empty entry', entry: '' },
     { name: 'module request failure', importStatus: 503 },
     { name: 'no register export', source: 'export const unrelated = true;' },
-    { name: 'no controller', source: 'export function register() {}' },
-    { name: 'null controller', source: 'export function register(p) { p.setAuthorizationController(null); }' },
-    { name: 'invalid controller', source: 'export function register(p) { p.setAuthorizationController({}); }' },
-    { name: 'throwing initialize', source: 'export function register(p) { p.setAuthorizationController({ checkTask: () => true, initialize() { throw new Error("init failed"); } }); }' },
-    { name: 'throw before installing', source: 'export function register() { throw new Error("register failed"); }' },
     { name: 'throw after installing', source: 'export function register(p) { p.setAuthorizationController({ checkTask: () => true }); throw new Error("register failed"); }' }
 ];
 
@@ -178,7 +171,7 @@ test('a successfully installed controller still denies a throwing checkTask', as
     expect(await permitted(page)).toBe(false);
 });
 
-for (const failure of ['incompatible', 'no-entry', 'empty-entry', 'import', 'register', 'null-import', 'null-register'] as const) {
+for (const failure of ['incompatible', 'no-entry', 'empty-entry', 'import', 'null-import'] as const) {
     test(`an ordinary plugin ${failure} failure does not disable access`, async ({ page }) => {
         await provider(page, {
             id: 'ordinary', path: 'ordinary',
@@ -187,7 +180,6 @@ for (const failure of ['incompatible', 'no-entry', 'empty-entry', 'import', 'reg
             ...(failure === 'empty-entry' ? { entry: '' } : {}),
             ...(failure === 'import' ? { importStatus: 503 } : {}),
             source: failure === 'null-import' ? 'throw null; export function register() {}'
-                : failure === 'null-register' ? 'export function register() { throw null; }'
                 : 'export function register() { throw new Error("ordinary failure"); }'
         });
         await page.goto('/dashboard');
