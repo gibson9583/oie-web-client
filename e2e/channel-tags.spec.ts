@@ -26,6 +26,15 @@ for (const surface of ['edit', 'guided']) {
             });
             const errors: string[] = [];
             page.on('pageerror', error => errors.push(error.message));
+            const save = async (expectedWrites: number) => {
+                await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+                if (surface === 'guided') {
+                    // The wizard returns to Channels. Wait for its list reads before navigating again.
+                    await expect(page).toHaveURL(/\/channels$/);
+                    await expect(page.getByRole('gridcell', { name: 'Demo Started', exact: true })).toBeVisible();
+                }
+                await expect.poll(() => writes.length).toBe(expectedWrites);
+            };
             await page.goto(`/channels/${id}/${surface}`);
             await page.locator('.view-body input').first().fill('Numeric tags edited');
             if (surface === 'guided') await page.locator('.wiz-step', { hasText: 'Channel Options' }).click();
@@ -39,8 +48,7 @@ for (const surface of ['edit', 'guided']) {
             // WebKit commits a native input change on blur rather than Enter.
             await input.blur();
             await expect(page.getByTitle('Remove tag')).toHaveCount(4);
-            await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
-            await expect.poll(() => writes.length).toBe(1);
+            await save(1);
             const assertTags = (saved: any) => {
                 const result = saved.exportData.channelTags.channelTag;
                 expect(result).toHaveLength(4);
@@ -56,8 +64,7 @@ for (const surface of ['edit', 'guided']) {
             await page.locator('.view-body input').first().fill('Numeric tags saved again');
             if (surface === 'guided') await page.locator('.wiz-step', { hasText: 'Channel Options' }).click();
             await expect(page.getByTitle('Remove tag')).toHaveCount(4);
-            await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
-            await expect.poll(() => writes.length).toBe(2);
+            await save(2);
             assertTags(writes[1]);
             expect(errors).toEqual([]);
         });

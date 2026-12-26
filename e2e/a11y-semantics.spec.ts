@@ -206,10 +206,12 @@ test('a context menu takes focus, moves on arrows, type-aheads, and Escape resto
 /* ---- toasts ---------------------------------------------------------------- */
 
 test('toasts are announced through a polite live region', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-01-01T12:00:00Z') });
     // Deploy from the Channels view is the shortest path to a success toast.
     await page.goto('/channels');
     await expect(page.getByText('Demo Started')).toBeVisible();
     await page.locator('tr', { hasText: 'Demo Started' }).first().click();
+    await page.clock.pauseAt(new Date('2026-01-01T12:01:00Z'));
     await page.getByRole('button', { name: 'Deploy Channel', exact: true }).click();
 
     /* Radix announces a toast through its own live region and leaves the visible
@@ -219,7 +221,11 @@ test('toasts are announced through a polite live region', async ({ page }) => {
     await expect(toast).toBeVisible();
     const text = (await toast.locator('.toast-msg').textContent())!.trim();
     expect(text).not.toBe('');
-    await expect(page.locator('[aria-live]', { hasText: text }).first()).toHaveCount(1);
+    const announcement = page.locator('[role="status"]:is([aria-live="assertive"], [aria-live="polite"])');
+    await expect(announcement).toBeAttached();
+    // Radix fills the live region after two animation frames and removes it after one second.
+    await page.clock.runFor(100);
+    await expect(announcement).toContainText(text);
 
     // The viewport itself stays a landmark, so the toasts are findable, not just
     // announced (Radix labels a wrapper around the list, not the list element).

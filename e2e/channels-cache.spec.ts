@@ -933,7 +933,9 @@ test('Clone reads the current source and opens an independent draft until Save',
     } finally { held.release(); }
 });
 
-test('Clone rejects invalid and duplicate names, then allows cancel or discard without writing', async ({ page }) => {
+test('Clone rejects invalid and duplicate names, then allows cancel or discard without writing', async ({ page, browserName }) => {
+    // On WebKit CI, the five warning dialogs consume most of the default timeout before discard.
+    if (browserName === 'webkit') test.setTimeout(60_000);
     const writes: string[] = [];
     await mockEngine(page, {
         ...fixtures,
