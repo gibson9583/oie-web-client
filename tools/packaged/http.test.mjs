@@ -1,12 +1,14 @@
 // Run only after the Node runtime has been built (in CI, unpacked and verified).
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import { once } from 'node:events';
 import { before, after, test } from 'node:test';
 import { startWebAdmin } from '../../e2e/server-harness.ts';
 
+const config = { engine: { url: 'https://127.0.0.1:1', verifyTls: false } };
 let app;
 before(async () => {
-    app = await startWebAdmin({ engine: { url: 'https://127.0.0.1:1', verifyTls: false } }, process.env.HTTP_RUNTIME_ROOT);
+    app = await startWebAdmin(config, process.env.HTTP_RUNTIME_ROOT);
 });
 after(async () => {
     if (app && app.process.exitCode === null && !app.process.signalCode) {
@@ -92,6 +94,29 @@ test('stylesheets load fonts as same-origin files that the CSP allows', async ()
             const font = await request(new URL(src, response.url));
             assert.doesNotMatch(font.headers.get('content-type'), /text\/html/);
             assert.ok((await font.arrayBuffer()).byteLength > 0);
+        }
+    }
+});
+
+test('a stalled readiness probe releases its server before startup rejects', async t => {
+    const spawn = t.mock.method(childProcess, 'spawn');
+    let probe;
+    t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
+        probe = signal;
+        await once(signal, 'abort', { signal: AbortSignal.timeout(2_000) });
+        throw signal.reason;
+    });
+    try {
+        await assert.rejects(startWebAdmin(config, process.env.HTTP_RUNTIME_ROOT, 100), /web admin never became ready/);
+        assert.ok(probe?.aborted);
+        const child = spawn.mock.calls[0].result;
+        assert.ok(child.signalCode || child.exitCode !== null);
+    } finally {
+        const child = spawn.mock.calls[0]?.result;
+        if (child?.pid && child.exitCode === null && !child.signalCode) {
+            const closed = once(child, 'close');
+            child.kill('SIGKILL');
+            await closed;
         }
     }
 });

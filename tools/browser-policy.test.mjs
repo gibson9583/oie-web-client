@@ -33,8 +33,18 @@ test('ordinary code changes on either PR origin use reduced coverage, shared cha
     for (const event of ['push', 'workflow_dispatch', 'unknown', undefined]) assert.equal(modeFor(event, ordinary), 'full');
 });
 
+test('changing cross-browser selection requires full coverage while adding ordinary cases stays reduced', () => {
+    const addition = ['e2e/editor-export.spec.ts', 'e2e/catalog/additions.json'];
+    const representatives = 'e2e/catalog/ordinary.jsonl';
+    assert.equal(modeFor('pull_request', addition), 'ordinary');
+    assert.equal(modeFor('pull_request', [representatives]), 'full');
+    assert.equal(modeFor('pull_request', [...addition, representatives]), 'full');
+    assert.equal(modeFor('pull_request', ['e2e/catalog/inventory-only.jsonl']), 'ordinary');
+});
+
 test('shared XML parsing and script completions require full browser coverage', () => {
     for (const file of ['web-administrator/client/core/message-xml.ts', 'web-administrator/client/core/message-xml.js',
+        'web-administrator/client/core/reference-catalog.js',
         'web-administrator/client/core/script-completions.ts', 'web-administrator/client/core/script-completions.js']) {
         assert.equal(modeFor('pull_request', [file]), 'full', file);
     }
@@ -51,10 +61,12 @@ test('shared runtime exports of @oie/web-api and @oie/web-ui require full browse
 
 test('the shell time zone and shared data type registry and editor require full browser coverage', () => {
     for (const path of ['core/timezone.ts', 'core/timezone.js', 'datatypes/index.ts', 'datatypes/index.js',
+        'core/datatype-arrays.ts', 'core/datatype-arrays.js',
         'datatypes/props-editor.tsx', 'datatypes/props-editor.jsx']) {
         const file = `web-administrator/client/${path}`;
         assert.equal(modeFor('pull_request', [file]), 'full', file);
     }
+    assert.equal(modeFor('pull_request', ['web-administrator/client/core/datatype-arrays.test.js']), 'ordinary');
     assert.equal(modeFor('pull_request', ['web-administrator/plugins/datatype-xml/web/plugin.tsx']), 'ordinary');
 });
 

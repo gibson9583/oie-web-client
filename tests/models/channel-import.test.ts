@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, test, vi } from 'vitest';
-import { fireEvent, screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import { setState } from '../../web-administrator/client/core/store.js';
 import { captureEngineSession, discardEngineResponses } from '../../web-administrator/client/core/engine-fetch.js';
 import { writeImportedChannel } from '../../web-administrator/client/react/channel-import-write.js';
 import { installEngine, type EngineRequest } from '../engine.js';
+import { mountApp } from '../components/app.jsx';
 
 const channel = { '@version': '4.6.0', id: 'c-started', name: 'Demo Started', revision: 1 };
 const xml = '<channel version="4.6.0"><id>c-started</id><name>Demo Started</name><revision>1</revision></channel>';
@@ -33,6 +34,49 @@ async function conflict(read: unknown, retry: unknown = true) {
     });
 }
 
+async function conflictDialog() {
+    const dialog = await screen.findByRole('dialog', { name: 'Channel Modified' });
+    expect(dialog.textContent).toContain('The saved channel "Demo Started" has changed, or its edit timestamp could not be verified. Overwrite it with your changes?');
+    return dialog;
+}
+
+// Only the Channels view owns the success toast and releases the import action on cancel.
+async function cancelJsonImport(read: unknown) {
+    const writes: EngineRequest[] = [];
+    const app = await mountApp('/channels', { fixtures: {
+        'GET /channels/c-started': read,
+        'PUT /channels/c-started': (request: EngineRequest) => {
+            writes.push(request);
+            return writes.length > 1;
+        },
+    } });
+    const mutationsAndLookup = () => app.requests
+        .filter(r => r.method !== 'GET' || r.path === '/api/channels/c-started').map(r => r.method);
+    await screen.findAllByText(channel.name);
+    const upload = async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Import Channel' }));
+        const file = new File([JSON.stringify({ channel })], 'parity.json', { type: 'application/json' });
+        fireEvent.change(document.querySelector('input[type=file]')!, { target: { files: [file] } });
+        const warning = await screen.findByRole('dialog', { name: 'Warning' });
+        fireEvent.click(within(warning).getByRole('button', { name: 'OK' }));
+        const overwrite = await screen.findByRole('dialog', { name: 'Import Channel' });
+        fireEvent.click(within(overwrite).getByRole('button', { name: 'Yes' }));
+    };
+
+    await upload();
+    const dialog = await conflictDialog();
+    expect(mutationsAndLookup()).toEqual(['PUT', 'GET']);
+    checkWire(writes, 'json', [false]);
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' })); });
+    expect(document.querySelector('[role=dialog], .toast-msg')).toBeNull();
+    expect(mutationsAndLookup()).toEqual(['PUT', 'GET']);
+
+    await upload();
+    await screen.findByText('Imported parity.json', { selector: '.toast-msg' });
+    expect(mutationsAndLookup()).toEqual(['PUT', 'GET', 'PUT']);
+    checkWire(writes, 'json', [false, false]);
+}
+
 for (const format of ['xml', 'json'] as const) {
     for (const year of [2001, 2040]) {
         test(`${format} overwrite import omits startEdit with browser clock ${year}`, async () => {
@@ -55,10 +99,11 @@ for (const format of ['xml', 'json'] as const) {
 
     for (const saver of ['another user', 'unknown user']) for (const choice of ['Cancel', 'Overwrite']) {
         test(`${format} import lets the user ${choice.toLowerCase()} a conflict saved by ${saver}`, async () => {
-            const requests = await conflict(latest(saver === 'another user' ? 2 : undefined));
+            const read = latest(saver === 'another user' ? 2 : undefined);
+            if (format === 'json' && choice === 'Cancel') return cancelJsonImport(read);
+            const requests = await conflict(read);
             const pending = submit(format);
-            const dialog = await screen.findByRole('dialog', { name: 'Channel Modified' });
-            expect(dialog.textContent).toContain('The saved channel "Demo Started" has changed, or its edit timestamp could not be verified. Overwrite it with your changes?');
+            const dialog = await conflictDialog();
             expect(requests.map(r => r.method())).toEqual(['PUT', 'GET']);
             checkWire(requests, format, [false]);
             fireEvent.click(within(dialog).getByRole('button', { name: choice }));

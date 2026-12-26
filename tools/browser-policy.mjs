@@ -9,10 +9,10 @@ import assert from 'node:assert/strict';
 const shared = [
     /^(?:\.github\/(?:workflows|actions)\/|Dockerfile|\.dockerignore|\.nvmrc|playwright\.config\.|package(?:-lock)?\.json$)/,
     /^tools\/(?:browser-|release-artifacts|prepare-contract-inputs|engine-contract|smoke-deployment)/,
-    /^e2e\/(?:catalog\/(?:baseline|migrations)\.|(?:base|mock|fixtures|server-harness|live-cleanup)\.[jt]s$)/,
+    /^e2e\/(?:catalog\/(?:baseline|migrations|ordinary)\.|(?:base|mock|fixtures|server-harness|live-cleanup)\.[jt]s$)/,
     /^(?:packages\/web-|web-administrator\/(?:package(?:-lock)?\.json|tools\/|vite\.config\.|tsconfig|server\/))/,
     /^web-administrator\/client\/(?:index\.html|main\.|package\.json|css\/app\.css|vendor\/|workers\/)/,
-    /^web-administrator\/client\/core\/(?:columns|command-suggestions|mappings|message-xml|oie|resize|script-completions|serialize|timezone|unsaved|xstream|xstream-xml|zip)\.[jt]s$/,
+    /^web-administrator\/client\/core\/(?:columns|command-suggestions|datatype-arrays|mappings|message-xml|oie|reference-catalog|resize|script-completions|serialize|timezone|unsaved|xstream|xstream-xml|zip)\.[jt]s$/,
     /^web-administrator\/client\/react\/(?:error-boundary|palette-context|date-time-field)\.[jt]sx?$/,
     /^web-administrator\/client\/core\/(?:pkg-[\w-]+|api|authorization|engine-fetch|login-auth|otp-auth|router|store|platform|ui|icons|monaco|codeeditor|commands|deployment|websupport|idle-logout|passwords|route-tasks|plugin-assets|nav-layout|editor-languages|diffeditor|app-base|prefs|cache-migration|keyboard[\w-]*)\.[jt]sx?$/,
     /^web-administrator\/client\/react\/(?:views\/login|login-authenticators|sso-session|welcome|shell|access-denied|action-targets|bridges|command-palette|nav-rail|plugin-slot|mount|tree-table|save-lock|list-state|queries|ui|dom-tabs|.*-host)\.[jt]sx?$/,
