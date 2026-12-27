@@ -74,9 +74,11 @@ For these specs, also check the files in the last column.
 [message destination order](../tests/components/message-destination-order.test.ts)
 run only in Vitest.
 
-[Connector round trips](connector-roundtrip.spec.ts) use Playwright for File Reader and File Writer properties.
-[Vitest](../tests/components/connector-roundtrip.test.ts) checks the other connectors.
-Playwright also checks field edits in TCP Listener and File Writer.
+The [Vitest connector tests](../tests/components/connector-roundtrip.test.ts) check that
+saving a channel preserves each connector’s properties. For File Writer, they also
+cover changing the file name and switching from FTP to WebDAV.
+Playwright checks that you can [change the TCP Listener port](connector-roundtrip.spec.ts)
+and [switch File Reader from FTP to local files](connector-save-valid.spec.ts).
 
 | Other checks | Test files |
 |---|---|
