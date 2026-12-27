@@ -63,7 +63,6 @@ async function setup(c: typeof CASES[number]) {
     return mount;
 }
 
-// The nested TCP port and File Writer retain native edit round-trips too.
 for (const c of CASES.filter(c => c.edit)) {
     test(`${c.name} (${c.mode}) round-trips an edited panel field`, async () => {
         const mount = await setup(c);

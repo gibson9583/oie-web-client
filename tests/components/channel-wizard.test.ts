@@ -170,11 +170,10 @@ describe('channel wizard', () => {
         await shown('Demo Started');
     });
 
-    test('opens an existing channel with all steps navigable and a Save button', async () => {
-        const CH = 'ch-exist';
+    async function openExisting(id: string, name: string) {
         const dt = (io: any) => ({ '@version': '4.6.0', elements: null, inboundDataType: io, outboundDataType: io, inboundProperties: {}, outboundProperties: {} });
         const existing = {
-            '@version': '4.6.0', id: CH, name: 'Existing Channel', nextMetaDataId: 2,
+            '@version': '4.6.0', id, name, nextMetaDataId: 2,
             sourceConnector: {
                 metaDataId: 0, name: 'sourceConnector', transportName: 'Channel Reader', mode: 'SOURCE', enabled: true,
                 properties: { '@class': 'com.mirth.connect.connectors.vm.VmReceiverProperties', '@version': '4.6.0', pluginProperties: null, sourceConnectorProperties: {} },
@@ -188,8 +187,26 @@ describe('channel wizard', () => {
             properties: { '@version': '4.6.0', initialState: 'STARTED', messageStorageMode: 'DEVELOPMENT', metaDataColumns: {} },
             exportData: { metadata: { enabled: true, pruningSettings: {} } }
         };
-        await mountApp(`/channels/${CH}/guided`, { plugins: extensions, fixtures: { [`GET /channels/${CH}`]: { channel: existing } } });
+        return mountApp(`/channels/${id}/guided`, { plugins: extensions, fixtures: { [`GET /channels/${id}`]: { channel: existing } } });
+    }
 
+    test('editing an existing channel transformer marks it dirty (regression: embedded edit → Save)', async () => {
+        const { store } = await openExisting('ch-tx-dirty', 'Tx Dirty Channel');
+        await click('Source');
+        expect(screen.queryByRole('button', { name: 'Save Changes' })).toBeNull();
+        await tab('Transformer');
+        let dirty = false;
+        const unsubscribe = store.subscribe('editingChannelDirty', value => { dirty = value; });
+        try {
+            await click(/Add Step/);
+            await screen.findByRole('tab', { name: 'Transformer (1)' });
+            await shown('Save Changes', document.querySelector<HTMLElement>('.taskbar')!);
+            expect(dirty).toBe(true);
+        } finally { unsubscribe(); }
+    });
+
+    test('opens an existing channel with all steps navigable and a Save button', async () => {
+        await openExisting('ch-exist', 'Existing Channel');
         await click('Review');
         await shown('Existing Channel');
         const footer = within(screen.getByRole('main'));

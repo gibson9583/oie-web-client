@@ -3,9 +3,10 @@ import { expect, test, vi } from 'vitest';
 import { act, fireEvent, isInaccessible, screen, waitFor, within } from '@testing-library/react';
 import { gate } from '../extract/gate.js';
 import { mountApp } from './app.jsx';
+import { press, tab as openTab } from './editor-controls.js';
 import { cell, click, dialog, dismiss, fill, visible } from './message-actions.js';
 import { CID, MESSAGE, MESSAGE_FIXTURES, attachmentPath } from '../../e2e/messages-react-fixtures.js';
-import { openTab, viewerPlugin } from './attachment-viewers.js';
+import { viewerPlugin } from './attachment-viewers.js';
 
 const route = `/messages/${CID}`;
 const rememberKey = 'oie-meta-search-keys:c-started:e2e-server-1:1';
@@ -43,6 +44,23 @@ test('selection gates Remove/Reprocess Message', async () => {
     for (const name of actions) await screen.findByRole('button', { name });
     await screen.findByRole('tab', { name: 'Raw' });
     await screen.findByRole('tab', { name: 'Mappings' });
+});
+
+test('a content tab captures the stage that is on screen', async () => {
+    const message = structuredClone(MESSAGE);
+    Object.assign(message.connectorMessages.entry[0].connectorMessage, {
+        status: 'TRANSFORMED', transformed: { content: '<HL7Message><MSH.10>MSG00001</MSH.10></HL7Message>', dataType: 'XML' },
+    });
+    await open({ [`GET /channels/${CID}/messages/12345`]: message });
+    await press(await cell('12345'));
+    await openTab('Transformed');
+    const stage = screen.getByRole('tab', { name: 'Transformed', selected: true });
+    expect(stage.matches(':disabled, [aria-disabled=true]')).toBe(false);
+    fireEvent.contextMenu(stage);
+    await press(await screen.findByRole('menuitem', { name: 'Select for Compare' }));
+    const ref = await screen.findByText('Demo Started · Msg 12345 · Source · Transformed', { selector: '.compare-chip-ref' });
+    expect(ref.closest('.compare-chip')).not.toBeNull();
+    expect(document.querySelector('.tabs .tab.compare-anchor')?.textContent).toBe('Transformed');
 });
 
 test('a slower detail request cannot replace a newer connector selection from the same message', async () => {
@@ -140,6 +158,27 @@ for (const columnStillExists of [true, false]) {
     });
 }
 
+test('preserves remembered metadata through a failed load and retry', async () => {
+    remember();
+    let loads = 0;
+    await open({
+        [`GET /channels/${CID}/metaDataColumns`]: () => ++loads === 1
+            ? { __status: 500, body: { error: 'metadata temporarily unavailable' } }
+            : { list: { metaDataColumn: [{ name: 'ACCESSION_NUMBER', type: 'STRING' }] } },
+    });
+    expect((await dialog('Error')).textContent).toContain('metadata temporarily unavailable');
+    await dismiss();
+    const button = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Advanced…' });
+    expect(button().disabled).toBe(true);
+    expect(JSON.parse(localStorage.getItem(rememberKey)!)).toEqual([{ column: 'ACCESSION_NUMBER', operator: '=', ignoreCase: true }]);
+    await click('Search');
+    await visible('12345');
+    expect(button().disabled).toBe(false);
+    const { table } = await advanced();
+    expect(table.querySelector('select')!.value).toBe('ACCESSION_NUMBER');
+    expect(table.querySelector<HTMLInputElement>('input[type=text]')!.value).toBe('');
+});
+
 test('audits the first explicit PHI search after metadata loading recovers', async () => {
     let metadataLoads = 0;
     let messageSearches = 0;
@@ -233,13 +272,17 @@ test('sets the channel-name banner title', async () => {
 
 const viewers = ['image', 'pdf', 'text'].map(viewerPlugin);
 const choices = () => screen.getAllByRole<HTMLSelectElement>('combobox', { name: /Open with/i });
-const select = (choice: HTMLElement, value: string) => fireEvent.change(choice, { target: { value } });
+function select(choice: HTMLSelectElement, value: string) {
+    expect(choice.matches(':disabled, [aria-disabled=true]')).toBe(false);
+    expect(Array.from(choice.options).find(option => option.value === value)?.disabled).toBe(false);
+    fireEvent.change(choice, { target: { value } });
+}
 
 async function attachments(fixtures: Record<string, unknown>, surface = 'tab', plugins = viewers) {
     await open(fixtures, plugins);
     const row = await cell(MESSAGE.messageId);
     if (surface === 'tab') {
-        fireEvent.click(row);
+        await press(row);
         await openTab('Attachments');
         return screen.findByRole('tabpanel', { name: 'Attachments' });
     }
@@ -247,6 +290,24 @@ async function attachments(fixtures: Record<string, unknown>, surface = 'tab', p
     fireEvent.click(await screen.findByRole('menuitem', { name: 'View Attachment' }));
     return screen.findByRole('dialog', { name: /Attachments/ });
 }
+
+test('Open with recovers from invalid content and a failed read without changing the attachment', async () => {
+    const file = { id: 'note', type: 'application/octet-stream' };
+    let reads = 0;
+    await attachments({
+        [`GET ${attachmentPath}`]: { list: { attachment: [file] } },
+        [`GET ${attachmentPath}/note`]: () => ++reads === 2
+            ? { __status: 500, body: 'temporary failure' }
+            : { ...file, content: Buffer.from('plain note').toString('base64') },
+    });
+    select(choices()[0], 'pdfviewer');
+    await visible(/Could not load PDF/i);
+    select(choices()[0], 'textviewer');
+    await visible(/Could not load text/i);
+    await click('Retry');
+    await visible('plain note');
+    expect(reads).toBe(3);
+});
 
 test('Open with overrides a wrong MIME match independently and restores automatic viewing', async () => {
     const wrong = { id: 'wrong', type: 'image/png' };
@@ -288,7 +349,7 @@ for (const mode of ['manual', 'automatic']) for (const surface of ['tab', 'dialo
         }
     }, surface);
     const scope = within(root);
-    const choice = await scope.findByRole('combobox', { name: /Open with/ });
+    const choice = await scope.findByRole<HTMLSelectElement>('combobox', { name: /Open with/ });
     const preview = () => root.querySelector('pre')?.textContent;
     if (mode === 'manual') select(choice, 'textviewer');
     const decode = await scope.findByRole<HTMLInputElement>('checkbox', decodeOption);

@@ -112,22 +112,6 @@ test('an unavailable provider is read-only and an unrelated library save keeps i
     await expect(page.getByText('The template source and properties are preserved.', { exact: true })).toBeVisible();
 });
 
-test('schema failures prevent all writes while incomplete custom source remains saveable', async ({ page }) => {
-    const state = await install(page);
-    await open(page);
-    await page.getByLabel('Sample function name', { exact: true }).fill('invalid-name');
-    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText('Enter a valid function name');
-    expect(state.writes).toHaveLength(0);
-    await page.getByRole('dialog', { name: 'Error', exact: true }).getByRole('button', { name: 'Close', exact: true }).last().click();
-    await page.getByLabel('Sample function name', { exact: true }).fill('valid_name');
-    await page.getByLabel('Sample source', { exact: true }).fill('command incomplete(');
-    await save(page);
-    expect(state.writes).toHaveLength(1);
-    expect(state.writes[0].updatedCodeTemplates.list.codeTemplate[0].properties.customSource).toBe('command incomplete(');
-    expect(await page.evaluate(() => (window as any).__templateValidationStarted || 0)).toBe(0);
-});
-
 test('custom function declarations reach JavaScript suggestions and the Monaco worker without custom source', async ({ page }) => {
     const state = await install(page), channelId = 'sample-completion-channel';
     state.libraries[0].enabledChannelIds = { string: [channelId] };

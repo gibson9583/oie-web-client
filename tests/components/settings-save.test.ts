@@ -3,6 +3,7 @@ import { expect, test } from 'vitest';
 import { act, fireEvent, isInaccessible, screen, waitFor, within } from '@testing-library/react';
 import { actions, fixtures, panels, serverConfiguration } from '../../e2e/settings-save-fixtures.js';
 import { mountApp } from './app.jsx';
+import { press } from './editor-controls.js';
 import { gate } from '../extract/gate.js';
 import { chooseFile } from './import-file.js';
 import { pendingPicker, pendingRead } from './pending-file.js';
@@ -121,8 +122,7 @@ const dialog = (name: string) => screen.findByRole('dialog', { name });
 
 async function click(name: string, root = document.body) {
     const button = (await within(root).findAllByRole('button', { name })).at(-1)!;
-    expect(button.matches(':disabled')).toBe(false);
-    await act(async () => { fireEvent.click(button); });
+    await press(button);
 }
 
 test('Administrator can save local preferences while the background color is loading', async () => {
@@ -260,6 +260,27 @@ test('Run Task shows the engine confirmation as plain text and names the task', 
     expect(confirm.querySelector('.modal-body')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
         'Database task "Add Metadata Index": This index will only be created on channels that are stopped. Make sure there is enough disk space on the server running the database. Are you sure you wish to continue?');
     await click('Cancel', confirm);
+});
+
+test('Resources Refresh clears Save on confirmed discard even if the read fails, then allows retry', async () => {
+    let reads = 0;
+    await openPanel('Resources', {
+        'GET /server/resources': () => ++reads === 2 ? { __status: 503 } : fixtures['GET /server/resources'],
+    });
+    await press(await screen.findByRole('cell', { name: 'Default Resource' }));
+    const recursion = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Include All Subdirectories' });
+    expect(recursion().checked).toBe(true);
+    await press(recursion());
+    await click('Refresh');
+    await click('Yes', await dialog('Warning'));
+    const error = await dialog('Error');
+    expect(error.textContent).toContain('Error loading resources:');
+    await click('Close', error);
+    expect(recursion().checked).toBe(false);
+    expect(dirty()).toBe(false);
+    await click('Refresh');
+    await waitFor(() => expect(recursion().checked).toBe(true));
+    expect(reads).toBe(3);
 });
 
 async function reloadResource(overrides: Record<string, unknown>) {

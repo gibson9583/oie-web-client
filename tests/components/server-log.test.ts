@@ -55,7 +55,7 @@ function expectOnly(text: string) {
     expect(rows()[0]).toContain(text);
 }
 
-for (const surface of ['dock', 'cards'] as const) {
+for (const surface of ['dock', 'cards', 'route'] as const) {
     test(`a ${surface} remount preserves Clear and recovers an engine restart with reused IDs`, async () => {
         const engine = logEngine();
         await setup(engine.read);

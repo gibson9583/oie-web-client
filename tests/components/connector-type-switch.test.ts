@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { act, fireEvent, isInaccessible, screen, within } from '@testing-library/react';
 import { CASES, fixtureDestinations, makeChannel } from '../../e2e/connector-fixtures.js';
 import { mountApp } from './app.jsx';
@@ -32,7 +32,7 @@ async function change(input: HTMLSelectElement | HTMLInputElement, value: string
 
 async function openPanel(mode: Mode, channel?: any, overrides = {}, wizard = false) {
     const path = wizard ? `/channels/${channel?.id ?? 'new'}/guided` : channel ? `/channels/${channel.id}/edit` : '/channels';
-    const { store } = await mountApp(path, {
+    const { store, platform } = await mountApp(path, {
         plugins, fixtures: { ...(channel ? { [`GET /channels/${channel.id}`]: { channel } } : {}), ...overrides },
     });
     const type = () => mode === 'SOURCE' ? field('Source Connector') : document.querySelector<HTMLSelectElement>('.dest-type-row > select')!;
@@ -55,7 +55,7 @@ async function openPanel(mode: Mode, channel?: any, overrides = {}, wizard = fal
         dirty: store.getState('editingChannelDirty'),
     });
     const pick = (name: string) => wizard ? click(screen.getByRole('button', { name })) : change(type(), name);
-    return { store, state, type, pick };
+    return { store, platform, state, type, pick };
 }
 
 for (const mode of ['SOURCE', 'DESTINATION'] as const) {
@@ -219,3 +219,18 @@ for (const interruption of ['session', 'properties'] as const) {
         expect(state()).toEqual(before);
     });
 }
+
+test('target default factory failure preserves the old connector and allows retry', async () => {
+    const { platform, state, type, pick } = await openPanel('SOURCE', makeChannel('factory-failure'));
+    const before = state();
+    const panel = platform.connectorPanel('HTTP Listener', 'SOURCE')!;
+    vi.spyOn(panel, 'defaults').mockImplementationOnce(version => { throw new Error(`Defaults unavailable for ${version}`); });
+    await pick('HTTP Listener');
+    const error = await screen.findByRole('dialog', { name: 'Change Connector Type Failed' });
+    expect(error.textContent).toContain('Defaults unavailable');
+    expect(state()).toEqual(before);
+    await click(within(error).getAllByRole('button', { name: 'Close' }).at(-1)!);
+    await pick('HTTP Listener');
+    expect(type().value).toBe('HTTP Listener');
+    expect(dialog()).toBeNull();
+});

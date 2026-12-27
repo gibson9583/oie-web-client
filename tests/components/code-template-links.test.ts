@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { expect, test } from 'vitest';
-import { act, screen, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { at, click, decision, fill, visible } from './channel-import.js';
 import { press, visibleField } from './editor-controls.js';
 import { DEFAULT_FIXTURES } from '../../e2e/fixtures.js';
@@ -68,4 +68,34 @@ test('a deep-linked library retains the existing unsaved-navigation guard', asyn
     await at(/\/code-templates\?libraryId=lib-1$/);
     expect((await visibleField('textarea')).value).toBe('Unsaved library description');
     expect(button('Export Library')).toBeTruthy();
+});
+
+test('failed refresh keeps the library model and unsaved edits retryable', async () => {
+    let fail = false;
+    await mountApp('/code-templates?libraryId=lib-1', { fixtures: {
+        'GET /codeTemplateLibraries': () => fail ? { __status: 500 } : libraries,
+    } });
+    const refresh = async () => {
+        await click('Refresh');
+        await decision('Refresh', 'Refresh');
+    };
+    await screen.findByRole('button', { name: 'Export Library' });
+    fill(await visibleField('textarea'), 'Unsaved diagnostic edit');
+    fail = true;
+    await refresh();
+    const error = await screen.findByRole('dialog', { name: 'Error' });
+    expect(error.textContent).toContain('HTTP 500.');
+    await press(within(error).getAllByRole('button', { name: 'Close' }).at(-1)!);
+    expect((await visibleField('textarea')).value).toBe('Unsaved diagnostic edit');
+    await screen.findByRole('button', { name: 'Save Changes' });
+    await visible('1 Library, 1 Code Template');
+    expect(button('New Library')?.matches(':disabled')).toBe(false);
+    const changed = 'Edits remain available after the failed refresh';
+    fill(await visibleField('textarea'), changed);
+    expect((await visibleField('textarea')).value).toBe(changed);
+    fail = false;
+    await refresh();
+    await screen.findByRole('button', { name: 'Export Library' });
+    await waitFor(() => expect(button('Save Changes')).toBeNull());
+    expect((await visibleField('textarea')).value).not.toBe(changed);
 });

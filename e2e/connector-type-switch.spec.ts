@@ -96,22 +96,3 @@ for (const mode of ['SOURCE', 'DESTINATION'] as const) {
         await expect(dialog(page)).toHaveCount(0);
     });
 }
-
-test('target default factory failure preserves the old connector and allows retry', async ({ page }) => {
-    await openPanel(page, 'SOURCE', makeChannel('factory-failure'));
-    const before = await state(page, 'SOURCE');
-    await page.evaluate(async () => {
-        const { platform } = await import(String('/core/platform.js'));
-        const def = platform.connectorPanel('HTTP Listener', 'SOURCE');
-        const defaults = def.defaults;
-        def.defaults = (version: string) => { def.defaults = defaults; throw new Error(`Defaults unavailable for ${version}`); };
-    });
-    await selector(page, 'SOURCE').selectOption('HTTP Listener');
-    const error = page.getByRole('dialog', { name: 'Change Connector Type Failed', exact: true });
-    await expect(error).toContainText('Defaults unavailable');
-    expect(await state(page, 'SOURCE')).toEqual(before);
-    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
-    await selector(page, 'SOURCE').selectOption('HTTP Listener');
-    await expect(selector(page, 'SOURCE')).toHaveValue('HTTP Listener');
-    await expect(dialog(page)).toHaveCount(0);
-});

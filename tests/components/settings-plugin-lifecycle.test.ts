@@ -84,6 +84,16 @@ async function finish(record: Activation, success = true) {
     await act(async () => { record.finish!(success); });
 }
 
+test('a current plugin save keeps the draft on failure', async () => {
+    const { original } = await setup();
+    fill(draft('Review A'), 'current draft');
+    await leave('route');
+    await save(original);
+    await finish(original, false);
+    expect(visible(draft('Review A')).value).toBe('current draft');
+    expect(dirty()).toBe(true);
+});
+
 test('a removed panel save cannot discard the fallback tab draft or permit route departure', async () => {
     const { original, hide } = await setup();
     fill(draft('Review A'), 'first draft');

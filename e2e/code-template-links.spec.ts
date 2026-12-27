@@ -85,30 +85,3 @@ test('library load errors preserve JSON and XML detail as safe text and suppress
     await expect(dialog).not.toContainText('DOCTYPE');
     await expect(dialog).not.toContainText('color: red');
 });
-
-test('failed refresh keeps the library model and unsaved edits retryable', async ({ page }) => {
-    let fail = false;
-    await mockEngine(page, { 'GET /codeTemplateLibraries': () => fail ? { __status: 500 } : libraries });
-    await page.goto('/code-templates?libraryId=lib-1');
-    await expect(page.getByRole('button', { name: 'Export Library', exact: true })).toBeVisible();
-    await page.locator('textarea').fill('Unsaved diagnostic edit');
-    fail = true;
-    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Refresh', exact: true }).getByRole('button', { name: 'Refresh', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: 'Error', exact: true });
-    await expect(dialog).toContainText('HTTP 500.');
-    await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
-    await expect(page.locator('textarea')).toHaveValue('Unsaved diagnostic edit');
-    await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeVisible();
-    await expect(page.getByText('1 Library, 1 Code Template', { exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'New Library', exact: true })).toBeEnabled();
-    await page.locator('textarea').fill('Edits remain available after the failed refresh');
-    await expect(page.locator('textarea')).toHaveValue('Edits remain available after the failed refresh');
-
-    fail = false;
-    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Refresh', exact: true }).getByRole('button', { name: 'Refresh', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Export Library', exact: true })).toBeVisible();
-    await expect(page.locator('textarea')).not.toHaveValue('Edits remain available after the failed refresh');
-    await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toHaveCount(0);
-});

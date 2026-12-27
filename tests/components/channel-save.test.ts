@@ -36,7 +36,7 @@ async function openChannel(channel: ReturnType<typeof makeChannel>, surface = 'e
     return writes;
 }
 
-for (const surface of ['edit', 'guided']) {
+for (const surface of ['edit', 'guided', 'transformer/0']) {
     test(`F03: ${surface} preserves its original baseline and guarded payload`, async () => {
         let channel: any = makeChannel('guard');
         channel.revision = 3;
@@ -52,15 +52,18 @@ for (const surface of ['edit', 'guided']) {
                 return true;
             },
         });
-        change(await visibleField('.view-body input'), 'My unsaved name');
+        const transformer = surface === 'transformer/0';
+        if (transformer) await click('Add New Step');
+        else change(await visibleField('.view-body input'), 'My unsaved name');
         // Another admin changes the channel within the timestamp's same second.
         // Revision and payload preflight must detect it even if its time is unchanged.
         channel = { ...channel, revision: 4, name: 'Concurrent change', exportData: { metadata: { ...channel.exportData.metadata, userId: 2 } } };
-        await click('Save Changes');
+        const save = transformer ? 'Save Channel' : 'Save Changes';
+        await click(save);
         const conflict = await modal('Channel Modified');
         expect(writes).toHaveLength(0);
         await click('Cancel', conflict);
-        await click('Save Changes');
+        await click(save);
         await click('Overwrite', await modal('Channel Modified'));
         await waitFor(() => expect(writes).toHaveLength(1));
         if (surface === 'guided') await shown('Demo Started');

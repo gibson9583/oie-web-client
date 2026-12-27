@@ -1,8 +1,8 @@
 import { test, expect } from './base.js';
 import type { Page } from '@playwright/test';
 import { mockEngine } from './mock.js';
-import { fixtureDestinations, makeChannel } from './connector-fixtures.js';
-import { ruleType, step, stepType, templateText, xml } from './editor-import-fixtures.js';
+import { makeChannel } from './connector-fixtures.js';
+import { step, stepType, templateText, xml } from './editor-import-fixtures.js';
 
 async function upload(page: Page, button: string, content: string, name = 'import.xml') {
     const chooser = page.waitForEvent('filechooser');
@@ -56,27 +56,6 @@ test('Swing destination XML appends with fresh identity and unique name, preserv
     expect(sent.nextMetaDataId).toBe(3);
 });
 
-test('Swing source XML replaces source with id zero, aligns destinations and automatic attachment handling', async ({ page }) => {
-    const channel = makeChannel('import-source');
-    channel.properties.attachmentProperties.type = 'DICOM';
-    const imported = structuredClone(channel.sourceConnector);
-    imported.metaDataId = 55;
-    imported.transformer.outboundDataType = 'XML';
-    imported.transformer.inboundDataType = 'RAW';
-    imported.transformer.elements = { [stepType]: step('Imported source step') };
-    imported.properties.sourceConnectorProperties.processBatch = false;
-    const writes = await setup(page, channel);
-    await page.getByRole('tab', { name: 'Source', exact: true }).click();
-    await upload(page, 'Import Connector', xml('connector', imported));
-    await expect(page.getByRole('button', { name: 'Edit Transformer (1)', exact: true })).toBeVisible();
-    const sent = await save(page, writes);
-    expect(sent.sourceConnector.metaDataId).toBe(0);
-    expect(sent.sourceConnector.properties.sourceConnectorProperties.processBatch).toBe(false);
-    expect(fixtureDestinations(sent)[0].transformer.inboundDataType).toBe('XML');
-    expect(fixtureDestinations(sent)[0].transformer.inboundProperties['@class']).toContain('XML');
-    expect(sent.properties.attachmentProperties.type).toBe('None');
-});
-
 test('an open template editor edits the replacement transformer after import', async ({ page }) => {
     await page.route('**/vendor/monaco/**', route => route.abort());
     const channel = makeChannel('replace-open-templates');
@@ -95,36 +74,4 @@ test('an open template editor edits the replacement transformer after import', a
     await input.pressSequentially(' ');
     const saved = await save(page, writes);
     expect(templateText(saved.sourceConnector.transformer.inboundTemplate)).toBe('<new/> ');
-});
-
-test('cancelled replacement and malformed XML preserve the edited draft', async ({ page }) => {
-    const channel = makeChannel('cancel-transformer');
-    channel.sourceConnector.transformer.elements = { [stepType]: step('Existing') };
-    const writes = await setup(page, channel, 'transformer/0');
-    await page.locator('input.grid-name').fill('Local draft');
-    await upload(page, 'Import Transformer', xml('transformer', { elements: { [stepType]: step('Imported') } }));
-    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await expect(page.locator('input.grid-name')).toHaveValue('Local draft');
-    await upload(page, 'Import Transformer', '<filter><elements/></filter>');
-    await expect(page.getByText(/Expected a valid <transformer> export/)).toBeVisible();
-    await page.getByRole('dialog', { name: 'Error', exact: true }).getByRole('button', { name: 'Close', exact: true }).last().click();
-    await expect(page.locator('input.grid-name')).toHaveValue('Local draft');
-    const sent = await save(page, writes);
-    expect(sent.sourceConnector.transformer.elements[stepType][0].name).toBe('Local draft');
-});
-
-test('empty modern filter XML can replace all rules and legacy layouts fail without clearing the draft', async ({ page }) => {
-    const channel = makeChannel('empty-filter');
-    channel.sourceConnector.filter.elements = { [ruleType]: step('Keep until replaced') };
-    const writes = await setup(page, channel, 'filter/0');
-    await upload(page, 'Import Filter', '<filter version="3.4.0"><rules><rule><name>Legacy rule</name></rule></rules></filter>');
-    const error = page.getByRole('dialog', { name: 'Error', exact: true });
-    await expect(error).toContainText('legacy export requires engine migration');
-    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
-    await expect(page.locator('input.grid-name')).toHaveValue('Keep until replaced');
-    await upload(page, 'Import Filter', '<filter version="4.6.0"/>');
-    await page.getByRole('button', { name: 'Replace', exact: true }).click();
-    await expect(page.locator('input.grid-name')).toHaveCount(0);
-    const sent = await save(page, writes);
-    expect(sent.sourceConnector.filter.elements).toBeNull();
 });

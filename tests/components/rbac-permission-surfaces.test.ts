@@ -9,7 +9,7 @@ const mutationTasks = ['doSave', 'doStart', 'doStop'].map(task => 'settings_Data
 const prunerStatus = (running: boolean) => ({ map: { entry: [{ string: ['isRunning', String(running)] }] } });
 const size = () => screen.getByText('Block Size').closest('.field')!.querySelector('input')!;
 
-async function pruner(denied: string[] = [], status: unknown = prunerStatus(false)) {
+async function pruner(denied: string[] = [], status: unknown = prunerStatus(false), reload?: () => Promise<unknown>) {
     const id = 'test-permissions';
     const entry = `/plugins/${id}/entry.js`;
     vi.doMock(entry, () => ({ register(p: Platform) {
@@ -18,7 +18,9 @@ async function pruner(denied: string[] = [], status: unknown = prunerStatus(fals
     const requests: string[] = [];
     const { platform } = await mountApp('/settings?tab=datapruner', { plugins: [...bundled, { id, entry }], fixtures: {
         'GET /extensions/Data%20Pruner/properties': () => {
+            const refresh = requests.includes('read');
             requests.push('read');
+            if (refresh && reload) return reload();
             return { properties: { property: [
                 { '@name': 'pruningBlockSize', $: '1000' }, { '@name': 'maxEventAge', $: '30' }
             ] } };
@@ -72,6 +74,29 @@ for (const status of [{}, { __status: 503 }]) {
         expect(requests).toEqual(['read']);
     });
 }
+
+test('Data Pruner settles a revoked pending properties read and can refresh after recovery', async () => {
+    const pending = gate();
+    onTestFinished(pending.release);
+    const reload = vi.fn(async () => {
+        await pending.promise;
+        return { properties: { property: [{ '@name': 'pruningBlockSize', $: '9999' }] } };
+    });
+    const { update } = await pruner([], prunerStatus(false), reload);
+    await action('Refresh');
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    update(['settings_Data Pruner/doRefresh']);
+    await pending.finish();
+    await show('You do not have permission to view Data Pruner settings.');
+    expect(document.querySelector('.loading-block')).toBeNull();
+    expect((await button('Prune Now')).disabled).toBe(true);
+    expect((await button('Save')).disabled).toBe(true);
+    update([]);
+    await action('Refresh');
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(2));
+    expect((await button('Prune Now')).disabled).toBe(false);
+    expect(size().value).toBe('9999');
+});
 
 test('Data Pruner settles a revoked pending status read and can refresh after recovery', async () => {
     const pending = gate();

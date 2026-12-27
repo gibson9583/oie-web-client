@@ -16,7 +16,7 @@ async function setup(version: string, value?: string) {
     await tab('Source');
     const path = await visibleField('[data-fkey="contextPath"]');
     const defaults = platform.connectorPanel('HTTP Listener', 'SOURCE')!.defaults(version);
-    return { store, defaults, path, writes: state.writes };
+    return { store, defaults, path, state, writes: state.writes };
 }
 
 test('4.6 keeps the new setting out of the form, defaults and unrelated saves', async () => {
@@ -60,4 +60,21 @@ test('invalid explicit sizes cannot be saved and highlight the editable setting'
     fill(await visibleField(selector), '${ResolvedAtStart}');
     await click('Save Changes');
     await waitFor(() => expect(writes).toHaveLength(1));
+});
+
+test('a failed save retains the value and retry submits the latest edit', async () => {
+    const { state, store, writes } = await setup('4.7.0', '8192');
+    state.fail = true;
+    fill(await visibleField(selector), '16384');
+    await click('Save Changes');
+    const error = await dialog('Error');
+    expect(error.textContent).toContain('Temporary save failure');
+    await press(within(error).getAllByRole('button', { name: 'Close' }).at(-1)!);
+    expect((await visibleField(selector)).value).toBe('16384');
+    expect(store.getState('editingChannelDirty')).toBe(true);
+    state.fail = false;
+    fill(await visibleField(selector), '${LatestLimit}');
+    await click('Save Changes');
+    await waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes[1].sourceConnector.properties[key]).toBe('${LatestLimit}');
 });

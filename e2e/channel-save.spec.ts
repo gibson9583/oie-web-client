@@ -3,44 +3,6 @@ import { test, expect } from './base.js';
 import { fixtureXml, mockEngine } from './mock.js';
 import { makeChannel } from './connector-fixtures.js';
 
-test('F03: transformer/0 preserves its original baseline and guarded payload', async ({ page }) => {
-    let channel: any = makeChannel('guard');
-    channel.revision = 3;
-    const stamp = Date.now() + 86400000;
-    channel.exportData = { metadata: { enabled: true, lastModified: { time: stamp, timezone: 'UTC' }, userId: 1 } };
-    let reads = 0, writes = 0;
-    await mockEngine(page, {
-        'GET /channels/guard': () => { reads++; return { channel }; },
-        'PUT /channels/guard': (req: any) => {
-            writes++;
-            expect(new URL(req.url()).searchParams.get('override')).toBe('false');
-            const submitted = req.postDataJSON().channel;
-            expect(submitted.revision).toBe(5);
-            expect(submitted.exportData.metadata.lastModified.time).toBeLessThan(stamp);
-            expect(Math.abs(Date.now() - submitted.exportData.metadata.lastModified.time)).toBeLessThan(10_000);
-            expect(submitted.exportData.metadata.userId).toBe(1);
-            channel = submitted;
-            return true;
-        },
-    });
-    await page.goto('/channels/guard/transformer/0');
-    await page.getByRole('button', { name: 'Add New Step', exact: true }).first().click();
-    // Another admin changes the channel within the timestamp's same second.
-    // Revision and payload preflight must detect it even if its time is unchanged.
-    channel = { ...channel, revision: 4, name: 'Concurrent change', exportData: { metadata: { ...channel.exportData.metadata, userId: 2 } } };
-    const save = page.getByRole('button', { name: 'Save Channel', exact: true });
-    await save.click();
-    const conflict = page.getByRole('dialog', { name: 'Channel Modified', exact: true });
-    await expect(conflict).toBeVisible();
-    expect(writes).toBe(0);
-    await conflict.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await expect(save).toBeVisible();
-    await save.click();
-    await conflict.getByRole('button', { name: 'Overwrite', exact: true }).click();
-    await expect.poll(() => writes).toBe(1);
-    expect(reads).toBeGreaterThanOrEqual(3);
-});
-
 const button = (scope: Page | Locator, name: string) => scope.getByRole('button', { name, exact: true });
 const dialog = (page: Page, name: string) => page.getByRole('dialog', { name, exact: true });
 const save = (page: Page) => button(page, 'Save Changes');

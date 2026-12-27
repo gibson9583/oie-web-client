@@ -1,5 +1,6 @@
 import { expect } from 'vitest';
 import { act, fireEvent, isInaccessible, screen, waitFor, within } from '@testing-library/react';
+import { press } from './editor-controls.js';
 
 export const dialog = (name: string) => screen.findByRole('dialog', { name });
 export const cell = (name: string) => screen.findByRole('cell', { name });
@@ -15,7 +16,7 @@ export async function click(name: string, root = document.body) {
 
 export async function dismiss(name = 'Error') {
     const close = within(await dialog(name)).getAllByRole('button', { name: 'Close' }).at(-1)!;
-    await act(async () => { fireEvent.click(close); });
+    await press(close);
 }
 
 export function fill(field: HTMLElement, value: string) {

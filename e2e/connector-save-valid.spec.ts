@@ -14,8 +14,7 @@ const asArray = (v: any) => (Array.isArray(v) ? v : v == null ? [] : [v]);
 const ftpSchemeProperties = () => ({ '@class': 'com.mirth.connect.connectors.file.FTPSchemeProperties', initialCommands: null });
 
 for (const s of [
-    { name: 'File Reader', mode: 'SOURCE', to: 'FILE' },
-    { name: 'File Writer', mode: 'DESTINATION', to: 'WEBDAV' }
+    { name: 'File Reader', mode: 'SOURCE', to: 'FILE' }
 ]) {
     test(`${s.name}: switching Method from FTP to ${s.to} then saving sends no schemeProperties`, async ({ page }) => {
         const id = `sv-scheme-switch-${s.mode.toLowerCase()}`;

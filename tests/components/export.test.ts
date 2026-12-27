@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { Blob } from 'node:buffer';
 import { expect, test, vi } from 'vitest';
-import { act, fireEvent, screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { CID, MESSAGE, messagePath, detailPath, attachment, attachmentFixtures } from '../../e2e/export-fixtures.js';
 import type { EngineRequest } from '../engine.js';
 import { gate } from '../extract/gate.js';
 import { mountApp } from './app.jsx';
+import { press, tab } from './editor-controls.js';
 
 vi.doMock(new URL('/web-administrator/client/vendor/zipjs.min.js', location.href).href, () => import('@zip.js/zip.js'));
 
@@ -47,10 +48,10 @@ async function openExport(fixtures: Record<string, unknown> = {}, server = false
         ...fixtures,
     } });
     await screen.findByText(MESSAGE.messageId);
-    fireEvent.click(screen.getByRole('button', { name: 'Export Results' }));
+    await press(screen.getByRole('button', { name: 'Export Results' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'Export Results' }));
     if (server) {
-        fireEvent.click(dialog.getByRole('radio', { name: 'Server' }));
+        await press(dialog.getByRole('radio', { name: 'Server' }));
         const path = dialog.getByPlaceholderText('/path/accessible/by/server');
         expect(path.matches(':disabled, [readonly]')).toBe(false);
         fireEvent.input(path, { target: { value: '/tmp/message-export-fixture' } });
@@ -249,3 +250,33 @@ for (const expire of [false, true]) {
         }
     });
 }
+
+test('Export Results server success keeps audit and completion ordering', async () => {
+    const file = installPicker('save');
+    const events: string[] = [];
+    const { submit } = await openExport({
+        [`GET ${detailPath}`]: () => { events.push('data'); return xml; },
+        'POST /channels/_auditExportMessages': () => { events.push('audit'); return ''; },
+        [`POST ${messagePath}/_export`]: () => { events.push('server'); return { long: 1 }; },
+        'POST /channels/_auditExportMessagesSuccess': () => { events.push('success'); return ''; },
+    }, true);
+    await press(submit);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Export Results' })).toBeNull());
+    expect(events).toEqual(['audit', 'server', 'success']);
+    expect(file.picker).not.toHaveBeenCalled();
+});
+
+test('attachment export read-failure keeps the initiating session and reports only completed saves', async () => {
+    const file = installPicker('save');
+    await mountApp(route, { fixtures: {
+        ...attachmentFixtures,
+        [`GET ${detailPath}/attachments/file-1`]: { __status: 503 },
+    } });
+    await press(await screen.findByRole('cell', { name: MESSAGE.messageId }));
+    await tab('Attachments');
+    await press(await screen.findByRole('button', { name: 'Export' }));
+    const error = await screen.findByRole('dialog', { name: 'Error' });
+    expect(error.textContent).toContain('Failed to export attachment');
+    expect(file.close).not.toHaveBeenCalled();
+    expect(screen.queryByText('Attachment exported')).toBeNull();
+});

@@ -20,6 +20,27 @@ describe('an engine endpoint that fails', () => {
 });
 
 describe('connection status in the status bar', () => {
+    test('an engine that stops answering is reported while the browser stays online', async () => {
+        let refused = false;
+        await mountApp('/dashboard', { intercept: () => {
+            if (refused) throw new TypeError('connection refused');
+        } });
+        await show('Demo Started');
+        refused = true;
+        await action('Refresh');
+        await waitFor(() => expect(document.querySelector('.statusbar')?.textContent).toContain('Engine unreachable'));
+        expect(navigator.onLine).toBe(true);
+        expect(document.querySelector('.statusbar .pip')?.className).toMatch(/\bwarn\b/);
+        await visibleField('.status-retry');
+        refused = false;
+        await action('Refresh');
+        const { queryClient } = await import('../../web-administrator/client/react/queries.js');
+        await waitFor(() => {
+            expect(queryClient.isFetching()).toBe(0);
+            expect(document.querySelector('.statusbar .pip')?.className).toMatch(/\bok\b/);
+        });
+    });
+
     test('healthy: identity up top, an ok pip down below', async () => {
         await mountApp('/dashboard');
         await show('Demo Started');

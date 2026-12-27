@@ -5,6 +5,7 @@ import type { EngineRequest } from '../engine.js';
 import { gate } from '../extract/gate.js';
 import { toggleConnectors } from './message-connector-links.js';
 import { mountApp } from './app.jsx';
+import { press } from './editor-controls.js';
 import { cell, click, dialog, dismiss, visible } from './message-actions.js';
 import { channelId, messageId, messagesPath, reprocessPath, entries, message, withRaw, status } from '../../e2e/message-reprocessing-fixtures.js';
 
@@ -28,8 +29,9 @@ async function browse(saved = entries, deployment: unknown = status(), summary: 
 async function reprocess(action = 'destination task') {
     const target = await cell(action === 'source task' ? messageId : 'Failed Sender');
     if (action === 'destination row menu') {
+        expect(target.matches(':disabled, [aria-disabled=true]')).toBe(false);
         fireEvent.contextMenu(target);
-        fireEvent.click(await screen.findByRole('menuitem', { name: 'Reprocess Message' }));
+        await press(await screen.findByRole('menuitem', { name: 'Reprocess Message' }));
     } else {
         fireEvent.click(target);
         await click('Reprocess Message');
@@ -56,7 +58,7 @@ async function expectReplay(writes: EngineRequest[], ids: string[] | 'all', repl
     expect(params.getAll('metaDataId')).toEqual(ids === 'all' ? [] : ids);
 }
 
-for (const action of ['destination task', 'source task', 'destination task with Select All']) {
+for (const action of ['destination task', 'source task', 'destination row menu', 'destination task with Select All']) {
     test(`reprocessing uses deployed destinations through the ${action} after a saved deletion`, async () => {
         const writes = await browse(entries.filter(row => row.int !== 2));
         await reprocess(action);
@@ -212,6 +214,18 @@ for (const action of ['source task', 'destination task', 'destination row menu']
         expect(writes).toHaveLength(0);
     });
 }
+
+test('a failed detail load can be retried from the task pane without reselecting', async () => {
+    let reads = 0;
+    const writes = await browse(entries, status(), undefined, () => ++reads === 1 ? { __status: 503 } : withRaw());
+    await press(await cell('Failed Sender'));
+    expect((await dialog('Error')).textContent).toContain('Failed to load message content');
+    await dismiss();
+    await click('Reprocess Message');
+    await expectReplay(writes, ['7']);
+    await visible('Reprocess task submitted. Completion has not been confirmed.');
+    expect(reads).toBe(3);
+});
 
 test('a missing source in detail prompts a fresh read and an empty stored string is valid', async () => {
     let reads = 0;

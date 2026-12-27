@@ -43,14 +43,14 @@ The tests use that copy so a file in the source tree cannot hide a missing asset
 
 | Suite | Tests | Files |
 |---|---:|---:|
-| Vitest | 1,278 | 126 |
-| Playwright Chromium (`ui`) | 1,062 | 142 |
-| Playwright Firefox (`firefox`) | 774 | 82 |
-| Playwright WebKit (`webkit`) | 774 | 82 |
+| Vitest | 1,367 | 126 |
+| Playwright Chromium (`ui`) | 973 | 142 |
+| Playwright Firefox (`firefox`) | 708 | 82 |
+| Playwright WebKit (`webkit`) | 708 | 82 |
 
 Chromium runs all mocked browser tests. Firefox and WebKit run the same
 [subset of files](../playwright.config.ts). The three projects schedule
-2,610 test runs. This count excludes retries and live engine tests.
+2,389 test runs. This count excludes retries and live engine tests.
 
 ## Find related tests
 
@@ -67,6 +67,7 @@ For these specs, also check the files in the last column.
 |---|---|---|
 | [channel-import-parity](channel-import-parity.spec.ts) | [Channel imports](../tests/components/channel-import-parity.test.ts) | [Group imports](../tests/components/channel-group-import.test.ts) |
 | [channels-cache](channels-cache.spec.ts) | [Refresh and recovery](../tests/components/channels-cache.test.ts) | [XML reads and writes](../tests/models/channels-cache.test.ts) |
+| [compare](compare.spec.ts) | [Message compare](../tests/components/messages-react.test.ts) | |
 | [message-content](message-content.spec.ts) | [Display and resend](../tests/components/message-content.test.ts) | [XML parsing and decoding](../tests/models/message-content.test.ts) |
 
 [Connector field state](../tests/components/connector-field-state.test.ts) and

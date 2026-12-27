@@ -3,6 +3,7 @@ import { test, expect } from './base.js';
 import { mockEngine, login } from './mock.js';
 import { makeChannel } from './connector-fixtures.js';
 import { DEFAULT_FIXTURES } from './fixtures.js';
+import { retainedDraftFixtures } from './rbac-fixtures.js';
 
 /*
  * Authorization is enforced before a built-in view mounts as well as in the
@@ -363,7 +364,7 @@ const paletteOption = (page: Page, label: string) => page.locator('.cmdk-opt')
     .filter({ has: page.locator('.cmdk-label', { hasText: new RegExp('^' + label + '$') }) });
 const hasUnsavedWork = (page: Page) => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
 
-for (const { family, kind, group, create, edit } of editorFamilies) {
+for (const { family, kind, group, create, edit } of editorFamilies.filter(editor => editor.kind === 'Channel')) {
     test(`a real new ${kind} classic draft rechecks create permission before mounting`, async ({ page }) => {
         const errors = observeFailures(page);
         await installRbacPlugin(page, `window.__denyNewDraft && g==='${group}' && t==='${create}'`);
@@ -410,35 +411,33 @@ for (const { family, kind, group, create, edit } of editorFamilies) {
     });
 }
 
-for (const kind of ['Filter', 'Transformer']) {
-    test(`a create-only channel draft returns from ${kind} with its name and dirty guard`, async ({ page }) => {
-        const errors = observeFailures(page);
-        await installRbacPlugin(page, "g==='channel'&&t==='doEditChannel'");
-        await mockEngine(page);
-        await page.goto('/channels');
-        await page.getByRole('button', { name: 'New Channel', exact: true }).click();
-        await page.getByRole('dialog', { name: 'New Channel', exact: true }).getByText('Classic editor', { exact: true }).click();
-        const name = page.locator('.view-body input[type=text]').first();
-        await name.fill(`New draft ${kind}`);
-        await name.blur();
-        await page.getByRole('tab', { name: 'Source', exact: true }).click();
-        await page.getByRole('button', { name: `Edit ${kind}`, exact: true }).click();
-        await page.getByRole('button', { name: 'Back to Channel', exact: true }).click();
-        await expect(page.getByRole('tab', { name: 'Source', selected: true })).toBeVisible();
-        await page.getByRole('tab', { name: 'Summary', exact: true }).click();
-        await expect(name).toHaveValue(`New draft ${kind}`);
-        expect(await hasUnsavedWork(page)).toBe(true);
-        await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
-        const dialog = page.getByRole('dialog', { name: 'Unsaved Changes', exact: true });
-        await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-        await expect(name).toHaveValue(`New draft ${kind}`);
-        await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
-        await dialog.getByRole('button', { name: "Don't Save", exact: true }).click();
-        await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
-        expect(await hasUnsavedWork(page)).toBe(false);
-        expect(errors).toEqual([]);
-    });
-}
+test('a create-only channel draft returns from Filter with its name and dirty guard', async ({ page }) => {
+    const errors = observeFailures(page);
+    await installRbacPlugin(page, "g==='channel'&&t==='doEditChannel'");
+    await mockEngine(page);
+    await page.goto('/channels');
+    await page.getByRole('button', { name: 'New Channel', exact: true }).click();
+    await page.getByRole('dialog', { name: 'New Channel', exact: true }).getByText('Classic editor', { exact: true }).click();
+    const name = page.locator('.view-body input[type=text]').first();
+    await name.fill('New draft Filter');
+    await name.blur();
+    await page.getByRole('tab', { name: 'Source', exact: true }).click();
+    await page.getByRole('button', { name: 'Edit Filter', exact: true }).click();
+    await page.getByRole('button', { name: 'Back to Channel', exact: true }).click();
+    await expect(page.getByRole('tab', { name: 'Source', selected: true })).toBeVisible();
+    await page.getByRole('tab', { name: 'Summary', exact: true }).click();
+    await expect(name).toHaveValue('New draft Filter');
+    expect(await hasUnsavedWork(page)).toBe(true);
+    await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Unsaved Changes', exact: true });
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(name).toHaveValue('New draft Filter');
+    await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
+    await dialog.getByRole('button', { name: "Don't Save", exact: true }).click();
+    await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
+    expect(await hasUnsavedWork(page)).toBe(false);
+    expect(errors).toEqual([]);
+});
 
 for (const { family, kind, group, parent, create } of editorFamilies) {
     for (const [denyGroup, denyTask] of [['view', parent], [group, create]]) {
@@ -615,18 +614,6 @@ const retainedDraftHandoffs = [
     { family: 'channels', kind: 'Channel', child: 'Wizard', segment: 'guided', module: 'channel-wizard', group: 'channel', task: 'doEditChannel' },
     { family: 'alerts', kind: 'Alert', child: 'Wizard', segment: 'guided', module: 'alert-wizard', group: 'alert', task: 'doEditAlert' },
 ];
-const retainedDraftFixtures = {
-    'GET /channels/retained': { channel: { ...makeChannel('retained'), name: 'Saved channel' } },
-    'GET /alerts/retained': { alertModel: {
-        '@version': '4.6.0', id: 'retained', name: 'Saved alert', enabled: true,
-        trigger: {
-            '@class': 'defaultTrigger', regex: '', errorEventTypes: { errorEventType: ['ANY'] },
-            alertChannels: { newChannelSource: false, newChannelDestination: false, enabledChannels: null, disabledChannels: null, partialChannels: null },
-        },
-        actionGroups: { alertActionGroup: [{ actions: null, subject: '', template: '' }] }, properties: null,
-    } },
-};
-
 test('successful existing Alert wizard save clears retained draft protection before returning to the list', async ({ page }) => {
     const errors = observeFailures(page);
     let writes = 0;
@@ -758,6 +745,7 @@ for (const { family, kind, child, segment, module, group, task } of retainedDraf
         });
     }
 
+    if (child === 'Wizard') continue;
     test(`retained dirty ${kind} resumes the same editor after denied ${child} access recovers`, async ({ page }) => {
         const errors = observeFailures(page);
         await installRbacPlugin(page, `window.__denyHandoff && g==='${group}' && t==='${task}'`);

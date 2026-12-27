@@ -104,66 +104,6 @@ for (const route of ['transformer/0', 'transformer/1', 'response/1']) {
     });
 }
 
-test('opening a template file after accepting XML properties uses the current draft', async ({ page }) => {
-    await page.route('**/vendor/monaco/**', route => route.abort());
-    const writes = await setup(page);
-    await panel(page).getByRole('combobox').first().selectOption('XML');
-    await page.getByRole('dialog', { name: 'Warning' }).getByRole('button', { name: 'Close' }).last().click();
-    await panel(page).getByRole('button', { name: 'Properties…' }).first().click();
-    const dialog = page.getByRole('dialog');
-    await dialog.getByText('Strip Namespaces', { exact: true }).click();
-    await dialog.getByRole('button', { name: 'OK', exact: true }).click();
-    const chooser = page.waitForEvent('filechooser');
-    await panel(page).getByRole('button', { name: 'Open File…' }).first().click();
-    await (await chooser).setFiles({ name: 'sample.xml', mimeType: 'text/xml', buffer: Buffer.from('<updated/>') });
-    await expect(field(page)).toHaveValue('<updated/>');
-    await page.getByRole('button', { name: 'Save Channel', exact: true }).click();
-    await expect.poll(() => writes.length).toBe(1);
-    const transformer = writes[0].sourceConnector.transformer;
-    expect(decode(transformer.inboundTemplate)).toBe('<updated/>');
-    expect(transformer.inboundProperties.serializationProperties.stripNamespaces).toBe(true);
-});
-
-test(`a pending DICOM conversion respects a newer second file`, async ({ page }) => {
-    await page.route('**/vendor/monaco/**', route => route.abort());
-    const channel = makeChannel('dicom-template');
-    Object.assign(channel.sourceConnector.transformer, { inboundDataType: 'DICOM', inboundTemplate: '<original/>' });
-    const writes: any[] = [];
-    await mockEngine(page, {
-        'GET /channels/dicom-template': { channel },
-        'PUT /channels/dicom-template': (req: any) => { writes.push(req.postDataJSON().channel); return true; }
-    });
-    let release!: () => void;
-    const wait = new Promise<void>(resolve => { release = resolve; });
-    const first = Buffer.from('first').toString('base64');
-    await page.route('**/api/datatypes/_serialize*', async route => {
-        const old = route.request().postData() === first;
-        if (old) await wait;
-        await route.fulfill({ json: { format: 'xml', data: old ? '<first/>' : '<second/>', meta: {} } });
-    });
-    await page.goto('/channels/dicom-template/filter/0');
-    await page.getByRole('tab', { name: 'Message Templates', exact: true }).click();
-    const openFile = async (name: string) => {
-        const chooser = page.waitForEvent('filechooser');
-        await panel(page).getByRole('button', { name: 'Open File…' }).click();
-        await (await chooser).setFiles({ name: name + '.dcm', mimeType: 'application/dicom', buffer: Buffer.from(name) });
-    };
-    const firstRequest = page.waitForRequest(req => req.url().includes('/datatypes/_serialize') && req.postData() === first);
-    await openFile('first');
-    await firstRequest;
-    const expected = '<second/>';
-    await openFile('second');
-    await expect(field(page)).toHaveValue(expected);
-    const finished = page.waitForEvent('requestfinished', req => req.url().includes('/datatypes/_serialize') && req.postData() === first);
-    release();
-    await finished;
-    await page.getByRole('button', { name: 'Save Channel', exact: true }).click();
-    await expect.poll(() => writes.length).toBe(1);
-    const saved = writes[0].sourceConnector.transformer;
-    expect(saved.inboundDataType).toBe('DICOM');
-    expect(decode(saved.inboundTemplate)).toBe(expected);
-});
-
 test('literal typing preserves multiple cursors, selections and undo/redo', async ({ page }) => {
     await setup(page, 'transformer/0', '', '');
     await expect(panel(page).locator('.ce-monaco')).toHaveCount(2);

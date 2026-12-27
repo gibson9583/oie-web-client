@@ -86,3 +86,19 @@ test('custom editors receive read-only state after save permission is revoked', 
     expect(type().disabled).toBe(true);
     expect(state.writes).toHaveLength(0);
 });
+
+test('schema failures prevent all writes while incomplete custom source remains saveable', async () => {
+    const { state } = await open();
+    fill(await screen.findByLabelText('Sample function name'), 'invalid-name');
+    await click('Save Changes');
+    const error = await screen.findByRole('dialog', { name: 'Error' });
+    expect(error.textContent).toContain('Enter a valid function name');
+    expect(state.writes).toHaveLength(0);
+    await press(within(error).getAllByRole('button', { name: 'Close' }).at(-1)!);
+    fill(screen.getByLabelText('Sample function name'), 'valid_name');
+    fill(screen.getByLabelText('Sample source'), 'command incomplete(');
+    await save();
+    expect(state.writes).toHaveLength(1);
+    expect(state.writes[0].updatedCodeTemplates.list.codeTemplate[0].properties.customSource).toBe('command incomplete(');
+    expect(Reflect.get(window, '__templateValidationStarted') || 0).toBe(0);
+});

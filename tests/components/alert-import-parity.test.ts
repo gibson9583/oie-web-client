@@ -23,10 +23,11 @@ async function importAlert(content: string, format = 'xml') {
         expect(field).toBeTruthy();
         return field!;
     });
+    expect(picker.matches(':disabled')).toBe(false);
     fireEvent.change(picker, { target: { files: [new File([content], `alerts.${format}`, { type: `application/${format}` })] } });
 }
 
-for (const [format, name] of [['xml', ''], ['xml', 'Invalid!'], ['json', '']]) {
+for (const [format, name] of [['xml', ''], ['xml', 'Invalid!'], ['json', ''], ['json', 'Invalid!']]) {
     test(`invalid unique alert name warns before explicit Swing overwrite (${format}, ${name || 'empty'})`, async () => {
         const { writes } = await setup();
         await show('Error Alert');
@@ -34,7 +35,7 @@ for (const [format, name] of [['xml', ''], ['xml', 'Invalid!'], ['json', '']]) {
         expect((await dialog('Import Alert')).textContent).toContain(name ? 'special characters' : 'cannot be empty');
         expect(writes).toHaveLength(0);
         await choose('Import Alert', 'Overwrite');
-        await show(/Imported 1 alert/);
+        expect((await show(/Imported 1 alert/)).matches('.toast-msg')).toBe(true);
         expect(writes).toHaveLength(1);
         expect(writes[0]).toContain('foreign-id');
     });

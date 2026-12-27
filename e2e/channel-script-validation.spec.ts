@@ -14,7 +14,6 @@ const close = (modal: Locator) => button(modal, 'Close').last().click();
 const cell = (page: Page, name: string) => page.getByRole('gridcell', { name, exact: true });
 const channelRow = (page: Page, name: string) => page.getByRole('row').filter({ has: cell(page, name) });
 const channelNameInput = (page: Page) => page.locator('.view-body input').first();
-const enabledCheckbox = (page: Page) => page.getByRole('checkbox', { name: 'Enabled', exact: true });
 
 async function dismissFeedback(modal: Locator, ...messages: string[]) {
     for (const message of messages) await expect(modal).toContainText(message);
@@ -86,71 +85,10 @@ async function remountChannelList(page: Page) {
     await button(page, 'Channels').click();
 }
 
-async function deployChannel(page: Page, confirm: 'Deploy' | 'Save and Deploy' = 'Deploy') {
-    await button(page, 'Deploy Channel').click();
-    await button(dialog(page, 'Deploy Channel'), confirm).click();
-}
-
-function saveAndDeploy(page: Page, surface: 'edit' | 'guided' = 'edit') {
-    return surface === 'guided' ? button(page, 'Save & Deploy').click() : deployChannel(page, 'Save and Deploy');
-}
-
 async function dismissDeployBlock(page: Page, editor: { deploys: number }, previousDeploys = 0) {
     await dismissFeedback(warning(page), enableBeforeDeploy);
     expect(editor.deploys).toBe(previousDeploys);
 }
-
-const usePlainScriptEditor = (page: Page) => page.route('**/vendor/monaco/**', route => route.abort());
-
-async function editDeployScript(page: Page, script: string) {
-    await page.getByRole('tab', { name: 'Scripts', exact: true }).click();
-    await page.locator('textarea.ce-area').fill(script);
-}
-
-// Lifecycle script validation and invalid-save recovery.
-
-test(`edit checks all four lifecycle scripts and saves an invalid channel disabled without deploying`, async ({ page }) => {
-    const channel = makeChannel('scripts');
-    channel.deployScript = invalidScript;
-    channel.undeployScript = '// undeploy';
-    channel.postprocessingScript = '// postprocess';
-    const editor = editorFixture(channel);
-    const validated: string[] = [];
-    await openEditor(page, editor, {
-        'POST /javascript/_validate': (request: Request) => {
-            validated.push(request.postData() || '');
-            return validate(request);
-        }
-    });
-    await channelNameInput(page).fill('Scripts draft');
-    await saveAndDeploy(page);
-    await dismissFeedback(warning(page), 'Channel saved disabled', `Deploy script: ${syntaxError}`);
-    await expect(enabledCheckbox(page)).not.toBeChecked();
-    expect(editor.enabledWrites).toEqual([false]);
-    expect(validated.sort()).toEqual([invalidScript, '// undeploy', channel.preprocessingScript, '// postprocess'].sort());
-    expect(editor.deploys).toBe(0);
-});
-
-test('a lost invalid-save receipt clears Enable even after correcting the script', async ({ page }) => {
-    const editor = editorFixture(channelFixture('lost', false));
-    editor.channel.deployScript = invalidScript;
-    await usePlainScriptEditor(page);
-    await openEditor(page, editor, {
-        'POST /javascript/_validate': validate,
-        'PUT /channels/lost': (request: Request) => {
-            editor.save(request);
-            return editor.enabledWrites.length === 1 ? failure(502, 'Save receipt lost') : true;
-        }
-    });
-    await enabledCheckbox(page).check();
-    await button(page, 'Save Changes').click();
-    await dismissFeedback(dialog(page, 'Error'), 'Save receipt lost');
-    await expect(enabledCheckbox(page)).not.toBeChecked();
-    await editDeployScript(page, 'return;');
-    await saveAndDeploy(page);
-    await dismissDeployBlock(page, editor);
-    expect(editor.enabledWrites).toEqual([false, false]);
-});
 
 // Bulk Enable and Disable in the Channels list.
 
@@ -243,7 +181,7 @@ test('guided Save & Deploy rechecks after dependency writes and each deployment 
     await button(page, 'Add channel').first().click();
     await page.locator('.modal').getByText('Prerequisite', { exact: true }).click();
     await page.locator('.modal').getByRole('button', { name: /^Add/ }).click();
-    await saveAndDeploy(page, 'guided');
+    await button(page, 'Save & Deploy').click();
     await dismissDeployBlock(page, editor);
     expect(graph).toHaveLength(1);
 

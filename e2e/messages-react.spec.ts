@@ -100,34 +100,6 @@ test('remembers Custom Metadata search keys per channel, never values', async ({
     expect(searches.every(p => !p.has('metaDataSearch'))).toBe(true);
 });
 
-test('preserves remembered metadata through a failed load and retry', async ({ page }) => {
-    let loads = 0;
-    await mockEngine(page, {
-        ...MESSAGE_FIXTURES,
-        [`GET /channels/${CID}/metaDataColumns`]: () => ++loads === 1
-            ? { __status: 500, body: { error: 'metadata temporarily unavailable' } }
-            : { list: { metaDataColumn: [{ name: 'ACCESSION_NUMBER', type: 'STRING' }] } },
-    });
-    await page.addInitScript(() => localStorage.setItem('oie-meta-search-keys:c-started:e2e-server-1:1',
-        JSON.stringify([{ column: 'ACCESSION_NUMBER', operator: '=', ignoreCase: true }])));
-    await page.goto(`/messages/${CID}`);
-    const errorDialog = page.getByRole('dialog', { name: 'Error' });
-    await expect(errorDialog).toContainText('metadata temporarily unavailable');
-    await errorDialog.getByRole('button', { name: 'Close' }).last().click();
-    const button = page.getByRole('button', { name: 'Advanced…', exact: true });
-    await expect(button).toBeDisabled();
-    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('oie-meta-search-keys:c-started:e2e-server-1:1')!)))
-        .toEqual([{ column: 'ACCESSION_NUMBER', operator: '=', ignoreCase: true }]);
-
-    await page.getByRole('button', { name: 'Search', exact: true }).click();
-    await expect(page.getByText('12345', { exact: true })).toBeVisible();
-    await expect(button).toBeEnabled();
-    await button.click();
-    const table = page.getByRole('dialog', { name: 'Advanced Search Filter' }).locator('table', { hasText: 'Metadata' });
-    await expect(table.locator('select').first()).toHaveValue('ACCESSION_NUMBER');
-    await expect(table.locator('input[type="text"]')).toHaveValue('');
-});
-
 test('Mappings tab is a sortable table with a sticky header banner', async ({ page }) => {
     await page.goto(`/messages/${CID}`);
     await expect(page.getByText('12345', { exact: true })).toBeVisible();
@@ -360,27 +332,6 @@ for (const storage of ['direct', 'Base64']) test(`manual Image Viewer decodes ${
     await expect(image).toHaveJSProperty('naturalWidth', 7);
     await expect(image).toHaveJSProperty('naturalHeight', 3);
     expect(reads).toBe(2);
-});
-
-test('Open with recovers from invalid content and a failed read without changing the attachment', async ({ page }) => {
-    const file = { id: 'note', type: 'application/octet-stream' };
-    let reads = 0;
-    await mockEngine(page, {
-        ...MESSAGE_FIXTURES,
-        [`GET ${attachmentPath}`]: { list: { attachment: [file] } },
-        [`GET ${attachmentPath}/note`]: () => ++reads === 2
-            ? { __status: 500, body: 'temporary failure' }
-            : { ...file, content: Buffer.from('plain note').toString('base64') }
-    });
-    await openAttachments(page);
-    const choice = page.getByRole('combobox', { name: /Open with/i });
-    await choice.selectOption('pdfviewer');
-    await expect(page.getByText(/Could not load PDF/i)).toBeVisible();
-    await choice.selectOption('textviewer');
-    await expect(page.getByText(/Could not load text/i)).toBeVisible();
-    await page.getByRole('button', { name: 'Retry', exact: true }).click();
-    await expect(page.getByText('plain note', { exact: true })).toBeVisible();
-    expect(reads).toBe(3);
 });
 
 const alwaysChoose = 'Always choose viewer automatically from MIME type';

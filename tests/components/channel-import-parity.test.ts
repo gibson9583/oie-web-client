@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { plugins, press, tab, visibleField } from './editor-controls.js';
+import { select } from './connector-panel.js';
 import { fixtureXml } from '../../e2e/mock.js';
 import { CASES, makeChannel } from '../../e2e/connector-fixtures.js';
 import type { EngineRequest } from '../engine.js';
 import {
-    at, channelWrite, channelXml, click, decision, dialog, fill, groupXml, importedLibrary, importFile,
-    invalidChannelSummary, invalidLifecycleScript, legacyChannel, missingJmsDraft, setup, visible, type ChannelWrite
+    acceptChannelOverwrite, at, channelWrite, channelXml, click, decision, dialog, fill, groupXml, importedLibrary, importFile,
+    invalidChannelSummary, invalidLifecycleScript, latestChannel, legacyChannel, missingJmsDraft, setup, visible, type ChannelWrite
 } from './channel-import.js';
 
 for (const format of ['xml', 'json', 'group']) {
@@ -276,7 +278,7 @@ async function invalidDraft() {
         'POST /channels': (request: EngineRequest) => { creates.push(channelWrite(request)); return true; },
         'POST /channels/_getSummary?ignoreNewChannels=true': () => invalidChannelSummary(creates[0].body!, 1),
         'POST /channels/*/_deploy': (request: EngineRequest) => { deploys.push(request.url()); return ''; }
-    });
+    }, plugins('connector-vm', 'connector-jms'));
     await importFile(fixtureXml('channel', channel), 'Import Channel');
     return () => {
         expect(creates).toHaveLength(1);
@@ -302,7 +304,7 @@ for (const debug of [false, true]) {
     });
 }
 
-for (const action of ['Create Channel', 'Save on exit']) {
+for (const action of ['Create Channel', 'Create & Deploy', 'Save on exit']) {
     test(`wizard warns when the engine saves an invalid import via ${action}`, async () => {
         const checkWrites = await invalidDraft();
         await click('Open in Wizard');
@@ -319,6 +321,7 @@ for (const action of ['Create Channel', 'Save on exit']) {
         expect(warning.textContent).toContain(invalidMessage);
         expect(warning.textContent).toContain('export the original definition for recovery');
         await at(/\/channels$/);
+        await screen.findByText('Demo Started');
         expect(screen.queryByText('Channel “Missing JMS” created.')).toBeNull();
         checkWrites();
     });
@@ -388,3 +391,154 @@ test('a legacy SMB backup keeps the Swing migration defaults when opened and sav
     expect(posted[0].body?.match(/<smbMinVersion>SMB1<\/smbMinVersion>/g)).toHaveLength(2);
     expect(posted[0].body?.match(/<smbMaxVersion>SMB311<\/smbMaxVersion>/g)).toHaveLength(2);
 });
+
+test('a 3.6 draft saves disabled and newly added steps after the Swing migration', async () => {
+    const channel = makeChannel('legacy-step');
+    channel['@version'] = '3.6.0';
+    const stepType = 'com.mirth.connect.plugins.javascriptstep.JavaScriptStep';
+    const ruleType = 'com.mirth.connect.plugins.javascriptrule.JavaScriptRule';
+    channel.sourceConnector.transformer.elements = {
+        [stepType]: { name: 'Archived step', sequenceNumber: '0', script: 'var restored = true;' }
+    };
+    channel.sourceConnector.filter.elements = {
+        [ruleType]: { '@version': '3.6.0', name: 'Archived rule', sequenceNumber: '0', script: 'return true;', operator: 'NONE' }
+    };
+    const posted: ChannelWrite[] = [];
+    await setup({
+        'GET /channels/legacy-step': () => posted[0]?.body ?? null,
+        'POST /channels': (request: EngineRequest) => { posted.push(channelWrite(request)); return true; }
+    }, plugins('connector-vm', 'transformer-steps', 'datatype-hl7v2'));
+    await importFile(fixtureXml('channel', channel), 'Import Channel');
+    await decision('Select an Option', 'Yes');
+    await tab('Source');
+    await click('Edit Transformer (1)');
+    const archived = await visibleField('tr[data-path="0"] input[type=checkbox]');
+    expect(archived.checked).toBe(true);
+    await press(archived);
+    await press((await screen.findAllByRole('button', { name: 'Add New Step' }))[0]);
+    const addedType = await visibleField<HTMLSelectElement>('tr[data-path="1"] select');
+    expect(addedType.value).toBe('com.mirth.connect.plugins.mapper.MapperStep');
+    await select(addedType, stepType);
+    await click('Back to Channel');
+    await screen.findByRole('tab', { name: 'Source', selected: true });
+    expect(posted).toHaveLength(0);
+    await click('Save Changes');
+    await waitFor(() => expect(posted).toHaveLength(1));
+    const doc = new DOMParser().parseFromString(posted[0].body ?? '', 'application/xml');
+    const read = (type: string) => Array.from(doc.getElementsByTagName(type), item => ({
+        version: item.getAttribute('version'),
+        enabled: Array.from(item.children).filter(field => field.tagName === 'enabled').map(field => field.textContent),
+    }));
+    const elements = { steps: read(stepType), rules: read(ruleType) };
+    expect(elements.steps).toEqual([
+        { version: '3.7.0', enabled: ['false'] },
+        { version: '3.7.0', enabled: ['true'] }
+    ]);
+    expect(elements.rules).toEqual([{ version: '3.7.0', enabled: ['true'] }]);
+    expect(posted[0].body).toContain('<channel version="3.6.0">');
+});
+
+async function overwrite(format: 'xml' | 'json') {
+    const content = format === 'xml' ? channelXml('c-started', 'Demo Started')
+        : JSON.stringify({ channel: { '@version': '4.6.0', id: 'c-started', name: 'Demo Started', revision: 1 } });
+    await importFile(content, 'Import Channel');
+    await acceptChannelOverwrite();
+}
+
+test('json overwrite import omits startEdit with browser clock 2001', async () => {
+    const calls: ChannelWrite[] = [];
+    let latestReads = 0;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2001-01-01T00:00:00Z'));
+    await setup({
+        'GET /channels/c-started': () => { latestReads++; return latestChannel(2); },
+        'PUT /channels/c-started': (request: EngineRequest) => { calls.push(channelWrite(request)); return true; }
+    });
+    await overwrite('json');
+    await visible('Imported parity.json');
+    expect(calls).toEqual([{ override: 'false', startEdit: null, body: expect.any(String) }]);
+    expect(latestReads).toBe(0);
+});
+
+test('xml import retries a conflict saved by the current user without prompting', async () => {
+    const calls: ChannelWrite[] = [], events: string[] = [];
+    await setup({
+        'GET /channels/c-started': () => { events.push('read'); return latestChannel('1'); },
+        'PUT /channels/c-started': (request: EngineRequest) => {
+            const call = channelWrite(request);
+            calls.push(call); events.push(`write:${call.override}`);
+            return calls.length > 1;
+        }
+    });
+    await overwrite('xml');
+    await visible('Imported parity.xml');
+    expect(events).toEqual(['write:false', 'read', 'write:true']);
+    expect(calls).toEqual([
+        { override: 'false', startEdit: null, body: expect.any(String) },
+        { override: 'true', startEdit: null, body: calls[0].body }
+    ]);
+    expect(screen.queryByRole('dialog', { name: 'Channel Modified' })).toBeNull();
+});
+
+for (const [format, saver, choice] of [
+    ['xml', 'another user', 'Overwrite'], ['xml', 'another user', 'Cancel'], ['json', 'unknown user', 'Overwrite'],
+] as const) {
+    test(`${format} import lets the user ${choice.toLowerCase()} a conflict saved by ${saver}`, async () => {
+        const calls: ChannelWrite[] = [];
+        let latestReads = 0;
+        await setup({
+            'GET /channels/c-started': () => { latestReads++; return latestChannel(saver === 'another user' ? 2 : undefined); },
+            'PUT /channels/c-started': (request: EngineRequest) => { calls.push(channelWrite(request)); return calls.length > 1; }
+        });
+        await overwrite(format);
+        const conflict = await dialog('Channel Modified');
+        expect(conflict.textContent).toContain('The saved channel "Demo Started" has changed, or its edit timestamp could not be verified. Overwrite it with your changes?');
+        expect(calls).toHaveLength(1);
+        expect(latestReads).toBe(1);
+        await click(choice, conflict);
+        if (choice === 'Overwrite') {
+            await visible(`Imported parity.${format}`);
+            expect(calls).toEqual([
+                { override: 'false', startEdit: null, body: expect.any(String) },
+                { override: 'true', startEdit: null, body: calls[0].body }
+            ]);
+        } else {
+            expect(conflict.isConnected).toBe(false);
+            expect(screen.queryByRole('dialog', { name: 'Error' })).toBeNull();
+            expect(screen.queryByText(`Imported parity.${format}`)).toBeNull();
+            expect(calls).toHaveLength(1);
+            // Cancellation releases the import action and a fresh attempt
+            // starts guarded, rather than retaining an override decision.
+            await overwrite(format);
+            await visible(`Imported parity.${format}`);
+            expect(calls).toHaveLength(2);
+            expect(calls[1].override).toBe('false');
+        }
+    });
+}
+
+for (const failure of ['lookup error', 'retry rejected'] as const) {
+    test(`channel overwrite import stops safely on ${failure}`, async () => {
+        const calls: ChannelWrite[] = [];
+        let latestReads = 0;
+        await setup({
+            'GET /channels/c-started': () => {
+                latestReads++;
+                if (failure === 'lookup error') return { __status: 500, body: 'latest channel lookup failed' };
+                return latestChannel(1);
+            },
+            'PUT /channels/c-started': (request: EngineRequest) => {
+                calls.push(channelWrite(request));
+                return false;
+            }
+        });
+        await overwrite('xml');
+        const error = await dialog('Error');
+        if (failure === 'lookup error') expect(error.textContent).toContain('latest channel lookup failed');
+        if (failure === 'retry rejected') expect(error.textContent).toContain('engine did not confirm the channel save');
+        expect(latestReads).toBe(1);
+        expect(calls.map(call => call.override)).toEqual(failure.startsWith('retry') ? ['false', 'true'] : ['false']);
+        expect(calls.every(call => call.startEdit === null)).toBe(true);
+        expect(screen.queryByText('Imported parity.xml')).toBeNull();
+    });
+}

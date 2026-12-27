@@ -2,7 +2,7 @@ import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
 import { CASES, makeChannel } from './connector-fixtures.js';
 
-for (const [name, mode] of [['File Reader', 'SOURCE'], ['File Writer', 'DESTINATION']]) {
+for (const [name, mode] of [['File Reader', 'SOURCE']]) {
     const id = `anonymous-${mode.toLowerCase()}`;
     const propertiesOf = (channel: any) => mode === 'SOURCE' ? channel.sourceConnector.properties
         : ([] as any[]).concat(channel.destinationConnectors.connector)[0].properties;

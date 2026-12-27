@@ -230,32 +230,28 @@ test('Export Results failed audit can retry and a cancelled native picker permit
     expect(successAudits).toBe(0);
 });
 
-for (const server of [false, true]) {
-    test(`Export Results ${server ? 'server' : 'native file'} success keeps audit and completion ordering`, async ({ page }) => {
-        await installExportPicker(page, 'save');
-        const events: string[] = [];
-        await mockEngine(page, {
-            [`GET /channels/${CID}/messages`]: { list: { message: [MESSAGE] } },
-            [`GET /channels/${CID}/messages/${MESSAGE.messageId}`]: () => {
-                events.push('data'); return `<message><messageId>${MESSAGE.messageId}</messageId></message>`;
-            },
-            'POST /channels/_auditExportMessages': () => { events.push('audit'); return ''; },
-            [`POST /channels/${CID}/messages/_export`]: () => { events.push('server'); return { long: 1 }; },
-            'POST /channels/_auditExportMessagesSuccess': async () => {
-                if (!server) expect(await page.evaluate(() => (window as any).exportProbe.closes)).toBe(1);
-                events.push('success'); return '';
-            },
-        });
-        const dialog = await openExport(page, server);
-        await dialog.getByRole('button', { name: 'Export', exact: true }).click();
-        await expect(dialog).toHaveCount(0);
-        expect(events).toEqual(['audit', server ? 'server' : 'data', 'success']);
-        if (!server) {
-            expect(await page.evaluate(() => (window as any).exportProbe.writes)).toBe(1);
-            expect(await page.evaluate(() => (window as any).exportProbe.bytes)).toBeGreaterThan(0);
-        }
+test('Export Results native file success keeps audit and completion ordering', async ({ page }) => {
+    await installExportPicker(page, 'save');
+    const events: string[] = [];
+    await mockEngine(page, {
+        [`GET /channels/${CID}/messages`]: { list: { message: [MESSAGE] } },
+        [`GET /channels/${CID}/messages/${MESSAGE.messageId}`]: () => {
+            events.push('data'); return `<message><messageId>${MESSAGE.messageId}</messageId></message>`;
+        },
+        'POST /channels/_auditExportMessages': () => { events.push('audit'); return ''; },
+        [`POST /channels/${CID}/messages/_export`]: () => { events.push('server'); return { long: 1 }; },
+        'POST /channels/_auditExportMessagesSuccess': async () => {
+            expect(await page.evaluate(() => (window as any).exportProbe.closes)).toBe(1);
+            events.push('success'); return '';
+        },
     });
-}
+    const dialog = await openExport(page);
+    await dialog.getByRole('button', { name: 'Export', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(events).toEqual(['audit', 'data', 'success']);
+    expect(await page.evaluate(() => (window as any).exportProbe.writes)).toBe(1);
+    expect(await page.evaluate(() => (window as any).exportProbe.bytes)).toBeGreaterThan(0);
+});
 
 for (const mode of ['pending-stream', 'pending-write'] as const) {
     test(`Export Results cookie-change during ${mode} aborts the owned file without committing or auditing success`, async ({ page }) => {
@@ -281,26 +277,19 @@ for (const mode of ['pending-stream', 'pending-write'] as const) {
     });
 }
 
-for (const outcome of ['save', 'read-failure']) {
-    test(`attachment export ${outcome} keeps the initiating session and reports only completed saves`, async ({ page }) => {
-        await installExportPicker(page, 'save');
-        const errors: string[] = [];
-        page.on('pageerror', error => errors.push(error.message));
-        await mockEngine(page, {
-            ...attachmentFixtures,
-            [`GET ${detailPath}/attachments/file-1`]: outcome === 'read-failure' ? { __status: 503 } : attachment,
-        });
-        await page.goto(`/messages/${CID}`);
-        await page.getByRole('cell', { name: MESSAGE.messageId, exact: true }).click();
-        await page.getByRole('tab', { name: 'Attachments', exact: true }).click();
-        await page.getByRole('button', { name: 'Export', exact: true }).click();
-        if (outcome === 'read-failure') {
-            await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText('Failed to export attachment');
-        } else {
-            await expect(page.getByText('Attachment exported', { exact: true })).toBeVisible();
-        }
-        expect(await page.evaluate(() => (window as any).exportProbe.closes)).toBe(outcome === 'save' ? 1 : 0);
-        if (outcome !== 'save') await expect(page.getByText('Attachment exported', { exact: true })).toHaveCount(0);
-        expect(errors).toEqual([]);
+test('attachment export save keeps the initiating session and reports only completed saves', async ({ page }) => {
+    await installExportPicker(page, 'save');
+    const errors: string[] = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await mockEngine(page, {
+        ...attachmentFixtures,
+        [`GET ${detailPath}/attachments/file-1`]: attachment,
     });
-}
+    await page.goto(`/messages/${CID}`);
+    await page.getByRole('cell', { name: MESSAGE.messageId, exact: true }).click();
+    await page.getByRole('tab', { name: 'Attachments', exact: true }).click();
+    await page.getByRole('button', { name: 'Export', exact: true }).click();
+    await expect(page.getByText('Attachment exported', { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => (window as any).exportProbe.closes)).toBe(1);
+    expect(errors).toEqual([]);
+});

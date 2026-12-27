@@ -5,6 +5,7 @@ import { statusXml } from '../../e2e/deployment-status.js';
 import type { EngineRequest } from '../engine.js';
 import { gate } from '../extract/gate.js';
 import { mountApp } from './app.jsx';
+import { press } from './editor-controls.js';
 
 const messages = 'messages/c-started';
 const status = 'GET /channels/c-started/status';
@@ -17,8 +18,8 @@ async function open(origin = messages, fixtures: Record<string, unknown> = {}, r
         ...fixtures,
         'POST /channels/c-started/messagesWithObj': (request: EngineRequest) => reply(sends.push(request))
     } });
-    if (origin === 'dashboard') fireEvent.click((await screen.findAllByText('Demo Started'))[0]);
-    fireEvent.click(await screen.findByRole('button', { name: 'Send Message' }));
+    if (origin === 'dashboard') await press((await screen.findAllByText('Demo Started'))[0]);
+    await press(await screen.findByRole('button', { name: 'Send Message' }));
     const reads = (endpoint: string) => app.requests.filter(r => r.method === 'GET' && r.path === '/api/channels/c-started/' + endpoint);
     return { sends, reads, expire: app.expire };
 }
@@ -41,21 +42,21 @@ function uncheck(form: HTMLElement, name?: string) {
     const row = name ? within(form).getByRole('row', { name }) : form;
     const box = within(row).getByRole('checkbox') as HTMLInputElement;
     expect(box.checked).toBe(true);
+    expect(box.matches(':disabled, [aria-disabled=true]')).toBe(false);
     fireEvent.click(box);
     expect(box.checked).toBe(false);
 }
 
 async function processMessage(form: HTMLElement) {
     const submit = button(form, 'Process Message');
-    expect(submit.matches(':disabled')).toBe(false);
-    await act(async () => { fireEvent.click(submit); });
+    await press(submit);
     await waitFor(() => expect(form.isConnected).toBe(false));
     expect(screen.queryByRole('dialog', { name: 'Message' })).toBeNull();
 }
 
 async function dismiss(error: HTMLElement) {
     const close = within(error).getAllByRole('button', { name: 'Close' }).at(-1)!;
-    await act(async () => { fireEvent.click(close); });
+    await press(close);
 }
 
 test('F06: repeated submission while processing sends one message', async () => {
@@ -106,6 +107,32 @@ for (const all of [true, false]) {
         expect(screen.queryByRole('dialog', { name: 'Process Without Destinations' })).toBeNull();
     });
 }
+
+test('F06: an unknown send outcome requires an explicit duplicate-risk decision before retry', async () => {
+    const { sends } = await open(messages, {}, attempt => {
+        if (attempt === 1) throw new TypeError('Failed to fetch');
+        return '';
+    });
+    const form = await dialog();
+    edit(form, 'MSH|synthetic uncertain outcome');
+    const process = () => press(button(form, 'Process Message'));
+    await process();
+    const error = await dialog('Error');
+    expect(error.textContent).toContain('Verify the engine result');
+    await dismiss(error);
+    await process();
+    const retry = await dialog('Retry Message');
+    expect(retry.textContent).toContain('duplicate');
+    await press(button(retry, 'Cancel'));
+    expect(screen.queryByRole('dialog', { name: 'Retry Message' })).toBeNull();
+    expect(sends).toHaveLength(1);
+    await process();
+    await press(button(await dialog('Retry Message'), 'Resend Message'));
+    await waitFor(() => expect(form.isConnected).toBe(false));
+    expect(screen.queryByRole('dialog', { name: 'Message' })).toBeNull();
+    expect(sends).toHaveLength(2);
+    expect(sends[1].postDataJSON()).toEqual(sends[0].postDataJSON());
+});
 
 test('F06: a definite engine rejection allows correction and retry without a duplicate warning', async () => {
     const { sends } = await open(messages, {}, attempt =>
@@ -163,7 +190,7 @@ for (const [failure, code] of [['forbidden', 403], ['undeployed', 404], ['unavai
 }
 
 for (const origin of ['dashboard', messages]) {
-    for (const selection of origin === 'dashboard' ? ['all', 'none'] : ['all', 'subset', 'none']) {
+    for (const selection of ['all', 'subset', 'none']) {
         test(`F07: ${origin} sends ${selection} using deployed destinations despite saved additions, removals and renames`, async () => {
             const { sends, reads } = await open(origin, {
                 'GET /channels/c-started/connectorNames': { map: { entry: [

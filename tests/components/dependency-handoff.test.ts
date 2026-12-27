@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { expect, test } from 'vitest';
-import { act, fireEvent, isInaccessible, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, isInaccessible, screen, waitFor, within } from '@testing-library/react';
 import { makeChannel } from '../../e2e/connector-fixtures.js';
 import type { EngineRequest } from '../engine.js';
 import { mountApp } from './app.jsx';
+import { press } from './editor-controls.js';
 import { readParts } from './import-file.js';
 
 const dialog = (name: string) => screen.findByRole('dialog', { name });
@@ -11,20 +12,19 @@ const closeProtected = () => !window.dispatchEvent(new Event('beforeunload', { c
 
 async function button(name: string | RegExp, root = document.body) {
     const [target] = await within(root).findAllByRole('button', { name });
-    expect(target.matches(':disabled')).toBe(false);
-    await act(async () => { fireEvent.click(target); });
+    await press(target);
 }
 
 async function tab(name: string, root = document.body) {
     const target = await within(root).findByRole('tab', { name });
     fireEvent.mouseDown(target, { button: 0 });
-    fireEvent.click(target);
+    await press(target);
 }
 
 async function checkbox(checked: boolean, root = document.body) {
     const [box] = await within(root).findAllByRole<HTMLInputElement>('checkbox');
     expect(box.checked).toBe(checked);
-    expect(box.disabled).toBe(false);
+    expect(box.matches(':disabled, [aria-disabled=true]')).toBe(false);
     return box;
 }
 
@@ -73,6 +73,7 @@ for (const surface of ['wizard', 'classic']) {
                     fireEvent.click(await checkbox(!initial));
                     await button('Save Changes');
                     await waitFor(() => expect(location.pathname).toBe('/channels'));
+                    await screen.findByText('Demo Started');
                 } else {
                     const dependencies = await classicDialog();
                     fireEvent.click(await checkbox(!initial, dependencies));
@@ -111,11 +112,11 @@ async function openWizard(id: string) {
     return { writes, get channel() { return channel; }, get graph() { return graph; } };
 }
 
-async function addPrerequisite() {
+async function addPrerequisite(name = 'Prerequisite') {
     await tab('Deploy/Start Dependencies');
     await button('Add channel');
     const modal = await screen.findByRole('dialog');
-    fireEvent.click(await within(modal).findByText('Prerequisite'));
+    await press(await within(modal).findByRole('checkbox', { name }));
     await button(/^Add/, modal);
 }
 
@@ -125,13 +126,52 @@ async function removePrerequisite(dependencies: HTMLElement) {
     await button('Remove', dependencies);
 }
 
-for (const kind of ['resource', 'graph']) {
+test('dependency refresh carries local intent and external changes through a cancelled classic dialog', async () => {
+    let channel = makeChannel('refresh-intent');
+    let graph: { dependentId: string; dependencyId: string }[] = [];
+    let graphWrites = 0;
+    await mountApp('/channels/refresh-intent/guided', { fixtures: {
+        'GET /channels/refresh-intent': () => ({ channel }),
+        'PUT /channels/refresh-intent': (req: EngineRequest) => { channel = req.postDataJSON().channel; return true; },
+        'GET /channels/idsAndNames': { map: { entry: [{ string: ['local', 'Local prerequisite'] }, { string: ['external', 'External prerequisite'] }] } },
+        'GET /server/channelDependencies': () => ({ set: { channelDependency: graph } }),
+        'PUT /server/channelDependencies': (req: EngineRequest) => { graphWrites++; graph = req.postDataJSON().set.channelDependency; return ''; },
+    } });
+    await button('Dependencies');
+    await addPrerequisite('Local prerequisite');
+    graph = [{ dependentId: 'refresh-intent', dependencyId: 'external' }];
+    const dependencies = await classicDialog();
+    await tab('Deploy/Start Dependencies', dependencies);
+    const local = await within(dependencies).findByText('Local prerequisite');
+    expect(isInaccessible(local)).toBe(false);
+    expect(isInaccessible(await within(dependencies).findByText('External prerequisite'))).toBe(false);
+    await press(local);
+    await button('Remove', dependencies);
+    await button('Cancel', dependencies);
+    await button('Open in Wizard');
+    await button('Dependencies');
+    await tab('Deploy/Start Dependencies');
+    expect(isInaccessible(await screen.findByText('Local prerequisite'))).toBe(false);
+    expect(isInaccessible(await screen.findByText('External prerequisite'))).toBe(false);
+    expect(graphWrites).toBe(0);
+    await button('Save Changes');
+    await screen.findByText('Demo Started');
+    expect(location.pathname).toBe('/channels');
+    expect(graphWrites).toBe(1);
+    expect(graph).toEqual([
+        { dependentId: 'refresh-intent', dependencyId: 'external' },
+        { dependentId: 'refresh-intent', dependencyId: 'local' },
+    ]);
+});
+
+for (const kind of ['resource', 'graph', 'library']) {
     test(`F09: ${kind}-only edits stay dirty through both editor switches`, async () => {
         const state = await openWizard('pending');
         if (kind === 'resource') {
             await tab('Library Resources');
             fireEvent.click(await checkbox(false));
-        } else await addPrerequisite();
+        } else if (kind === 'graph') await addPrerequisite();
+        else fireEvent.click(await checkbox(false));
         await screen.findByRole('button', { name: 'Save Changes' });
         await screen.findByRole('button', { name: 'Save & Deploy' });
         expect(closeProtected()).toBe(true);
@@ -141,17 +181,21 @@ for (const kind of ['resource', 'graph']) {
         if (kind === 'graph') {
             await tab('Deploy/Start Dependencies', dependencies);
             expect(isInaccessible(await within(dependencies).findByText('Prerequisite'))).toBe(false);
+        } else if (kind === 'library') {
+            fireEvent.click(await checkbox(true, dependencies));
+            await checkbox(false, dependencies);
         }
         await button('Cancel', dependencies);
         await button('Open in Wizard');
         await button('Dependencies');
+        if (kind === 'library') await checkbox(true);
         expect(closeProtected()).toBe(true);
         await button('Classic editor');
         await button('Save Changes');
         await saved(state.channel.name);
-        expect(state.writes).toEqual(kind === 'resource' ? ['channel'] : ['channel', 'graph']);
+        expect(state.writes).toEqual(kind === 'resource' ? ['channel'] : ['channel', kind]);
         if (kind === 'resource') expect(JSON.stringify(state.channel.properties.resourceIds)).toContain('shared-resource');
-        else expect(state.graph).toEqual([{ dependentId: 'pending', dependencyId: 'root' }]);
+        else if (kind === 'graph') expect(state.graph).toEqual([{ dependentId: 'pending', dependencyId: 'root' }]);
         expect(closeProtected()).toBe(false);
     });
 }

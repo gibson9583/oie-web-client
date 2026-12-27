@@ -11,7 +11,7 @@ import { chooseFile, readParts } from './import-file.js';
 
 async function channels(overrides: Record<string, unknown> = {}) {
     const bulk: EngineRequest[] = [];
-    const { requests } = await mountApp('/channels', { fixtures: {
+    const { requests, store } = await mountApp('/channels', { fixtures: {
         ...GROUPS_FIXTURE,
         'POST /codeTemplateLibraries/_bulkUpdate': (request: EngineRequest) => {
             bulk.push(request);
@@ -22,6 +22,7 @@ async function channels(overrides: Record<string, unknown> = {}) {
     await screen.findByRole('button', { name: 'New Channel' });
     expect(location.pathname).toBe('/channels');
     return {
+        store,
         mutations: () => requests.filter(r => r.method !== 'GET').map(r => r.method + ' ' + r.path),
         payload(method: string, path: string) {
             const matching = requests.filter(r => r.method === method && r.path === '/api/' + path);
@@ -182,6 +183,55 @@ describe('Channels React view', () => {
         await shown('Imported 1 group(s) from default-group.xml');
         expect(payload('PUT', 'channels/default-import')).toContain('<id>default-import</id>');
         expect(mutations()).not.toContain('POST /api/channelgroups/_bulkUpdate');
+    });
+
+    test('imports the full channels embedded in a Swing channel-group export', async () => {
+        const groups: EngineRequest[] = [];
+        const { payload } = await channels({
+            'PUT /channels/c-imported': true,
+            'POST /channelgroups/_bulkUpdate': (request: EngineRequest) => { groups.push(request); return true; },
+        });
+        await chooseFile('Import Group', `<channelGroup version="4.6.0">
+                  <id>g-imported</id>
+                  <name>Imported Group</name>
+                  <revision>1</revision>
+                  <description>Swing export</description>
+                  <channels>
+                    <channel version="4.6.0">
+                      <id>c-imported</id>
+                      <name>Imported Channel</name>
+                      <revision>1</revision>
+                    </channel>
+                  </channels>
+                </channelGroup>`, 'imported-group.xml');
+        await shown('Imported 1 group(s) from imported-group.xml');
+        const channel = payload('PUT', 'channels/c-imported');
+        expect(channel).toContain('<id>c-imported</id>');
+        expect(channel).toContain('<name>Imported Channel</name>');
+        expect(groups).toHaveLength(1);
+        const group = (await readParts(groups[0])).channelGroups.set.channelGroup;
+        expect(group).toContainEqual(expect.objectContaining({
+            id: 'g-imported', channels: { channel: [{ id: 'c-imported' }] },
+        }));
+    });
+
+    test('channel import reports a dependency-save failure but still imports like Swing', async () => {
+        const { store } = await channels({
+            'PUT /server/channelDependencies': { __status: 500, body: { error: 'dependency write failed' } },
+        });
+        await chooseFile('Import Channel', `<channel version="4.6.0">
+            <id>dependency-failure</id><name>Dependency Failure</name><revision>1</revision>
+            ${fixtureXml('sourceConnector', makeChannel('dependency-failure').sourceConnector)}
+            <exportData><dependencyIds><string>upstream</string></dependencyIds></exportData>
+        </channel>`, 'dependency-failure.xml');
+        const error = await modal('Error');
+        expect(error.textContent).toContain('dependency write failed');
+        await click('OK', error);
+        await route(/\/channels\/dependency-failure\/edit/);
+        await screen.findByDisplayValue('Dependency Failure');
+        const draft = store.getState('editingChannel');
+        expect(draft.id).toBe('dependency-failure');
+        expect(draft.exportData).not.toHaveProperty('dependencyIds');
     });
 
     test('channel import preserves dependency links and remaps server-specific resource ids by name', async () => {

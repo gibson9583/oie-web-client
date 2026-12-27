@@ -2,16 +2,18 @@
 import { describe, expect, test, vi } from 'vitest';
 import { act, fireEvent, isInaccessible, screen, waitFor, within } from '@testing-library/react';
 import { welcomeFixtures, type Stage } from '../../e2e/welcome-fixtures.js';
+import type { EngineRequest } from '../engine.js';
 import { gate } from '../extract/gate.js';
 import { mountApp } from './app.jsx';
+import { press } from './editor-controls.js';
 
 const password = 'FirstAcceptedPassword1!';
 const user = { id: 1, username: 'admin', custom: 'keep me' };
 
-async function login(fixtures: Record<string, unknown>) {
+async function login(fixtures: Record<string, unknown>, currentUser: object = user) {
     let authed = false;
     const app = await mountApp('/', { fixtures: {
-        'GET /users/current': () => authed ? { user } : { __status: 401 },
+        'GET /users/current': () => authed ? { user: currentUser } : { __status: 401 },
         'POST /users/_login': () => { authed = true; return { status: 'SUCCESS' }; },
         ...fixtures,
     } });
@@ -148,7 +150,7 @@ function finish(wizard: HTMLElement) {
 async function dismissError(message: string) {
     const dialog = await screen.findByRole('dialog', { name: 'Error' });
     expect(dialog.textContent).toContain(message);
-    fireEvent.click(within(dialog).getAllByRole('button', { name: 'Close' }).at(-1)!);
+    await press(within(dialog).getAllByRole('button', { name: 'Close' }).at(-1)!);
     await welcome();
 }
 
@@ -162,7 +164,7 @@ async function setup(stage: Stage | null, rejected = false) {
         ...scenario, wizard, firstName,
         complete: async () => {
             finish(wizard);
-            await waitFor(() => expect(isInaccessible(document.querySelector<HTMLElement>('.shell')!)).toBe(false));
+            await dashboard();
             expect(app.requests.filter(r => r.path.endsWith('/preferences/firstlogin') && r.method === 'PUT')
                 .map(r => [r.path, r.body])).toEqual(Array(scenario.calls.preferences).fill(['/api/users/1/preferences/firstlogin', 'false']));
             expect(scenario.calls.logouts).toBe(0);
@@ -170,17 +172,125 @@ async function setup(stage: Stage | null, rejected = false) {
     };
 }
 
-test('Welcome retries only unfinished writes after preference failure', async () => {
-    const { wizard, firstName, calls, complete } = await setup('preference');
-    fill(firstName, 'Updated');
-    finish(wizard);
-    await dismissError('Failed preference write');
-    expect(within(wizard).getByRole('status').textContent).toContain('Your password and profile were saved.');
-    await complete();
-    expect(calls.passwords).toEqual([password]);
-    expect(calls.profiles).toHaveLength(1);
-    expect(calls.profiles[0]).toMatchObject({ id: 1, firstName: 'Updated', unknownProfileField: 'keep me' });
-    expect(calls.preferences).toBe(2);
+async function dashboard() {
+    const row = await screen.findByText('Demo Started');
+    expect(isInaccessible(row)).toBe(false);
+    expect(row.closest('.shell')).not.toBeNull();
+}
+
+for (const stage of ['profile', 'preference'] as const) {
+    test(`Welcome retries only unfinished writes after ${stage} failure`, async () => {
+        const { wizard, firstName, calls, complete } = await setup(stage);
+        fill(firstName, 'Updated');
+        finish(wizard);
+        await dismissError(`Failed ${stage} write`);
+        expect(within(wizard).getByRole('status').textContent).toContain(stage === 'profile'
+            ? 'Your password was saved.' : 'Your password and profile were saved.');
+        await complete();
+        expect(calls.passwords).toEqual([password]);
+        expect(calls.profiles).toHaveLength(stage === 'profile' ? 2 : 1);
+        expect(calls.profiles.at(-1)).toMatchObject({ id: 1, firstName: 'Updated', unknownProfileField: 'keep me' });
+        expect(calls.preferences).toBe(stage === 'preference' ? 2 : 1);
+    });
+}
+
+for (const scenario of [
+    { name: 'retries the selected password after a replacement password response is lost', commit: true, history: false },
+    { name: 'blocks stale password completion after a lost response and recovers with a new password', commit: true, history: true },
+    { name: 'conservatively retries after a replacement password connection fails before commit', commit: false, history: false },
+]) {
+    test(`Welcome ${scenario.name}`, async () => {
+        const other = 'SecondAcceptedPassword2!';
+        const rejected = 'PolicyRejectedPassword3!';
+        const recovery = 'FreshRecoveryPassword4!';
+        const accepted = new Set<string>();
+        const passwords: string[] = [];
+        let current = 'OriginalPassword', profiles = 0, preferences = 0;
+        await login({
+            'GET /users/*/preferences/firstlogin': 'true',
+            'PUT /users/1/password': (request: EngineRequest) => {
+                const value = String(request.postData());
+                passwords.push(value);
+                if (value === rejected) return { list: { string: ['Password violates policy'] } };
+                if (scenario.history && accepted.has(value)) return { list: { string: ['Password was recently used'] } };
+                if (value !== other || scenario.commit) {
+                    current = value;
+                    accepted.add(value);
+                }
+                if (value === other) throw new TypeError('connection reset');
+                return '';
+            },
+            'PUT /users/1': () => ++profiles === 1 ? { __status: 500, body: { message: 'Profile write failed' } } : '',
+            'PUT /users/1/preferences/firstlogin': () => { preferences++; return ''; },
+        });
+        const wizard = await welcome();
+        const submit = (value: string) => {
+            fillPassword(wizard, value);
+            finish(wizard);
+        };
+        submit(password);
+        await dismissError('Profile write failed');
+        submit(other);
+        await dismissError('connection reset');
+        expect(current).toBe(scenario.commit ? other : password);
+        if (scenario.history) {
+            for (const [value, message] of [
+                [other, 'Password was recently used'],
+                [rejected, 'Password violates policy'],
+                [password, 'Password was recently used'],
+            ]) {
+                submit(value);
+                await dismissError(message);
+                expect(document.querySelector('.shell')).toBeNull();
+                expect(profiles).toBe(1);
+                expect(preferences).toBe(0);
+            }
+            expect(current).toBe(other);
+            expect(passwords).toEqual([password, other, other, rejected, password]);
+        }
+        submit(scenario.history ? recovery : password);
+        await dashboard();
+        expect(current).toBe(scenario.history ? recovery : password);
+        expect(passwords).toEqual(scenario.history
+            ? [password, other, other, rejected, password, recovery] : [password, other, password]);
+        expect(profiles).toBe(2);
+        expect(preferences).toBe(1);
+    });
+}
+
+test('Welcome restores the selected profile after a replacement profile response is lost', async () => {
+    let current = 'Original', preferences = 0;
+    const profiles: string[] = [];
+    const passwords: string[] = [];
+    const { store } = await login({
+        'GET /users/*/preferences/firstlogin': 'true',
+        'PUT /users/1/password': (request: EngineRequest) => { passwords.push(String(request.postData())); return ''; },
+        'PUT /users/1': (request: EngineRequest) => {
+            current = request.postDataJSON().user.firstName;
+            profiles.push(current);
+            if (current === 'Profile B') throw new TypeError('connection reset');
+            return '';
+        },
+        'PUT /users/1/preferences/firstlogin': () => ++preferences === 1
+            ? { __status: 500, body: { message: 'Preference write failed' } } : '',
+    }, { id: 1, username: 'admin', firstName: current });
+    const wizard = await welcome();
+    fillPassword(wizard);
+    const submit = (name: string) => {
+        fill(within(wizard).getByText('First Name').closest('.field')!.querySelector('input')!, name);
+        finish(wizard);
+    };
+    submit('Profile A');
+    await dismissError('Preference write failed');
+    submit('Profile B');
+    await dismissError('connection reset');
+    submit('Profile A');
+    await dashboard();
+    expect(current).toBe('Profile A');
+    expect(store.getState('user').firstName).toBe(current);
+    expect(profiles).toEqual(['Profile A', 'Profile B', 'Profile A']);
+    expect(passwords).toEqual([password]);
+    expect(preferences).toBe(2);
 });
 
 test('Welcome saves edited profile fields after a partial completion', async () => {
@@ -306,6 +416,7 @@ describe('login prerequisite session fencing', () => {
                 'GET /server/id': stage === 'scope' ? failed : 'engine',
             });
             await waitFor(() => expect(document.querySelector('.statusbar')?.textContent).toContain('as admin'));
+            await dashboard();
             expect(failed).toHaveBeenCalled();
         });
     }

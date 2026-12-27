@@ -7,43 +7,6 @@ test.beforeEach(async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('webadmin-prefs:e2e-server-1:1', JSON.stringify({ textSearchWarning: false })));
 });
 
-test('Remove Results still requires confirmation with the typed challenge disabled', async ({ page }) => {
-    const deleted: URLSearchParams[] = [];
-    await mockEngine(page, {
-        'GET /channels/idsAndNames': { map: { entry: { string: ['c-started', 'Demo Started'] } } },
-        'GET /channels/c-started/messages/maxMessageId': { long: 120 },
-        'GET /channels/c-started/messages': rows(Array.from({ length: 21 }, (_, i) => 100 + i)),
-        'GET /channels/c-started/messages/count': { long: 21 },
-        'DELETE /channels/c-started/messages': (req: any) => { deleted.push(new URL(req.url()).searchParams); return ''; },
-    });
-    await page.goto('/messages/c-started');
-    await expect(page.getByRole('cell', { name: '100', exact: true })).toBeVisible();
-    await page.evaluate(async () => {
-        const prefs = await import(String('/core/prefs.js'));
-        prefs.setPrefs({ confirmReprocessRemove: false });
-    });
-    const action = page.getByRole('button', { name: 'Remove Results', exact: true });
-    const confirm = page.getByRole('dialog', { name: 'Remove Results', exact: true });
-
-    await action.click();
-    await expect(confirm).toContainText('all 21 message(s)');
-    await expect(confirm).toContainText('Demo Started');
-    await expect(confirm).toContainText('queued messages and results on other pages');
-    await expect(confirm).toContainText('Removing a Source message also removes all its destinations');
-    await expect(confirm).toContainText('channel must be stopped to remove unfinished messages');
-    await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await expect(confirm).toHaveCount(0);
-    expect(deleted).toHaveLength(0);
-
-    await action.click();
-    await expect(confirm).toBeVisible();
-    expect(deleted).toHaveLength(0);
-    await confirm.getByRole('button', { name: 'Remove', exact: true }).click();
-    await expect.poll(() => deleted.length).toBe(1);
-    expect(deleted[0].get('maxMessageId')).toBe('120');
-    await expect(confirm).toHaveCount(0);
-});
-
 test('deleted-only and source-only connector filters retain their query scope and Reset clears it', async ({ page }) => {
     const queries: URLSearchParams[] = [];
     await mockEngine(page, {

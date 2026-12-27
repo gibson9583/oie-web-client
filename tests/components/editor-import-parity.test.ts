@@ -161,3 +161,56 @@ test('replacing a transformer refreshes the open message tree even if its old te
     const saved = await save();
     expect(saved.sourceConnector.transformer.elements['com.mirth.connect.plugins.mapper.MapperStep'][0].mapping).toBe(mapping);
 });
+
+test('Swing source XML replaces source with id zero, aligns destinations and automatic attachment handling', async () => {
+    const channel = makeChannel('import-source');
+    channel.properties.attachmentProperties.type = 'DICOM';
+    const imported = structuredClone(channel.sourceConnector);
+    imported.metaDataId = 55;
+    imported.transformer.outboundDataType = 'XML';
+    imported.transformer.inboundDataType = 'RAW';
+    imported.transformer.elements = { [stepType]: step('Imported source step') };
+    imported.properties.sourceConnectorProperties.processBatch = false;
+    const { save } = await setup(channel);
+    await tab('Source');
+    await upload('Import Connector', xml('connector', imported));
+    expect(isInaccessible(await screen.findByRole('button', { name: 'Edit Transformer (1)' }))).toBe(false);
+    const sent = await save();
+    expect(sent.sourceConnector.metaDataId).toBe(0);
+    expect(sent.sourceConnector.properties.sourceConnectorProperties.processBatch).toBe(false);
+    expect(fixtureDestinations(sent)[0].transformer.inboundDataType).toBe('XML');
+    expect(fixtureDestinations(sent)[0].transformer.inboundProperties['@class']).toContain('XML');
+    expect(sent.properties.attachmentProperties.type).toBe('None');
+});
+
+test('cancelled replacement and malformed XML preserve the edited draft', async () => {
+    const channel = makeChannel('cancel-transformer');
+    channel.sourceConnector.transformer.elements = { [stepType]: step('Existing') };
+    const { save } = await setup(channel, 'transformer/0');
+    fill(await visibleField('input.grid-name'), 'Local draft');
+    await upload('Import Transformer', xml('transformer', { elements: { [stepType]: step('Imported') } }));
+    await click('Cancel');
+    expect((await visibleField('input.grid-name')).value).toBe('Local draft');
+    await upload('Import Transformer', '<filter><elements/></filter>');
+    expect(isInaccessible(await screen.findByText(/Expected a valid <transformer> export/))).toBe(false);
+    await press(within(await dialog('Error')).getAllByRole('button', { name: 'Close' }).at(-1)!);
+    expect((await visibleField('input.grid-name')).value).toBe('Local draft');
+    const sent = await save();
+    expect(sent.sourceConnector.transformer.elements[stepType][0].name).toBe('Local draft');
+});
+
+test('empty modern filter XML can replace all rules and legacy layouts fail without clearing the draft', async () => {
+    const channel = makeChannel('empty-filter');
+    channel.sourceConnector.filter.elements = { [ruleType]: step('Keep until replaced') };
+    const { save } = await setup(channel, 'filter/0');
+    await upload('Import Filter', '<filter version="3.4.0"><rules><rule><name>Legacy rule</name></rule></rules></filter>');
+    const error = await dialog('Error');
+    expect(error.textContent).toContain('legacy export requires engine migration');
+    await press(within(error).getAllByRole('button', { name: 'Close' }).at(-1)!);
+    expect((await visibleField('input.grid-name')).value).toBe('Keep until replaced');
+    await upload('Import Filter', '<filter version="4.6.0"/>');
+    await click('Replace');
+    expect(document.querySelector('input.grid-name')).toBeNull();
+    const sent = await save();
+    expect(sent.sourceConnector.filter.elements).toBeNull();
+});

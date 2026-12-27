@@ -7,7 +7,7 @@ import { at, click, fill } from './channel-import.js';
 import { plugins, press, tab, visibleField } from './editor-controls.js';
 
 for (const surface of ['classic', 'wizard', 'transformer']) for (const leave of [false, true]) for (const expire of [false, true]) {
-    if (!leave && (!expire || surface === 'wizard')) continue;
+    if (!leave && expire && surface === 'wizard') continue;
     test(`${surface} ${leave ? 'save before leaving' : 'save'} ${expire ? 'stops after idle logout during readback' : 'continues after an ordinary readback failure'}`, async () => {
         const { fixtures, count, events, release, writes } = readbackFixture(expire);
         vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'requestAnimationFrame', 'cancelAnimationFrame'] });
@@ -22,7 +22,7 @@ for (const surface of ['classic', 'wizard', 'transformer']) for (const leave of 
             await tab('Deploy/Start Dependencies');
             await press((await screen.findAllByRole('button', { name: 'Add channel' }))[0]);
             const modal = within(await visibleField('.modal'));
-            await press(await modal.findByText('Prerequisite'));
+            await press(await modal.findByRole('checkbox', { name: 'Prerequisite' }));
             await press(modal.getByRole('button', { name: /^Add/ }));
             if (surface !== 'wizard') {
                 await click('Classic editor');
@@ -38,9 +38,10 @@ for (const surface of ['classic', 'wizard', 'transformer']) for (const leave of 
             if (leave) {
                 await click('Dashboard');
                 await click(surface === 'wizard' ? 'Save' : 'Save Changes', (await screen.findAllByRole('dialog')).at(-1)!);
-            } else {
-                await click(surface === 'transformer' ? 'Save Channel' : 'Save Changes');
-            }
+            } else if (surface === 'wizard') {
+                for (let step = 0; step < 5; step++) await click('Next');
+                await click('Save & Deploy', screen.getByRole('main'));
+            } else await click(surface === 'transformer' ? 'Save Channel' : 'Save Changes');
             await waitFor(() => expect(events).toContain('readback-held'));
             if (expire) {
                 await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
@@ -57,8 +58,11 @@ for (const surface of ['classic', 'wizard', 'transformer']) for (const leave of 
                 expect(document.querySelector('.toast-msg')).toBeNull();
                 expect(location.href).toMatch(/\/$/);
             } else {
-                await at(/\/dashboard$/);
-                expect(writes()).toEqual({ libraryWrites: 1, graphWrites: 1, deploys: 0 });
+                if (leave || surface === 'wizard') {
+                    await at(/\/dashboard$/);
+                    await screen.findByText('Demo Started');
+                }
+                expect(writes()).toEqual({ libraryWrites: 1, graphWrites: 1, deploys: !leave && surface === 'wizard' ? 1 : 0 });
             }
         } finally {
             release();

@@ -80,22 +80,15 @@ async function leave(page: Page, destination: 'route' | 'tab') {
     await expect(prompt(page)).toBeVisible();
 }
 
-for (const success of [false, true]) {
-    test(`a current plugin save ${success ? 'allows departure on success' : 'keeps the draft on failure'}`, async ({ page }) => {
-        await fixture(page);
-        const current = await latest(page, 'Review A');
-        await draft(page, 'Review A').fill('current draft');
-        await leave(page, 'route');
-        await prompt(page).getByRole('button', { name: 'Save Changes', exact: true }).click();
-        await expect.poll(() => calls(page, current)).toBe(1);
-        await finish(page, current, success);
-        if (success) {
-            await expect(page.getByRole('tab', { name: 'Review A', exact: true })).toHaveCount(0);
-            await expect(page).toHaveURL(/\/dashboard$/);
-            expect(await dirty(page)).toBe(false);
-        } else {
-            await expect(draft(page, 'Review A')).toHaveValue('current draft');
-            expect(await dirty(page)).toBe(true);
-        }
-    });
-}
+test('a current plugin save allows departure on success', async ({ page }) => {
+    await fixture(page);
+    const current = await latest(page, 'Review A');
+    await draft(page, 'Review A').fill('current draft');
+    await leave(page, 'route');
+    await prompt(page).getByRole('button', { name: 'Save Changes', exact: true }).click();
+    await expect.poll(() => calls(page, current)).toBe(1);
+    await finish(page, current);
+    await expect(page.getByRole('tab', { name: 'Review A', exact: true })).toHaveCount(0);
+    await expect(page).toHaveURL(/\/dashboard$/);
+    expect(await dirty(page)).toBe(false);
+});

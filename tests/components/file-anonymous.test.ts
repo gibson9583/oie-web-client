@@ -2,7 +2,7 @@
 import { expect, test } from 'vitest';
 import { fixtureDestinations } from '../../e2e/connector-fixtures.js';
 import { click, dialog, fill } from './channel-import.js';
-import { combo, field, openPanel, radio, select } from './connector-panel.js';
+import { choose, combo, field, openPanel, radio, select } from './connector-panel.js';
 import { tab, visibleField } from './editor-controls.js';
 
 for (const [name, mode] of [['File Reader', 'SOURCE'], ['File Writer', 'DESTINATION']]) {
@@ -56,3 +56,34 @@ for (const [name, mode] of [['File Reader', 'SOURCE'], ['File Writer', 'DESTINAT
         expect(writes).toHaveLength(0);
     });
 }
+
+test('File Writer: anonymous FTP/WebDAV credentials survive saves and scheme changes; S3 stays blank', async () => {
+    const { writes, save } = await openPanel('File Writer', {
+        host: 'files.example/incoming', anonymous: false, username: 'operator', password: 'secret',
+    });
+    await select(combo('scheme'), 'FTP');
+    expect(field('username').value).toBe('operator');
+    await choose('anonymous', 'Yes');
+    for (const [index, scheme] of ['FTP', 'WEBDAV', 'S3', 'FTP'].entries()) {
+        if (index) await select(combo('scheme'), scheme);
+        const credential = scheme === 'S3' ? '' : 'anonymous';
+        for (const key of ['username', 'password']) {
+            expect(field(key).value).toBe(credential);
+            expect(field(key).disabled).toBe(true);
+        }
+        const saved = await save();
+        expect(writes).toHaveLength(index + 1);
+        expect(fixtureDestinations(saved)[0].properties).toMatchObject({
+            scheme, anonymous: true, username: credential, password: credential,
+        });
+    }
+    await choose('anonymous', 'No');
+    expect(field('username').disabled).toBe(false);
+    fill(field('username'), 'named-user');
+    fill(field('password'), 'named-password');
+    const saved = await save();
+    expect(writes).toHaveLength(5);
+    expect(fixtureDestinations(saved)[0].properties).toMatchObject({
+        anonymous: false, username: 'named-user', password: 'named-password',
+    });
+});

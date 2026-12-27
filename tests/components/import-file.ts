@@ -11,6 +11,7 @@ export async function chooseFile(task: string, content: string, name: string) {
         expect(inputs).toHaveLength(1);
         return inputs[0];
     });
+    expect(input.matches(':disabled')).toBe(false);
     const type = name.endsWith('.xml') ? 'application/xml' : 'application/json';
     fireEvent.change(input, { target: { files: [new File([content], name, { type })] } });
 }

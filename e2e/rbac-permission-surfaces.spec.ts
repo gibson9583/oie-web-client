@@ -147,31 +147,3 @@ test('Data Pruner serializes control operations with Save and Refresh, then expo
         await expect.poll(() => requests.includes('stop')).toBe(true);
     } finally { release(); }
 });
-
-test('Data Pruner settles a revoked pending properties read and can refresh after recovery', async ({ page }) => {
-    await pruner(page);
-    let release!: () => void;
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    let reads = 0;
-    await page.route('**/api/extensions/Data%20Pruner/properties', async route => {
-        if (route.request().method() !== 'GET') return route.fallback();
-        reads++;
-        await gate;
-        await route.fulfill({ json: { properties: { property: [{ '@name': 'pruningBlockSize', $: '9999' }] } } });
-    });
-    try {
-        await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-        await expect.poll(() => reads).toBe(1);
-        await update(page, ['settings_Data Pruner/doRefresh']);
-        release();
-        await expect(page.getByText('You do not have permission to view Data Pruner settings.', { exact: true })).toBeVisible();
-        await expect(page.locator('.loading-block')).toHaveCount(0);
-        await expect(page.getByRole('button', { name: 'Prune Now', exact: true })).toBeDisabled();
-        await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
-        await update(page, []);
-        await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-        await expect.poll(() => reads).toBe(2);
-        await expect(page.getByRole('button', { name: 'Prune Now', exact: true })).toBeEnabled();
-        await expect(field(page, 'Block Size')).toHaveValue('9999');
-    } finally { release(); }
-});

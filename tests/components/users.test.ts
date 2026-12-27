@@ -3,11 +3,10 @@ import { expect, test } from 'vitest';
 import { fireEvent, isInaccessible, screen, waitFor, within } from '@testing-library/react';
 import type { EngineRequest } from '../engine.js';
 import { mountApp } from './app.jsx';
+import { press } from './editor-controls.js';
 
 for (const self of [false, true]) {
-    const outcomes = self
-        ? ['unchanged', 'policy rejection', 'accepted replacement', 'failed response', 'lost response with history']
-        : ['policy rejection', 'unchanged', 'accepted replacement', 'failed response', 'lost response'];
+    const outcomes = ['unchanged', 'policy rejection', 'accepted replacement', 'failed response', 'lost response', 'lost response with history'];
     for (const outcome of outcomes) {
         test(`Edit ${self ? 'Account' : 'User'} retries partial saves after ${outcome}`, async () => {
             const id = self ? 1 : 2;
@@ -20,7 +19,7 @@ for (const self of [false, true]) {
             let savedPassword = 'OriginalPassword';
             const profiles: object[] = [];
             const failedProfiles = outcome === 'accepted replacement' ? 2 : 1;
-            const { requests } = await mountApp('/users', { fixtures: {
+            const { requests } = await mountApp(self ? '/' : '/users', { fixtures: {
                 [`PUT /users/${id}`]: (request: EngineRequest) => {
                     profiles.push(request.postDataJSON().user);
                     return profiles.length <= failedProfiles
@@ -44,34 +43,36 @@ for (const self of [false, true]) {
                     return '';
                 },
             } });
-            const row = await screen.findByRole('cell', { name: 'operator' });
             if (self) {
-                fireEvent.keyDown(screen.getByTitle('Account'), { key: 'Enter' });
-                fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit Account' }));
+                await screen.findByText('Demo Started');
+                const account = screen.getByTitle('Account');
+                expect(account.matches(':disabled, [aria-disabled=true]')).toBe(false);
+                fireEvent.keyDown(account, { key: 'Enter' });
+                await press(await screen.findByRole('menuitem', { name: 'Edit Account' }));
             } else {
-                fireEvent.click(row);
-                fireEvent.click(await screen.findByRole('button', { name: 'Edit User' }));
+                await press(await screen.findByRole('cell', { name: 'operator' }));
+                await press(await screen.findByRole('button', { name: 'Edit User' }));
             }
             const dialog = await screen.findByRole('dialog', { name: /Edit User/ });
             const fields = dialog.querySelectorAll<HTMLInputElement>('input[type=password]');
             expect(fields.length).toBe(2);
-            const save = (value: string) => {
+            const save = async (value: string) => {
                 for (const input of fields) fill(input, value);
-                fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+                await press(within(dialog).getByRole('button', { name: 'Save' }));
             };
             const dismiss = async (message: string) => {
                 const error = await screen.findByRole('dialog', { name: 'Error' });
                 expect(error.textContent).toContain(message);
-                fireEvent.click(within(error).getAllByRole('button', { name: 'Close' }).at(-1)!);
+                await press(within(error).getAllByRole('button', { name: 'Close' }).at(-1)!);
                 await waitFor(() => expect(error.isConnected).toBe(false));
             };
             const status = () => within(dialog).getByRole('status').textContent;
-            save(passwordA);
+            await save(passwordA);
             await dismiss('Profile temporarily unavailable');
             expect(status()).toContain('Password saved.');
             expect(profiles).toHaveLength(1);
             if (outcome !== 'unchanged') {
-                save(passwordB);
+                await save(passwordB);
                 await dismiss(outcome === 'policy rejection' ? 'Password violates policy'
                     : outcome === 'accepted replacement' ? 'Profile temporarily unavailable'
                         : outcome === 'failed response' ? 'Password service temporarily unavailable' : 'connection reset');
@@ -79,13 +80,13 @@ for (const self of [false, true]) {
                 expect(profiles).toHaveLength(outcome === 'accepted replacement' ? 2 : 1);
             }
             const finalPassword = outcome === 'accepted replacement' ? passwordB : passwordA;
-            save(finalPassword);
+            await save(finalPassword);
             if (history) {
                 await dismiss('Password was recently used');
                 expect(profiles).toHaveLength(1);
                 expect(savedPassword).toBe(passwordB);
                 expect(status()).toBe('');
-                save(passwordC);
+                await save(passwordC);
             }
             await waitFor(() => expect(dialog.isConnected).toBe(false));
             expect(savedPassword).toBe(history ? passwordC : finalPassword);

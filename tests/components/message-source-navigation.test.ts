@@ -17,7 +17,7 @@ async function setup(messages: ReturnType<typeof message>[], path = target, over
     const fixtures: Record<string, unknown> = { ...base, ...overrides };
     let attempts = 0;
     const failedPath = failure === 'metadata' ? 'metaDataColumns' : failure === 'search' ? 'messages' : 'messages/' + failure;
-    for (const endpoint of ['messages', 'messages/maxMessageId', 'metaDataColumns'] as const) {
+    for (const endpoint of ['messages', 'messages/maxMessageId', 'messages/count', 'metaDataColumns'] as const) {
         const key = `GET /channels/*/${endpoint}` as const;
         const reply = base[key];
         fixtures[key] = (request: EngineRequest) => {
@@ -39,7 +39,7 @@ function expectPageSearch(url: URL) {
     expect(url.searchParams.get('limit')).toBe('21');
 }
 
-for (const endpoint of ['maxMessageId', 'search', 'metadata']) {
+for (const endpoint of ['maxMessageId', 'count', 'search', 'metadata']) {
     test(`a ${endpoint} failure is visible and an ordinary search can recover`, async () => {
         const { searches, details } = await setup(pair(), target, {}, endpoint);
         expect((await dialog('Error')).textContent).toContain(`${endpoint} unavailable`);

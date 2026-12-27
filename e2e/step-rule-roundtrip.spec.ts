@@ -15,7 +15,7 @@ import { CASES, channelWithSourceElement } from './step-rule-fixtures.js';
  * so any dropped/renamed/normalized field fails here before it can break a deploy.
  */
 
-for (const c of CASES.filter(c => ['JavaScript Rule', 'JavaScript Step', 'XSLT Step'].includes(c.label))) {
+for (const c of CASES.filter(c => c.label === 'JavaScript Step')) {
     test(`${c.label} (${c.kind}) round-trips its element`, async ({ page }) => {
         const id = `rt-el-${c.label.toLowerCase().replace(/\s+/g, '-')}`;
         const channel = channelWithSourceElement(id, c.kind, c.class, c.element());

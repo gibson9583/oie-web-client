@@ -5,28 +5,29 @@ import { makeChannel } from '../../e2e/connector-fixtures.js';
 import { DEFAULT_FIXTURES } from '../../e2e/fixtures.js';
 import type { EngineRequest } from '../engine.js';
 import { mountApp } from '../components/app.jsx';
+import { press } from '../components/editor-controls.js';
 
 const button = (name: string) => within(screen.getByRole('main')).getByRole('button', { name });
 async function close(dialog: HTMLElement) {
-    fireEvent.click(within(dialog).getAllByRole('button', { name: /Close|OK/ }).at(-1)!);
+    await press(within(dialog).getAllByRole('button', { name: /Close|OK/ }).at(-1)!);
     await waitFor(() => expect(dialog.isConnected).toBe(false));
 }
 
 async function edit(description?: string) {
-    fireEvent.change(await screen.findByPlaceholderText('My Channel'), { target: { value: 'Recovery channel' } });
+    fireEvent.change(await screen.findByPlaceholderText('My Channel'), { target: { value: description ? 'Lost receipt' : 'Recovery channel' } });
     if (description) fireEvent.change(screen.getByLabelText('Description'), { target: { value: description } });
-    fireEvent.click(button('Next'));
-    fireEvent.click((await screen.findAllByRole('checkbox'))[0]);
+    await press(button('Next'));
+    await press((await screen.findAllByRole('checkbox'))[0]);
     if (!description) {
         const tab = screen.getByRole('tab', { name: 'Deploy/Start Dependencies' });
         fireEvent.mouseDown(tab, { button: 0 });
-        fireEvent.click(tab);
-        fireEvent.click(screen.getAllByRole('button', { name: 'Add channel' })[0]);
+        await press(tab);
+        await press(screen.getAllByRole('button', { name: 'Add channel' })[0]);
         const picker = within(await screen.findByRole('dialog', { name: 'Add channels' }));
-        fireEvent.click(picker.getByText('Prerequisite'));
-        fireEvent.click(picker.getByRole('button', { name: /^Add/ }));
+        await press(picker.getByRole('checkbox', { name: 'Prerequisite' }));
+        await press(picker.getByRole('button', { name: /^Add/ }));
     }
-    for (let step = 0; step < 5; step++) fireEvent.click(button('Next'));
+    for (let step = 0; step < 5; step++) await press(button('Next'));
 }
 
 async function checkLibraries(request: EngineRequest, id: string) {
@@ -61,6 +62,7 @@ async function checkLibraries(request: EngineRequest, id: string) {
 const receipt = { codeTemplateLibrarySaveResult: { librariesSuccess: true, overrideNeeded: false } };
 for (const [fresh, failure, refusal] of [
     [true, 'library', false], [true, 'deployment', false], [false, 'channel', false], [false, 'graph', false],
+    [true, 'channel', false], [true, 'graph', false], [false, 'library', false], [false, 'deployment', false],
     [true, 'library', true], [false, 'graph', true],
 ] as const) {
     const outcome = refusal ? 'refusal' : 'failure';
@@ -113,7 +115,7 @@ for (const [fresh, failure, refusal] of [
             'POST /channels/*/_deploy': () => attempt('deployment', () => ''),
         } });
         await edit();
-        fireEvent.click(button(fresh ? 'Create & Deploy' : 'Save & Deploy'));
+        await press(button(fresh ? 'Create & Deploy' : 'Save & Deploy'));
         const error = await screen.findByRole('dialog', { name: failure === 'deployment' ? 'Channel Deployment Failed' : 'Error' });
         const message = !refusal ? `synthetic ${failure} failure`
             : failure === 'graph' ? 'did not persist the selected dependency changes' : 'library changes were not confirmed';
@@ -125,8 +127,13 @@ for (const [fresh, failure, refusal] of [
         const stages = ['channel', 'library', 'graph', 'deployment'];
         const index = stages.indexOf(failure);
         expect(attempts).toEqual(stages.slice(0, index + 1));
-        fireEvent.click(button(failure === 'deployment' ? 'Retry Deploy' : 'Save & Deploy'));
+        if (fresh && failure === 'channel') {
+            await press(button('Create & Deploy'));
+            const prompt = await screen.findByRole('dialog', { name: 'Creation Outcome Unknown' });
+            await press(within(prompt).getByRole('button', { name: 'Retry Creation' }));
+        } else await press(button(failure === 'deployment' ? 'Retry Deploy' : 'Save & Deploy'));
         await waitFor(() => expect(location.pathname).toBe('/dashboard'));
+        await screen.findByText('Demo Started');
         expect(accepted).toEqual(stages);
         expect(attempts).toEqual([...stages.slice(0, index + 1), ...stages.slice(index)]);
         expect(graph).toEqual([{ dependentId: channel.id, dependencyId: 'root' }]);
@@ -145,7 +152,7 @@ function singleton(value: any): any {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, singleton(v)]));
 }
 
-for (const description of ['Recovery description', '123', 'false', '1.0']) {
+for (const description of ['Recovery description', '123', 'false', '1.0', 'null']) {
     test(`F08: a lost creation response with default metadata columns and description ${JSON.stringify(description)} resumes pending libraries without another create`, async () => {
         let channel: any = null;
         const writes: EngineRequest[] = [], libraryWrites: EngineRequest[] = [];
@@ -166,10 +173,11 @@ for (const description of ['Recovery description', '123', 'false', '1.0']) {
         await edit(description);
         const create = button('Create Channel');
         try {
+            expect(create.matches(':disabled, [aria-disabled=true]')).toBe(false);
             act(() => { create.click(); create.click(); });
             await waitFor(() => expect(writes).toHaveLength(1));
             expect(document.querySelector<HTMLElement>('.content-row')?.inert).toBe(true);
-            expect(channel.description).toBe(description);
+            expect(channel).toMatchObject({ name: 'Lost receipt', description });
         } finally {
             release();
         }
@@ -180,7 +188,7 @@ for (const description of ['Recovery description', '123', 'false', '1.0']) {
         if (description === '1.0') {
             // Same receipt stamp but a different Java String belongs to a different write.
             channel.description = '1';
-            fireEvent.click(button('Create Channel'));
+            await press(button('Create Channel'));
             const mismatch = await screen.findByRole('dialog', { name: 'Error' });
             expect(mismatch.textContent).toContain('interrupted creation could not be verified');
             expect(writes).toHaveLength(1);
@@ -188,8 +196,9 @@ for (const description of ['Recovery description', '123', 'false', '1.0']) {
             await close(mismatch);
             channel.description = description;
         }
-        fireEvent.click(button('Create Channel'));
+        await press(button('Create Channel'));
         await waitFor(() => expect(location.pathname).toBe('/channels'));
+        await screen.findByText('Demo Started');
         expect(writes.map(r => r.method())).toEqual(['POST']);
         expect(libraryWrites).toHaveLength(1);
         await checkLibraries(libraryWrites[0], channel.id);

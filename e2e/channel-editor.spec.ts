@@ -1,7 +1,6 @@
 import { test, expect } from './base.js';
 import type { Page } from '@playwright/test';
 import { mockEngine } from './mock.js';
-import { CASES as CONNECTOR_CASES, makeChannel } from './connector-fixtures.js';
 import {
     CHANNEL_FIXTURES, CHANNEL_ID, CUSTOM_RESPONSE_RULE, FULL_CHANNEL, customResponseChannel, customResponseFixtures,
 } from './channel-editor-fixture.js';
@@ -113,49 +112,6 @@ test.describe('Channel editor', () => {
         expect(tags).toHaveLength(1);
         expect(tags[0].name).toBe('prod');
         expect(tags[0].channelIds.string).toContain(CHANNEL_ID);
-    });
-
-    // Importing a connector of the SAME transport must rebind the settings panel.
-    // The transport doesn't change, so nothing remounts unless the panel host also
-    // keys off the properties object — regressed, the panel keeps showing the
-    // pre-import values and edits write to a detached object (lost on save).
-    test('same-transport Import Connector adds a destination and rebinds the settings panel', async ({ page }) => {
-        const ID = 'tcp-rebind';
-        const tcp = CONNECTOR_CASES.find((c) => c.name === 'TCP Sender');
-        const channel = makeChannel(ID, { destination: { transportName: 'TCP Sender', properties: tcp!.properties() } });
-        await mockEngine(page, { [`GET /channels/${ID}`]: { channel } });
-        let putBody: any = null;
-        await page.route((url) => url.pathname === `/api/channels/${ID}`, async (route) => {
-            const req = route.request();
-            if (req.method() === 'PUT') { putBody = req.postData(); return route.fulfill({ status: 200, contentType: 'text/plain', body: 'true' }); }
-            return route.fallback();
-        });
-
-        await page.goto(`/channels/${ID}/edit`);
-        await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
-        await expect(page.locator('[data-fkey="remoteAddress"]')).toHaveValue('127.0.0.1');
-
-        // Import a TCP Sender export (same transport, different values).
-        const imported = { connector: { transportName: 'TCP Sender', mode: 'DESTINATION',
-            properties: { ...tcp!.properties(), remoteAddress: '10.9.9.9', remotePort: '9999' } } };
-        const chooser = page.waitForEvent('filechooser');
-        await page.getByRole('button', { name: 'Import Connector', exact: true }).click();
-        await (await chooser).setFiles({ name: 'conn.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(imported)) });
-
-        // The panel rebinds to the newly appended destination despite the unchanged transport.
-        await expect(page.locator('[data-fkey="remoteAddress"]')).toHaveValue('10.9.9.9');
-
-        // Edits after the import reach the live object — both survive the save.
-        await page.locator('[data-fkey="remotePort"]').fill('7777');
-        await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
-        await expect.poll(() => putBody, { timeout: 8000 }).not.toBeNull();
-        const destinations = JSON.parse(putBody).channel.destinationConnectors.connector;
-        expect(destinations).toHaveLength(2);
-        expect(destinations[0].properties).toEqual(tcp!.properties());
-        expect(destinations[1].metaDataId).toBe(2);
-        const sent = destinations[1].properties;
-        expect(sent.remoteAddress).toBe('10.9.9.9');
-        expect(sent.remotePort).toBe('7777');
     });
 
     test('Source Response preserves escaped JavaScript keys through selection, save and reload', async ({ page }) => {
@@ -316,30 +272,6 @@ test.describe('Channel editor', () => {
         await expect(responseSelect(page)).toHaveValue('unsavedRuleAck');
         expect(Object.values(requests[1].list).flat().map((element: any) => element.responseKey))
             .toContain('unsavedRuleAck');
-    });
-
-    test('Source Response keeps local choices available after a custom lookup failure and retries', async ({ page }) => {
-        const channel = customResponseChannel();
-        channel.postprocessingScript = "responseMap.put('localAck', 'x');";
-        let attempts = 0;
-        await mockEngine(page, {
-            ...CHANNEL_FIXTURES,
-            [`GET /channels/${CHANNEL_ID}`]: { channel },
-            ...customResponseFixtures(() => ++attempts === 1
-                ? { __status: 503, body: { error: 'Response discovery unavailable' } }
-                : { responseVariables: ['customAck'] }),
-        });
-        await page.goto(`/channels/${CHANNEL_ID}/edit`);
-        await page.getByRole('tab', { name: 'Source', exact: true }).click();
-        const error = page.getByRole('status').filter({ hasText: 'Custom response variables could not be loaded.' });
-        await expect(error).toBeVisible();
-        await responseSelect(page).selectOption('localAck');
-        await expect(responseSelect(page)).toHaveValue('localAck');
-        await page.getByRole('button', { name: 'Retry', exact: true }).click();
-        await expect(responseSelect(page).locator('option[value="customAck"]')).toHaveCount(1);
-        await expect(error).toHaveCount(0);
-        await expect(responseSelect(page)).toHaveValue('localAck');
-        expect(attempts).toBe(2);
     });
 
 });

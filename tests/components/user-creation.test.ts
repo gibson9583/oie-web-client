@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import { expect, test } from 'vitest';
-import { screen, within } from '@testing-library/react';
+import { expect, onTestFinished, test } from 'vitest';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import type { EngineRequest } from '../engine.js';
 import { mountApp } from './app.jsx';
 import { action, bundled, choose, dialog, fill, gate, visible } from './admin-actions.js';
 
-async function newUser(fixtures: Record<string, unknown>) {
+async function openForm(fixtures: Record<string, unknown>) {
     await mountApp('/users', { plugins: bundled, fixtures });
     await action('New User');
     const form = await dialog('New User');
@@ -13,10 +13,37 @@ async function newUser(fixtures: Record<string, unknown>) {
     const passwords = form.querySelectorAll<HTMLInputElement>('input[type=password]');
     fill(passwords[0], 'SyntheticPassw0rd!');
     fill(passwords[1], 'SyntheticPassw0rd!');
+    return form;
+}
+
+async function newUser(fixtures: Record<string, unknown>) {
+    const form = await openForm(fixtures);
     await choose('New User', 'Create');
     await choose('Error', 'Close');
     return form;
 }
+
+test('F17: duplicate clicks submit one create and an unknown outcome cannot be retried', async () => {
+    const pending = gate();
+    onTestFinished(pending.release);
+    let creates = 0, passwords = 0;
+    const form = await openForm({
+        'POST /users/_checkPassword': '',
+        'POST /users': async () => { creates++; await pending.promise; throw new TypeError('Failed to fetch'); },
+        'PUT /users/*/password': () => { passwords++; return ''; },
+    });
+    const create = within(form).getByRole('button', { name: 'Create' });
+    expect(create.matches(':disabled, [aria-disabled=true]')).toBe(false);
+    act(() => { create.click(); create.click(); });
+    await waitFor(() => expect(creates).toBe(1));
+    expect(within(form).getByRole<HTMLButtonElement>('button', { name: 'Saving…' }).disabled).toBe(true);
+    await pending.finish();
+    await choose('Error', 'Close');
+    expect((await within(form).findByRole('status')).textContent).toContain('could not be confirmed');
+    expect(within(form).getByRole<HTMLButtonElement>('button', { name: 'Outcome Unknown' }).disabled).toBe(true);
+    expect(creates).toBe(1);
+    expect(passwords).toBe(0);
+});
 
 test('F17: resume after password request failure without creating again', async () => {
     let creates = 0, passwords = 0;

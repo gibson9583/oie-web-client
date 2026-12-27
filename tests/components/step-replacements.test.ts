@@ -10,15 +10,14 @@ import type { EngineRequest } from '../engine.js';
 const PAIR = 'org.apache.commons.lang3.tuple.ImmutablePair';
 const pair = (left: string, right: string) => ({ left: { '@class': 'string', $: left }, right: { '@class': 'string', $: right } });
 
-const type = 'messagebuilder.MessageBuilderStep';
-test(`${type} singleton replacements survive a failed save and preview after retry`, async () => {
+test.each(['messagebuilder.MessageBuilderStep', 'mapper.MapperStep'])('%s singleton replacements survive a failed save and preview after retry', async type => {
     const id = 'replacement-retry';
     const className = `com.mirth.connect.plugins.${type}`;
     let channel = makeChannel(id);
     const singleton = { [PAIR]: pair('"^s3://"', '"/SharedData/"') };
     channel.sourceConnector.transformer.elements = { [className]: {
         '@version': '4.6.0', name: 'Singleton', sequenceNumber: 0, enabled: true,
-        messageSegment: "tmp['folder']",
+        ...(type.startsWith('mapper') ? { variable: 'folder', scope: 'CHANNEL' } : { messageSegment: "tmp['folder']" }),
         mapping: "'s3://sample'", defaultValue: '', replacements: singleton
     } };
     const attempts: any[] = [];

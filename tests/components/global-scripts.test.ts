@@ -2,10 +2,12 @@
 import { expect, test, vi } from 'vitest';
 import { act, fireEvent, isInaccessible, screen, waitFor, within } from '@testing-library/react';
 import type { Platform } from '@oie/web-shell';
+import { DEFAULT_FIXTURES } from '../../e2e/fixtures.js';
 import { DEFAULT_SCRIPTS_XML, SCRIPT_KEYS, xmlScripts } from '../../e2e/global-scripts-fixtures.js';
 import type { EngineRequest } from '../engine.js';
 import { gate } from '../extract/gate.js';
 import { mountApp } from './app.jsx';
+import { press } from './editor-controls.js';
 import { chooseFile } from './import-file.js';
 import { pendingPicker, pendingRead } from './pending-file.js';
 
@@ -46,15 +48,14 @@ async function loaded() {
 async function selectTab(key: string) {
     const tab = await screen.findByRole('tab', { name: key });
     fireEvent.mouseDown(tab, { button: 0 });
-    fireEvent.click(tab);
+    await press(tab);
     await waitFor(() => expect(tab.getAttribute('aria-selected')).toBe('true'));
     return editors()[SCRIPT_KEYS.indexOf(key)];
 }
 
 async function click(name: string, root = document.body) {
     const button = (await within(root).findAllByRole('button', { name })).at(-1)!;
-    expect(button.matches(':disabled')).toBe(false);
-    await act(async () => { fireEvent.click(button); });
+    await press(button);
 }
 
 function edit(editor: HTMLTextAreaElement, value: string) {
@@ -63,7 +64,7 @@ function edit(editor: HTMLTextAreaElement, value: string) {
     fireEvent.input(editor, { target: { value } });
 }
 
-for (const key of SCRIPT_KEYS.slice(1)) {
+for (const key of SCRIPT_KEYS) {
     test(`Global Scripts rejects an invalid ${key} body before save and preserves it for correction`, async () => {
         const { writes, validations } = await scripts({
             'POST /javascript/_validate': (request: EngineRequest) => ({
@@ -283,4 +284,55 @@ test('Global Scripts ignores an export file picker completed after forced sessio
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(reads()).toHaveLength(1);
     expect(document.querySelector('.shell')).toBeNull();
+});
+
+test('F04: failed or malformed loads keep editors unavailable until a successful retry', async () => {
+    let reads = 0;
+    const { writes } = await scripts({
+        'GET /server/globalScripts': () => ++reads === 1
+            ? { __status: 503, body: { message: 'scripts unavailable' } }
+            : reads === 2 ? { unexpected: 'invalid map' } : DEFAULT_FIXTURES['GET /server/globalScripts'],
+    });
+    for (let attempt = 1; attempt <= 2; attempt++) {
+        await click('Close', await dialog('Error'));
+        expect(editors()).toHaveLength(0);
+        expect(screen.queryByRole('button', { name: 'Save Scripts' })).toBeNull();
+        expect(writes()).toHaveLength(0);
+        await click('Retry');
+    }
+    edit(await loaded(), '// loaded and edited\nreturn;');
+    await click('Save Scripts');
+    expect(writes()).toHaveLength(1);
+    expect(preventsClose()).toBe(false);
+});
+
+test('Global Scripts import stages Swing drafts and preserves later edits until an explicit save', async () => {
+    const { reads, writes } = await scripts({ 'GET /server/globalScripts': DEFAULT_SCRIPTS_XML });
+    await loaded();
+    edit(await selectTab('Preprocessor'), '// keep this unsupplied draft\nreturn message;');
+    await chooseScripts(xmlScripts({ Deploy: '', Shutdown: '// com.webreach.mirth\nreturn;' }));
+    const confirm = await dialog('Import Scripts');
+    expect(confirm.textContent).toContain('Save Scripts applies the changes to the server');
+    await click('Import', confirm);
+    expect(content().hasAttribute('inert')).toBe(false);
+    expect((await selectTab('Deploy')).value).toBe('');
+    expect((await selectTab('Undeploy')).value).toBe('// com.mirth.connect\nreturn;');
+    expect((await selectTab('Preprocessor')).value).toBe('// keep this unsupplied draft\nreturn message;');
+    expect(writes()).toHaveLength(0);
+    expect(reads()).toHaveLength(1);
+    expect(preventsClose()).toBe(true);
+    edit(await selectTab('Deploy'), '// later edit\nreturn;');
+    await click('Dashboard');
+    await click('Cancel', await dialog('Unsaved Changes'));
+    expect(editors()[0].value).toBe('// later edit\nreturn;');
+    expect(writes()).toHaveLength(0);
+    await click('Save Scripts');
+    expect(writes()).toEqual([{ map: { entry: [
+        { string: ['Deploy', '// later edit\nreturn;'] },
+        { string: ['Undeploy', '// com.mirth.connect\nreturn;'] },
+        { string: ['Preprocessor', '// keep this unsupplied draft\nreturn message;'] },
+        { string: ['Postprocessor', 'return;'] },
+    ] } }]);
+    expect(reads()).toHaveLength(1);
+    expect(preventsClose()).toBe(false);
 });

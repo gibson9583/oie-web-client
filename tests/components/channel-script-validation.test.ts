@@ -9,6 +9,7 @@ import { makeChannel } from '../../e2e/connector-fixtures.js';
 import type { EngineRequest } from '../engine.js';
 import { gate } from '../extract/gate.js';
 import { mountApp } from './app.jsx';
+import { press, tab } from './editor-controls.js';
 
 const compilerError = 'Unknown error occurred during validation.';
 const orderedChannel = (id: string, enabled: boolean) => channelFixture(id, enabled, 1);
@@ -43,15 +44,14 @@ afterEach(async () => {
 
 async function click(name: string, root = document.body) {
     const target = await button(name, root);
-    expect(target.disabled).toBe(false);
-    await act(async () => { fireEvent.click(target); });
+    await press(target);
 }
 
 async function dismissFeedback(name: string, ...messages: string[]) {
     const modal = await dialog(name);
     for (const message of messages) expect(modal.textContent).toContain(message);
     const close = within(modal).getAllByRole('button', { name: 'Close' }).at(-1)!;
-    await act(async () => { fireEvent.click(close); });
+    await press(close);
 }
 
 async function warning(message: string) {
@@ -74,7 +74,7 @@ async function idle() {
 }
 
 function setChecked(input: HTMLInputElement, checked: boolean) {
-    expect(input.disabled).toBe(false);
+    expect(input.matches(':disabled, [aria-disabled=true]')).toBe(false);
     if (input.checked !== checked) fireEvent.click(input);
     expect(input.checked).toBe(checked);
 }
@@ -126,9 +126,7 @@ async function dismissDeployBlock(editor: { deploys: number }) {
 }
 
 async function editDeployScript(script: string) {
-    const tab = await screen.findByRole('tab', { name: 'Scripts' });
-    fireEvent.mouseDown(tab, { button: 0 });
-    fireEvent.click(tab);
+    await tab('Scripts');
     fireEvent.input(document.querySelector('textarea.ce-area')!, { target: { value: script } });
 }
 
@@ -162,7 +160,7 @@ async function openWizardChannelOptions() {
     return enabledCheckbox('Channel enabled');
 }
 
-test('guided checks all four lifecycle scripts and saves an invalid channel disabled without deploying', async () => {
+test.each(['edit', 'guided'])('%s checks all four lifecycle scripts and saves an invalid channel disabled without deploying', async surface => {
     const channel = makeChannel('scripts');
     channel.deployScript = invalidScript;
     channel.undeployScript = '// undeploy';
@@ -174,13 +172,35 @@ test('guided checks all four lifecycle scripts and saves an invalid channel disa
             validated.push(String(request.postData() ?? ''));
             return validate(request);
         }
-    }, 'guided');
+    }, surface);
     rename('Scripts draft');
-    await click('Save & Deploy');
+    if (surface === 'guided') await click('Save & Deploy');
+    else await deployChannel('Save and Deploy');
     await dismissFeedback('Warning', 'Channel saved disabled', `Deploy script: ${syntaxError}`);
     expect(editor.enabledWrites).toEqual([false]);
+    if (surface === 'edit') expect(enabledCheckbox().checked).toBe(false);
     expect(validated.sort()).toEqual([invalidScript, '// undeploy', channel.preprocessingScript, '// postprocess'].sort());
     expect(editor.deploys).toBe(0);
+});
+
+test('a lost invalid-save receipt clears Enable even after correcting the script', async () => {
+    const editor = editorFixture(channelFixture('lost', false));
+    editor.channel.deployScript = invalidScript;
+    await openEditor(editor, {
+        'POST /javascript/_validate': validate,
+        'PUT /channels/lost': (request: EngineRequest) => {
+            editor.save(request);
+            return editor.enabledWrites.length === 1 ? failure(502, 'Save receipt lost') : true;
+        },
+    });
+    setChecked(enabledCheckbox(), true);
+    await click('Save Changes');
+    await dismissFeedback('Error', 'Save receipt lost');
+    expect(enabledCheckbox().checked).toBe(false);
+    await editDeployScript('return;');
+    await deployChannel('Save and Deploy');
+    await dismissDeployBlock(editor);
+    expect(editor.enabledWrites).toEqual([false, false]);
 });
 
 test('Save and Enable work without the optional validator plugin', async () => {

@@ -8,6 +8,7 @@ import { fixtureXml } from '../../e2e/mock.js';
 import type { EngineRequest } from '../engine.js';
 import { gate } from '../extract/gate.js';
 import { mountApp } from './app.jsx';
+import { press } from './editor-controls.js';
 import { click, dialog, dismiss, fill, visible } from './message-actions.js';
 
 const view = () => document.querySelector<HTMLElement>('.view-body')!;
@@ -208,7 +209,7 @@ async function clone(source: unknown, overrides = {}) {
         ...overrides,
     });
     await loaded();
-    fireEvent.click(name('Demo Started')!);
+    await press(name('Demo Started')!);
     await click('Clone Channel');
     return writes;
 }
@@ -267,4 +268,35 @@ test('Clone cannot write after logout while its fresh source request is pending'
         expect(screen.queryByRole('dialog')).toBeNull();
         screen.getByRole('button', { name: 'Sign in' });
     } finally { held.release(); }
+});
+
+test('Clone reads the current source and opens an independent draft until Save', async () => {
+    const held = gate();
+    const source = makeChannel('c-started');
+    Object.assign(source, { name: 'Renamed by another administrator', description: 'Current engine description', revision: 9 });
+    let reads = 0;
+    const writes = await clone(async () => { reads++; await held.hold(); return { channel: source }; });
+    try {
+        await held.started;
+        expect(reads).toBe(1);
+        expect(writes).toHaveLength(0);
+    } finally { await act(async () => held.release()); }
+    const prompt = await dialog('Clone Channel');
+    const input = within(prompt).getByRole<HTMLInputElement>('textbox');
+    expect(input.value).toBe(source.name);
+    fill(input, 'Reviewed channel');
+    await click('OK', prompt);
+    await screen.findByRole('button', { name: 'Save Changes' });
+    expect(location.pathname + location.search).toMatch(/\/channels\/[\da-f-]{36}\/edit\?new=1$/);
+    const id = location.pathname.split('/')[2];
+    expect(document.querySelector<HTMLInputElement>('.view-body input')?.value).toBe('Reviewed channel');
+    expect(writes).toHaveLength(0);
+    await click('Save Changes');
+    await visible('Saved Reviewed channel');
+    expect(writes).toHaveLength(1);
+    expect(writes[0].postDataJSON().channel).toMatchObject({
+        id, name: 'Reviewed channel', description: 'Current engine description', revision: 0,
+        preprocessingScript: source.preprocessingScript,
+    });
+    expect(location.pathname + location.search).toBe(`/channels/${id}/edit?new=1`);
 });

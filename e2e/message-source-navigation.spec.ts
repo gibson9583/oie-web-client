@@ -236,28 +236,6 @@ test('a delayed navigation count cannot replace a newer ordinary search', async 
     }
 });
 
-test('a count failure is visible and an ordinary search can recover', async ({ page }) => {
-    const rows = [message(UPSTREAM, '42'), message(UPSTREAM, '43')];
-    let attempts = 0;
-    const { searches, details } = await setup(page, rows, {
-        [`GET /channels/${UPSTREAM}/messages/count`]: (request: Request) => {
-            if (++attempts === 1) return { __status: 403, body: { error: 'count unavailable' } };
-            return { long: matchingMessages(rows, request).length };
-        },
-    });
-    await page.goto(`/messages/${UPSTREAM}?messageId=42`);
-    const error = page.getByRole('dialog', { name: 'Error', exact: true });
-    await expect(error).toContainText('count unavailable');
-    expect(details).toHaveLength(0);
-    expect(searches).toHaveLength(0);
-    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
-    await page.getByRole('button', { name: 'Search', exact: true }).click();
-    await expect(page.getByRole('cell', { name: '43', exact: true })).toBeVisible();
-    await expect(page.locator('table.msg-table tr.selected')).toHaveCount(0);
-    expectPageSearch(searches.at(-1)!, UPSTREAM, '43');
-    await expect(page).toHaveURL(new RegExp(`/messages/${UPSTREAM}$`));
-});
-
 test('result operations use the normal channel filter and cannot navigate after leaving', async ({ page }) => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });

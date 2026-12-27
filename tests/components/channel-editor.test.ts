@@ -4,6 +4,8 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import {
     CHANNEL_FIXTURES, CHANNEL_ID, CUSTOM_RESPONSE_RULE, FULL_CHANNEL, customResponseChannel, customResponseFixtures,
 } from '../../e2e/channel-editor-fixture.js';
+import { CASES, makeChannel } from '../../e2e/connector-fixtures.js';
+import { editor } from './connector-panel.js';
 import type { EngineRequest } from '../engine.js';
 import { gate } from '../extract/gate.js';
 import { disposeApp, mountApp } from './app.jsx';
@@ -52,6 +54,45 @@ async function settle(pending: ReturnType<typeof gate>) {
 }
 
 describe('Channel editor', () => {
+    test('same-transport Import Connector adds a destination and rebinds the settings panel', async () => {
+        const tcp = CASES.find(c => c.name === 'TCP Sender')!;
+        const { save } = await editor(makeChannel('tcp-rebind', {
+            destination: { transportName: tcp.name, properties: tcp.properties() },
+        }));
+        await tab('Destinations');
+        const address = () => visibleField('[data-fkey="remoteAddress"]');
+        expect((await address()).value).toBe('127.0.0.1');
+        const imported = { connector: { transportName: tcp.name, mode: 'DESTINATION',
+            properties: { ...tcp.properties(), remoteAddress: '10.9.9.9', remotePort: '9999' } } };
+        await chooseFile('Import Connector', JSON.stringify(imported), 'conn.json');
+        await waitFor(async () => expect((await address()).value).toBe('10.9.9.9'));
+        change(await visibleField('[data-fkey="remotePort"]'), '7777');
+        const destinations = (await save()).destinationConnectors.connector;
+        expect(destinations).toHaveLength(2);
+        expect(destinations[0].properties).toEqual(tcp.properties());
+        expect(destinations[1].metaDataId).toBe(2);
+        expect(destinations[1].properties).toMatchObject({ remoteAddress: '10.9.9.9', remotePort: '7777' });
+    });
+
+    test('Source Response keeps local choices available after a custom lookup failure and retries', async () => {
+        const channel = customResponseChannel();
+        channel.postprocessingScript = "responseMap.put('localAck', 'x');";
+        let attempts = 0;
+        await open('edit', channel, customResponseFixtures(() => ++attempts === 1
+            ? { __status: 503, body: { error: 'Response discovery unavailable' } }
+            : { responseVariables: ['customAck'] }));
+        await tab('Source');
+        const error = /Custom response variables could not be loaded\./;
+        expect((await shown(error)).closest('[role=status]')).not.toBeNull();
+        change(await responseSelect(), 'localAck');
+        expect((await responseSelect()).value).toBe('localAck');
+        await click('Retry');
+        await waitFor(async () => expect((await responseSelect()).querySelectorAll('option[value="customAck"]')).toHaveLength(1));
+        expect(screen.queryByText(error)).toBeNull();
+        expect((await responseSelect()).value).toBe('localAck');
+        expect(attempts).toBe(2);
+    });
+
     test('renders the channel editor with all four setup tabs', async () => {
         await open();
         await screen.findByRole('tab', { name: 'Summary' });

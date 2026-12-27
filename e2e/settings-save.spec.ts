@@ -246,27 +246,6 @@ test('Resources Refresh preserves edits on No or close and restores the saved ro
     await page.getByRole('dialog', { name: 'Select an Option' }).getByRole('button', { name: 'No' }).click();
 });
 
-test('Resources Refresh clears Save on confirmed discard even if the read fails, then allows retry', async ({ page }) => {
-    let reads = 0;
-    await mockEngine(page, {
-        'GET /server/resources': () => ++reads === 2 ? { __status: 503 } : fixtures['GET /server/resources'],
-    });
-    await page.goto('/settings?tab=Resources');
-    await page.getByRole('cell', { name: 'Default Resource' }).click();
-    const recursion = page.getByRole('checkbox', { name: 'Include All Subdirectories' });
-    const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
-    await recursion.uncheck();
-    await refresh.click();
-    await page.getByRole('dialog', { name: 'Warning' }).getByRole('button', { name: 'Yes' }).click();
-    const error = page.getByRole('dialog', { name: 'Error' });
-    await expect(error).toContainText('Error loading resources:');
-    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
-    await expect(recursion).not.toBeChecked();
-    await refresh.click();
-    await expect(recursion).toBeChecked();
-    expect(reads).toBe(3);
-});
-
 for (const [index, column] of ['Global Scripts', 'Load Parent-First'].entries()) {
     test(`Resources keeps the reload target after discarding a ${column} edit`, async ({ page }) => {
         await mockEngine(page, {

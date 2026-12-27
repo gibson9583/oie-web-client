@@ -151,27 +151,6 @@ test.describe('connection status in the status bar', () => {
         await expect(barPip(page)).toHaveClass(/\bok\b/, { timeout: 15_000 });
     });
 
-    test('an engine that stops answering is reported while the browser stays online', async ({ page }) => {
-        await mockEngine(page);
-        await page.goto('/dashboard');
-        await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
-
-        // A stopped engine: the fetch is refused, which never reaches a status code.
-        await page.route('**/api/**', (route) => route.abort('connectionrefused'));
-
-        /* Discovery rides on requests the app already makes — there is no heartbeat
-           of ours. Refresh rather than waiting on the background poll: the poll is
-           the real-world path but fires on the user's dashboard interval (20s by
-           default, and configurable), which would make this a race against a
-           preference rather than a test of the behaviour. */
-        await page.getByRole('button', { name: 'Refresh' }).first().click();
-        await expect(page.locator('.statusbar')).toContainText('Engine unreachable', { timeout: 15_000 });
-        // warn, not err: the browser is fine, so this is not the same fault as offline.
-        await expect(barPip(page)).toHaveClass(/\bwarn\b/);
-        // Retrying by hand moved here from the chip; it must still be reachable.
-        await expect(page.locator('.status-retry')).toBeVisible();
-    });
-
     test('it recovers on its own once the engine answers again', async ({ page }) => {
         await mockEngine(page);
         await page.goto('/dashboard');

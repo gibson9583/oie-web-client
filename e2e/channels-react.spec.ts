@@ -100,48 +100,6 @@ test.describe('Channels React view', () => {
         await expect.poll(() => deploys).toEqual([[visible]]);
     });
 
-    test('imports the full channels embedded in a Swing channel-group export', async ({ page }) => {
-        await gotoChannels(page);
-
-        const channelRequest = page.waitForRequest((request: any) => {
-            const url = new URL(request.url());
-            return request.method() === 'PUT' && /^\/api\/channels\/[^/]+$/.test(url.pathname);
-        });
-        const groupRequest = page.waitForRequest((request: any) => {
-            const url = new URL(request.url());
-            return request.method() === 'POST' && url.pathname === '/api/channelgroups/_bulkUpdate';
-        });
-        const chooser = page.waitForEvent('filechooser');
-        await page.getByRole('button', { name: 'Import Group', exact: true }).click();
-        await (await chooser).setFiles({
-            name: 'imported-group.xml',
-            mimeType: 'application/xml',
-            buffer: Buffer.from(`
-                <channelGroup version="4.6.0">
-                  <id>g-imported</id>
-                  <name>Imported Group</name>
-                  <revision>1</revision>
-                  <description>Swing export</description>
-                  <channels>
-                    <channel version="4.6.0">
-                      <id>c-imported</id>
-                      <name>Imported Channel</name>
-                      <revision>1</revision>
-                    </channel>
-                  </channels>
-                </channelGroup>`)
-        });
-
-        const importedChannel = await channelRequest;
-        expect(importedChannel.postData()).toContain('<id>c-imported</id>');
-        expect(importedChannel.postData()).toContain('<name>Imported Channel</name>');
-
-        const importedGroup = await groupRequest;
-        expect(importedGroup.postData()).toContain('g-imported');
-        expect(importedGroup.postData()).toContain('c-imported');
-        await expect(page.getByText('Imported 1 group(s) from imported-group.xml', { exact: true })).toBeVisible();
-    });
-
     test('channel and group backups export shared tags and libraries from one engine snapshot', async ({ page }) => {
         await page.addInitScript(() => { delete (window as any).showSaveFilePicker; });
         const tag = '<channelTag><id>tag-id</id><name>Shared</name></channelTag>';
@@ -362,33 +320,6 @@ test.describe('Channels React view', () => {
 
         expect(new URL(request.url()).searchParams.has('includeCodeTemplateLibraries')).toBe(false);
         await expect(page.getByText(/Could not check linked code template libraries\. Exporting without them\.\s+HTTP 403\. library view forbidden/)).toBeVisible();
-    });
-
-    test('channel import reports a dependency-save failure but still imports like Swing', async ({ page }) => {
-        await mockEngine(page, {
-            ...GROUPS_FIXTURE,
-            'PUT /server/channelDependencies': { __status: 500, body: { error: 'dependency write failed' } }
-        });
-        await gotoChannels(page);
-
-        const chooser = page.waitForEvent('filechooser');
-        await page.getByRole('button', { name: 'Import Channel', exact: true }).click();
-        await (await chooser).setFiles({
-            name: 'dependency-failure.xml',
-            mimeType: 'application/xml',
-            buffer: Buffer.from(`<channel version="4.6.0">
-                <id>dependency-failure</id><name>Dependency Failure</name><revision>1</revision>
-                <exportData><dependencyIds><string>upstream</string></dependencyIds></exportData>
-            </channel>`)
-        });
-
-        const error = page.getByRole('dialog', { name: 'Error' });
-        await expect(error).toContainText('dependency write failed');
-        await error.getByRole('button', { name: 'OK', exact: true }).click();
-        await expect(page).toHaveURL(/\/channels\/dependency-failure\/edit/);
-        const draft = await page.evaluate(async () => (await import(String('/core/store.js'))).getState('editingChannel'));
-        expect(draft.id).toBe('dependency-failure');
-        expect(draft.exportData).not.toHaveProperty('dependencyIds');
     });
 
     test('channel filters remove hidden selections from Deploy Channel in the task pane and row menu', async ({ page }) => {

@@ -99,7 +99,7 @@ test('channel-list network failure does not invent an HTTP status and can be ret
 });
 
 const editorRoutes = [
-    ['guided', 'guided'], ['filter', 'filter/0'], ['transformer', 'transformer/0'], ['response transformer', 'response/1'],
+    ['classic', 'edit'], ['guided', 'guided'], ['filter', 'filter/0'], ['transformer', 'transformer/0'], ['response transformer', 'response/1'],
 ];
 for (const [surface, suffix] of editorRoutes) {
     test(`${surface} channel load reports a generic 500 and can be reopened after recovery`, async () => {
@@ -115,7 +115,10 @@ for (const [surface, suffix] of editorRoutes) {
         await row();
         await disposeApp();
         await mountApp(route, { fixtures: { [`GET ${detail}`]: { channel } } });
-        if (surface === 'guided') {
+        if (surface === 'classic') {
+            await screen.findByRole('tab', { name: 'Summary' });
+            await waitFor(() => expect(document.querySelector<HTMLInputElement>('.panel input[type=text]')?.value).toBe(channel.name));
+        } else if (surface === 'guided') {
             const input = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Channel name' });
             expect(input.value).toBe(channel.name);
         } else await screen.findByRole('button', { name: 'Back to Channel' });

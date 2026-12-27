@@ -35,62 +35,16 @@ test('message import stops after cookie-change ends its initiating session', asy
     await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
-for (const partial of [false, true]) {
-    test(`message import preserves ${partial ? 'partial failure counts' : 'successful XML requests'}`, async ({ page }) => {
-        const bodies: string[] = [];
-        await mockEngine(page, { 'POST /channels/c-started/messages/_import': (request: any) => {
-            expect(request.headers()['content-type']).toContain('application/xml');
-            bodies.push(request.postData());
-            return partial && bodies.length === 1 ? { __status: 503, body: { message: 'message rejected' } } : '';
-        } });
-        await page.goto('/messages/c-started');
-        await chooseMessages(page);
-        if (partial) {
-            await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText(/Imported 1 message\(s\); 1 failed:.*message rejected/);
-        } else await expect(page.getByText('Imported 2 message(s)', { exact: true })).toBeVisible();
-        expect(bodies).toEqual(['<message><messageId>11</messageId></message>', '<message><messageId>22</messageId></message>']);
-    });
-}
-
-
-test('message server import posts the selected path and recursion flag using the Swing endpoint', async ({ page }) => {
-    const writes: { body: string | null; recursive: string | null }[] = [];
-    await mockEngine(page, { 'POST /channels/c-started/messages/_importFromPath': (request: any) => {
-        expect(request.headers()['content-type']).toContain('text/plain');
-        writes.push({ body: request.postData(), recursive: new URL(request.url()).searchParams.get('includeSubfolders') });
-        return { messageImportResult: { totalCount: 3, successCount: 2 } };
-    } });
-    await page.goto('/messages/c-started');
-    await page.getByRole('button', { name: 'Import Messages', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: 'Import Messages', exact: true });
-    await dialog.getByLabel('Import From', { exact: true }).selectOption('server');
-    await dialog.getByRole('button', { name: 'Import', exact: true }).click();
-    await expect(dialog.getByRole('alert')).toContainText('Please enter');
-    expect(writes).toHaveLength(0);
-    await dialog.getByLabel('Server File/Folder/Archive', { exact: true }).fill('/tmp/export.tar.gz');
-    await dialog.getByLabel('Include Sub-folders').uncheck();
-    await dialog.getByRole('button', { name: 'Import', exact: true }).click();
-    await expect(page.getByText('2 out of 3 message(s) have been successfully imported from /tmp/export.tar.gz.', { exact: true })).toBeVisible();
-    expect(writes).toEqual([{ body: '/tmp/export.tar.gz', recursive: 'false' }]);
-});
-
-test('local ZIP import includes nested files and preserves per-message failure counts', async ({ page }) => {
-    const { createZip } = await import('../web-administrator/client/core/zip.js');
-    const zip = createZip();
-    zip.add('root.xml', '<message><messageId>11</messageId></message>');
-    zip.add('nested/second.xml', '<message><messageId>22</messageId></message>');
-    zip.add('attachment.txt', 'not serialized message data');
-    const bytes = Buffer.from(await (await zip.blob()).arrayBuffer());
+test('message import preserves successful XML requests', async ({ page }) => {
     const bodies: string[] = [];
     await mockEngine(page, { 'POST /channels/c-started/messages/_import': (request: any) => {
-        bodies.push(request.postData()); return bodies.length === 1 ? { __status: 503, body: { message: 'rejected' } } : '';
+        expect(request.headers()['content-type']).toContain('application/xml');
+        bodies.push(request.postData());
+        return '';
     } });
     await page.goto('/messages/c-started');
-    await page.getByRole('button', { name: 'Import Messages', exact: true }).click();
-    const chooser = page.waitForEvent('filechooser');
-    await page.getByRole('dialog', { name: 'Import Messages', exact: true }).getByRole('button', { name: 'Import', exact: true }).click();
-    await (await chooser).setFiles({ name: 'messages.zip', mimeType: 'application/zip', buffer: bytes });
-    await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText('Imported 1 message(s); 1 failed');
+    await chooseMessages(page);
+    await expect(page.getByText('Imported 2 message(s)', { exact: true })).toBeVisible();
     expect(bodies).toEqual(['<message><messageId>11</messageId></message>', '<message><messageId>22</messageId></message>']);
 });
 

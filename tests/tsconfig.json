@@ -8,5 +8,5 @@
       "/connectors/*": ["../web-administrator/client/connectors/*"]
     }
   },
-  "include": ["./**/*.ts", "./**/*.tsx", "../web-administrator/client/core/vendor-modules.d.ts"]
+  "include": ["./**/*.ts", "./**/*.tsx", "../e2e/global.d.ts", "../web-administrator/client/core/vendor-modules.d.ts"]
 }

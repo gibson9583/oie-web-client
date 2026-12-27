@@ -10,7 +10,7 @@ import type { EngineRequest } from '../engine.js';
 import { gate } from '../extract/gate.js';
 import {
     acceptChannelOverwrite, at, channelWrite, channelXml, click, decision, dialog, existingGroups, fill,
-    groupXml, importedLibrary, importFile, latestChannel, library, setup, template, visible,
+    groupXml, importedLibrary, importFile, latestChannel, legacyChannel, library, setup, template, visible,
     type ChannelWrite, type Model,
 } from './channel-import.js';
 
@@ -431,4 +431,62 @@ test('a group reference preceding its channel definition does not suppress the i
     const groups = writes[0].parts.channelGroups.set.channelGroup;
     expect(groups.find((group: Model) => group.id === 'second-group').channels.channel).toEqual([{ id: 'later-channel' }]);
     expect(groups.find((group: Model) => group.id === 'first-group').channels).toBeNull();
+});
+
+test('pre-3.5 group import restores shared libraries and deployment dependencies', async () => {
+    const legacyLibrary = readFileSync(resolve(import.meta.dirname, '../../e2e/fixtures/code-template-library-3.4.2.xml'), 'utf8')
+        .replace(/<\/?list>/g, '');
+    const dependent = legacyChannel.replace('</channel>', `
+        <codeTemplateLibraries>${legacyLibrary}</codeTemplateLibraries>
+        <dependencyIds><string>legacy-peer</string></dependencyIds>
+        <dependentIds><string>c-started</string></dependentIds>
+    </channel>`);
+    const peer = legacyChannel.replace('legacy-backup', 'legacy-peer').replace('Legacy backup', 'Legacy peer')
+        .replace('</channel>', `
+            <codeTemplateLibraries>
+                <codeTemplateLibrary reference="../../../channel/codeTemplateLibraries/codeTemplateLibrary"/>
+            </codeTemplateLibraries>
+            <dependentIds><string>legacy-backup</string></dependentIds>
+        </channel>`);
+    const channels: ChannelWrite[] = [];
+    let dependencies: Model[] = [];
+    let dependencyWrites = 0;
+    const { writes } = await setup({
+        'GET /server/channelDependencies': () => ({ set: { channelDependency: dependencies } }),
+        'PUT /server/channelDependencies': (request: EngineRequest) => {
+            dependencyWrites++;
+            dependencies = request.postDataJSON().set.channelDependency;
+            return '';
+        },
+        'PUT /channels/*': (request: EngineRequest) => { channels.push(channelWrite(request)); return true; }
+    });
+    const xml = groupXml('legacy-group', 'Legacy group', dependent + peer).replace('4.6.0', '3.4.2');
+    await importFile(xml);
+    await decision('Select an Option', 'Yes');
+    const bundlePrompt = await dialog('Import Group');
+    expect(bundlePrompt.textContent).toContain('has code template library included');
+    expect(channels).toHaveLength(0);
+    await click('Yes', bundlePrompt);
+    await visible('Imported 1 group(s) from parity.xml');
+
+    expect(writes.map(write => write.path)).toEqual(['/api/codeTemplateLibraries/_bulkUpdate', '/api/channelgroups/_bulkUpdate']);
+    expect(writes[0].parts.libraries.list.codeTemplateLibrary[0].enabledChannelIds.string).toEqual(['legacy-backup', 'legacy-peer']);
+    expect(writes[0].parts.updatedCodeTemplates.list.codeTemplate).toEqual([expect.objectContaining({
+        id: '10000000-0000-4000-8000-000000000002',
+        properties: expect.objectContaining({ type: 'FUNCTION', code: 'function testFunction() {\n    return 1 < 2 && 2 > 1;\n}' })
+    })]);
+    expect(dependencies).toEqual([
+        { dependentId: 'c-started', dependencyId: 'legacy-backup' },
+        { dependentId: 'legacy-backup', dependencyId: 'legacy-peer' }
+    ]);
+    expect(dependencyWrites).toBe(1);
+    expect(channels).toHaveLength(2);
+    for (const { body } of channels) {
+        expect(body).toContain('<channel version="3.4.2">');
+        expect(body).not.toMatch(/<(?:codeTemplateLibraries|dependentIds|dependencyIds)\b/);
+    }
+    const groups = writes[1].parts.channelGroups.set.channelGroup;
+    expect(groups.find((group: Model) => group.id === 'legacy-group').channels.channel).toEqual([
+        { id: 'legacy-backup' }, { id: 'legacy-peer' }
+    ]);
 });

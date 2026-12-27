@@ -37,41 +37,6 @@ async function remount(page: Page, surface: 'route' | 'dock' | 'cards') {
 
 test.beforeEach(async ({ page }) => { await page.clock.install(); });
 
-test('a route remount preserves Clear and recovers an engine restart with reused IDs', async ({ page }) => {
-    const engine = logEngine();
-    await mockEngine(page, { 'GET /extensions/serverlog': (request: Request) => engine.read(request) });
-    await page.goto('/dashboard');
-    await expect(rows(page)).toHaveCount(2);
-    await clear(page);
-    await expect(rows(page)).toHaveText(['No server log entries yet.']);
-    await remount(page, 'route');
-    await tick(page);
-    await expect(rows(page)).toHaveText(['No server log entries yet.']);
-    // Repeated clear must not rewind the cursor or resurrect old rows.
-    await clear(page);
-    engine.entries.push(entry(12));
-    await tick(page);
-    await expect(rows(page)).toHaveCount(1);
-    await expect(rows(page)).toContainText('Server log entry 12');
-    await remount(page, 'route');
-    await expect(rows(page)).toHaveCount(1);
-    await expect(rows(page)).toContainText('Server log entry 12');
-
-    // Authentication can survive restart; its new IDs have passed our cursor.
-    engine.entries = [11, 12, 13].map(id => ({
-        ...entry(id, `Restarted entry ${id}`),
-        date: { time: 1700000010000 + id, timezone: 'UTC' }
-    }));
-    await remount(page, 'route');
-    await expect(rows(page).locator('td:last-child')).toHaveText([
-        '(test:1): Restarted entry 13', '(test:1): Restarted entry 12', '(test:1): Restarted entry 11'
-    ]);
-    engine.entries.push(entry(14, 'Live after restart'));
-    await tick(page);
-    await expect(rows(page)).toHaveCount(4);
-    await expect(rows(page).filter({ hasText: 'Live after restart' })).toHaveCount(1);
-});
-
 test('a proven restart survives a failed history read and never mixes processes', async ({ page }) => {
     const engine = logEngine();
     let failHistory = false;

@@ -655,46 +655,6 @@ test('a failed or signed-out channel list worker never publishes a partial inven
     await expect(read()).resolves.toHaveLength(64);
 });
 
-test('Clone reads the current source and opens an independent draft until Save', async ({ page }) => {
-    const held = gate();
-    const source = makeChannel('c-started');
-    Object.assign(source, { name: 'Renamed by another administrator', description: 'Current engine description', revision: 9 });
-    const writes: any[] = [];
-    let reads = 0;
-    await mockEngine(page, {
-        ...fixtures,
-        'GET /channels/c-started': async () => { reads++; await held.promise; return { channel: source }; },
-        'POST /channels': (request: Request) => { writes.push(request.postDataJSON().channel); return true; },
-    });
-    try {
-        await page.goto('/channels');
-        await loaded(page);
-        await name(page, 'Demo Started').click();
-        await page.getByRole('button', { name: 'Clone Channel', exact: true }).click();
-        await expect.poll(() => reads).toBe(1);
-        expect(writes).toHaveLength(0);
-        held.release();
-        const prompt = page.getByRole('dialog', { name: 'Clone Channel' });
-        await expect(prompt.getByRole('textbox')).toHaveValue(source.name);
-        await prompt.getByRole('textbox').fill('Reviewed channel');
-        await prompt.getByRole('button', { name: 'OK' }).click();
-        await expect(page).toHaveURL(/\/channels\/[\da-f-]{36}\/edit\?new=1$/);
-        const id = new URL(page.url()).pathname.split('/')[2];
-        const save = page.getByRole('button', { name: 'Save Changes', exact: true });
-        await expect(save).toBeEnabled();
-        await expect(page.locator('.view-body input').first()).toHaveValue('Reviewed channel');
-        expect(writes).toHaveLength(0);
-        await save.click();
-        await expect(page.getByText('Saved Reviewed channel', { exact: true })).toBeVisible();
-        expect(writes).toHaveLength(1);
-        expect(writes[0]).toMatchObject({
-            id, name: 'Reviewed channel', description: 'Current engine description', revision: 0,
-            preprocessingScript: source.preprocessingScript,
-        });
-        await expect(page).toHaveURL(`/channels/${id}/edit?new=1`);
-    } finally { held.release(); }
-});
-
 test('Clone rejects invalid and duplicate names, then allows cancel or discard without writing', async ({ page, browserName }) => {
     // On WebKit CI, the five warning dialogs consume most of the default timeout before discard.
     if (browserName === 'webkit') test.setTimeout(60_000);

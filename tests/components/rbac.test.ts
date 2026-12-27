@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 import { resolve } from 'node:path';
 import express from 'express';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
 import type { Platform } from '@oie/web-shell';
 import { act, fireEvent, isInaccessible, screen, waitFor, within } from '@testing-library/react';
 import { makeChannel } from '../../e2e/connector-fixtures.js';
 import { DEFAULT_FIXTURES } from '../../e2e/fixtures.js';
 import type { WebAdminConfig } from '../../web-administrator/server/config.js';
 import { install } from '../../web-administrator/server/plugins.js';
+import { retainedDraftFixtures } from '../../e2e/rbac-fixtures.js';
 import { mountApp } from './app.jsx';
+import { change, dirty, tab, visibleField } from './channel-controls.js';
 
 const bundled = install(express(), {
     pluginDirs: [resolve(import.meta.dirname, '../../web-administrator/plugins')],
@@ -208,12 +210,123 @@ test('a forbidden settings deep link falls back to a permitted tab', async () =>
     expect(document.querySelector('.view-error, [role=dialog]')).toBeNull();
 });
 
+function observeFailures() {
+    const errors: string[] = [];
+    const record = (event: ErrorEvent) => errors.push(event.message);
+    window.addEventListener('error', record);
+    onTestFinished(() => window.removeEventListener('error', record));
+    return errors;
+}
+
+async function renameDraft(value: string) {
+    const name = await visibleField('.view-body input[type=text]');
+    change(name, value);
+    fireEvent.blur(name);
+}
+
+async function expectDraft(value: string) {
+    await waitFor(() => expect(input()?.value).toBe(value));
+    expect(isInaccessible(input())).toBe(false);
+}
+
+async function classic(kind: string) {
+    await click(await screen.findByRole('button', { name: 'New ' + kind }));
+    return within(await screen.findByRole('dialog', { name: 'New ' + kind })).getByRole('button', { name: /^Classic editor/ });
+}
+
+test('a real new Alert classic draft rechecks create permission before mounting', async () => {
+    const errors = observeFailures();
+    const { reads, intercept } = forbidReads();
+    let denyNew = false;
+    const { store } = await mountApp('/alerts', {
+        plugins: authorization((g, t) => !denyNew || g !== 'alert' || t !== 'doNewAlert'),
+        intercept: (path, init) => denyNew ? intercept(path, init) : undefined,
+    });
+    await screen.findByText('Error Alert');
+    const trigger = await classic('Alert');
+    denyNew = true;
+    await click(trigger);
+    await expectDenied();
+    expect(reads).toEqual([]);
+    expect(store.getState('editingAlertDirty')).not.toBe(true);
+    expect(dirty()).toBe(true);
+    expect(errors).toEqual([]);
+});
+
+test('Alert classic creation and wizard handoff retain create-only access and the dirty guard', async () => {
+    const errors = observeFailures();
+    await mountApp('/alerts', { plugins: authorization((g, t) => g !== 'alert' || t !== 'doEditAlert') });
+    await screen.findByText('Error Alert');
+    await click(await classic('Alert'));
+    await renameDraft('Create-only draft');
+    await click(button('Open in Wizard'));
+    await screen.findByRole('button', { name: 'Next' });
+    await expectDraft('Create-only draft');
+    await click(button('Classic editor'));
+    await screen.findByRole('button', { name: 'Open in Wizard' });
+    await expectDraft('Create-only draft');
+    expect(dirty()).toBe(true);
+    await click(button('Dashboard'));
+    const dialog = await screen.findByRole('dialog', { name: 'Unsaved Changes' });
+    await click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await expectDraft('Create-only draft');
+    expect(dirty()).toBe(true);
+    expect(errors).toEqual([]);
+});
+
+test('a create-only channel draft returns from Transformer with its name and dirty guard', async () => {
+    const errors = observeFailures();
+    await mountApp('/channels', { plugins: authorization((g, t) => g !== 'channel' || t !== 'doEditChannel') });
+    await screen.findByText('Demo Started');
+    await click(await classic('Channel'));
+    await renameDraft('New draft Transformer');
+    await tab('Source');
+    await click(button('Edit Transformer'));
+    await click(await screen.findByRole('button', { name: 'Back to Channel' }));
+    await screen.findByRole('tab', { name: 'Source', selected: true });
+    await tab('Summary');
+    await expectDraft('New draft Transformer');
+    expect(dirty()).toBe(true);
+    const leave = async (choice: string) => {
+        await click(button('Dashboard'));
+        const dialog = await screen.findByRole('dialog', { name: 'Unsaved Changes' });
+        await click(within(dialog).getByRole('button', { name: choice }));
+    };
+    await leave('Cancel');
+    await expectDraft('New draft Transformer');
+    await leave("Don't Save");
+    expect(isInaccessible(await screen.findByText('Demo Started'))).toBe(false);
+    expect(dirty()).toBe(false);
+    expect(errors).toEqual([]);
+});
+
 for (const { family, kind, group, create, edit } of [
     { family: 'channels', kind: 'Channel', group: 'channel', create: 'doNewChannel', edit: 'doEditChannel' },
     { family: 'alerts', kind: 'Alert', group: 'alert', create: 'doNewAlert', edit: 'doEditAlert' },
 ]) {
     const deny = (task: string) => authorization((g, t) => g !== group || t !== task);
     const newItem = `New ${kind}`;
+    test(`retained dirty ${kind} resumes the same editor after denied Wizard access recovers`, async () => {
+        const errors = observeFailures();
+        let denied = false;
+        const { platform } = await mountApp(`/${family}/retained/edit`, {
+            plugins: authorization((g, t) => !denied || g !== group || t !== edit),
+            fixtures: retainedDraftFixtures,
+        });
+        await renameDraft('Resume this retained draft');
+        const open = await screen.findByRole('button', { name: 'Open in Wizard' });
+        denied = true;
+        await click(open);
+        await expectDenied();
+        denied = false;
+        await act(async () => { platform.router.navigate(`/${family}/retained/edit`); });
+        if (kind === 'Channel') await tab('Summary');
+        await expectDraft('Resume this retained draft');
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(dirty()).toBe(true);
+        expect(errors).toEqual([]);
+    });
+
     for (const id of ['new', '%6eew']) {
         test(`${kind} wizard ${id} rejects a denied create action before protected reads`, async () => {
             const { reads, intercept } = forbidReads();

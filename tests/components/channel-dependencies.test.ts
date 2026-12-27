@@ -1,23 +1,23 @@
 // @vitest-environment jsdom
 import { expect, test } from 'vitest';
-import { act, fireEvent, isInaccessible, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, isInaccessible, screen, waitFor, within } from '@testing-library/react';
 import { makeChannel } from '../../e2e/connector-fixtures.js';
 import type { EngineRequest } from '../engine.js';
 import { mountApp } from './app.jsx';
+import { press } from './editor-controls.js';
 import { readParts } from './import-file.js';
 
 const dialog = (name: string) => screen.findByRole('dialog', { name });
 
 async function click(name: string | RegExp, root = document.body) {
     const [target] = await within(root).findAllByRole('button', { name });
-    expect(target.matches(':disabled')).toBe(false);
-    await act(async () => { fireEvent.click(target); });
+    await press(target);
 }
 
 async function graphTab(root = document.body) {
     const tab = await within(root).findByRole('tab', { name: 'Deploy/Start Dependencies' });
     fireEvent.mouseDown(tab, { button: 0 });
-    fireEvent.click(tab);
+    await press(tab);
     expect(tab.getAttribute('aria-selected')).toBe('true');
 }
 
@@ -57,12 +57,41 @@ async function saveMembership(surface: string, fixtures: Record<string, unknown>
     const root = classic ? await dialog('Channel Dependencies') : document.body;
     const [box] = await within(root).findAllByRole<HTMLInputElement>('checkbox');
     expect(box.checked).toBe(false);
-    fireEvent.click(box);
+    await press(box);
     if (classic) {
         await click('OK', root);
         await click('OK', await dialog('Save Code Template Libraries'));
     } else await click('Save Changes');
 }
+
+async function conflictDuringSave(surface: string) {
+    const libraries = [shared];
+    const writes: EngineRequest[] = [];
+    await saveMembership(surface, {
+        'GET /codeTemplateLibraries': () => ({ list: { codeTemplateLibrary: libraries } }),
+        'POST /codeTemplateLibraries/_bulkUpdate': (request: EngineRequest) => {
+            writes.push(request);
+            return { result: { overrideNeeded: writes.length === 1, librariesSuccess: writes.length > 1 } };
+        },
+    });
+    const conflict = await dialog('Code Template Libraries Modified');
+    libraries.push({ ...shared, id: 'new', name: 'Added during prompt' });
+    return { writes, conflict };
+}
+
+test('F02: wizard overwrites a library conflict like Swing', async () => {
+    const { writes, conflict } = await conflictDuringSave('wizard');
+    expect(isInaccessible(conflict)).toBe(false);
+    await click('Overwrite', conflict);
+    expect(isInaccessible(await screen.findByText('Channel “RT deps” saved.', { selector: '.toast-msg' }))).toBe(false);
+    await screen.findByText('Demo Started');
+    expect(writes.map(r => new URL(r.url()).searchParams.get('override'))).toEqual(['false', 'true']);
+    const [original, retry] = await Promise.all(writes.map(readParts));
+    expect(original.libraries.list.codeTemplateLibrary).toEqual([expect.objectContaining({ id: 'shared' })]);
+    expect(retry.libraries.list.codeTemplateLibrary).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'new', name: 'Added during prompt' }),
+    ]));
+});
 
 for (const surface of ['classic', 'wizard']) {
     test(`F02: ${surface} merges memberships into current guarded libraries`, async () => {
@@ -79,6 +108,7 @@ for (const surface of ['classic', 'wizard']) {
             },
         }, true);
         await expect.poll(() => writes.length).toBe(1);
+        if (surface === 'wizard') await screen.findByText('Demo Started');
         expect(reads).toBe(2);
         expect(new URL(writes[0].url()).searchParams.get('override')).toBe('false');
         const { libraries } = await readParts(writes[0]);
@@ -89,17 +119,7 @@ for (const surface of ['classic', 'wizard']) {
     });
 
     test(`F02: ${surface} cancels a library conflict like Swing`, async () => {
-        const libraries = [shared];
-        const writes: EngineRequest[] = [];
-        await saveMembership(surface, {
-            'GET /codeTemplateLibraries': () => ({ list: { codeTemplateLibrary: libraries } }),
-            'POST /codeTemplateLibraries/_bulkUpdate': (request: EngineRequest) => {
-                writes.push(request);
-                return { result: { overrideNeeded: writes.length === 1, librariesSuccess: writes.length > 1 } };
-            },
-        });
-        const conflict = await dialog('Code Template Libraries Modified');
-        libraries.push({ ...shared, id: 'new', name: 'Added during prompt' });
+        const { writes, conflict } = await conflictDuringSave(surface);
         await click('Cancel', conflict);
         if (surface === 'classic') await dialog('Channel Dependencies');
         else await screen.findByRole('button', { name: 'Save Changes' });
@@ -111,10 +131,10 @@ for (const surface of ['classic', 'wizard']) {
     });
 }
 
-test('F02: wizard saves the core graph without Web Support and preserves fresh Swing edges', async () => {
+test.each(['classic', 'wizard'])('F02: %s saves the core graph without Web Support and preserves fresh Swing edges', async surface => {
     let reads = 0, writes = 0;
     let graph = [{ dependentId: 'other', dependencyId: 'root' }];
-    await mountApp('/channels/deps/guided', { fixtures: {
+    await mountApp(surface === 'classic' ? '/channels/deps/edit' : '/channels/deps/guided', { fixtures: {
         'GET /channels/deps': { channel: makeChannel('deps') },
         'GET /channels/idsAndNames': { map: { entry: [{ string: ['root', 'Prerequisite'] }] } },
         'GET /extensions/websupport/webplugins': { __status: 404 },
@@ -126,14 +146,30 @@ test('F02: wizard saves the core graph without Web Support and preserves fresh S
         },
         'PUT /channels/deps': true,
     } });
-    await click('Dependencies');
-    await graphTab();
-    await click('Add channel');
-    const modal = await screen.findByRole('dialog');
-    fireEvent.click(await within(modal).findByText('Prerequisite'));
-    await click(/^Add/, modal);
-    await click('Save Changes');
-    expect(isInaccessible(await screen.findByText('Channel “RT deps” saved.', { selector: '.toast-msg' }))).toBe(false);
+    if (surface === 'classic') {
+        await click('Set Dependencies');
+        const dependencies = await dialog('Channel Dependencies');
+        await graphTab(dependencies);
+        await click('Add', dependencies);
+        const add = await dialog('Add Dependency');
+        const box = await within(add).findByRole<HTMLInputElement>('checkbox', { name: 'Prerequisite' });
+        await press(box);
+        expect(box.checked).toBe(true);
+        await click('OK', add);
+        await click('OK', dependencies);
+        await click('OK', await dialog('Save Dependencies'));
+        await waitFor(() => expect(dependencies.isConnected).toBe(false));
+    } else {
+        await click('Dependencies');
+        await graphTab();
+        await click('Add channel');
+        const modal = await screen.findByRole('dialog');
+        await press(await within(modal).findByRole('checkbox', { name: 'Prerequisite' }));
+        await click(/^Add/, modal);
+        await click('Save Changes');
+        expect(isInaccessible(await screen.findByText('Channel “RT deps” saved.', { selector: '.toast-msg' }))).toBe(false);
+        await screen.findByText('Demo Started');
+    }
     expect(writes).toBe(1);
     expect(graph).toEqual([
         { dependentId: 'other', dependencyId: 'root' },

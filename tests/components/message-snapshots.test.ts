@@ -21,6 +21,38 @@ async function search(value: string) {
     await click('Search');
 }
 
+test('Remove Results still requires confirmation with the typed challenge disabled', async () => {
+    const deleted: URLSearchParams[] = [];
+    await mountApp('/messages/c-started', { fixtures: {
+        'GET /channels/idsAndNames': { map: { entry: { string: ['c-started', 'Demo Started'] } } },
+        'GET /channels/c-started/messages/maxMessageId': { long: 120 },
+        'GET /channels/c-started/messages': rows(Array.from({ length: 21 }, (_, i) => 100 + i)),
+        'GET /channels/c-started/messages/count': { long: 21 },
+        'DELETE /channels/c-started/messages': (req: EngineRequest) => { deleted.push(new URL(req.url()).searchParams); return ''; },
+    } });
+    await cell('100');
+    const { setPrefs } = await import('../../web-administrator/client/core/prefs.js');
+    act(() => setPrefs({ confirmReprocessRemove: false }));
+    await click('Remove Results');
+    const prompt = await dialog('Remove Results');
+    expect(prompt.textContent).toContain('all 21 message(s)');
+    expect(prompt.textContent).toContain('Demo Started');
+    expect(prompt.textContent).toContain('queued messages and results on other pages');
+    expect(prompt.textContent).toContain('Removing a Source message also removes all its destinations');
+    expect(prompt.textContent).toContain('channel must be stopped to remove unfinished messages');
+    await click('Cancel', prompt);
+    expect(screen.queryByRole('dialog', { name: 'Remove Results' })).toBeNull();
+    expect(deleted).toHaveLength(0);
+
+    await click('Remove Results');
+    const retry = await dialog('Remove Results');
+    expect(deleted).toHaveLength(0);
+    await click('Remove', retry);
+    expect(deleted).toHaveLength(1);
+    expect(deleted[0].get('maxMessageId')).toBe('120');
+    expect(screen.queryByRole('dialog', { name: 'Remove Results' })).toBeNull();
+});
+
 test('F05: failed search retains the displayed filter and its original message boundary for removal', async () => {
     let maximum = 12345, removed: URLSearchParams | undefined;
     const queries: URLSearchParams[] = [];
