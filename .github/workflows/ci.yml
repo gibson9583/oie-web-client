@@ -115,26 +115,26 @@ jobs:
             shardTotal: 3
           - browser: firefox
             project: firefox
-            workers: 2
+            workers: 4
             shardTotal: 3
           - browser: webkit
             project: webkit
-            workers: 2
+            workers: 4
             shardTotal: 6
           # Extra WebKit shards need their own complete matrix entries.
           - browser: webkit
             project: webkit
-            workers: 2
+            workers: 4
             shard: 4
             shardTotal: 6
           - browser: webkit
             project: webkit
-            workers: 2
+            workers: 4
             shard: 5
             shardTotal: 6
           - browser: webkit
             project: webkit
-            workers: 2
+            workers: 4
             shard: 6
             shardTotal: 6
     steps:
