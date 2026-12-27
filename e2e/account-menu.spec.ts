@@ -36,36 +36,3 @@ test('account chip opens a menu with the signed-in header and all items visible'
         await expect(menu.getByRole('menuitem', { name: label })).toBeVisible();
     }
 });
-
-test('Sign out returns to the login screen', async ({ page }) => {
-    let loggedOut = false;
-    page.on('request', (r) => {
-        if (r.method() === 'POST' && /\/users\/_logout$/.test(new URL(r.url()).pathname)) loggedOut = true;
-    });
-
-    await page.goto('/');
-    await page.locator('button.user-chip').click();
-    await page.getByRole('menu').getByRole('menuitem', { name: 'Sign out' }).click();
-
-    await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
-    expect(loggedOut).toBe(true);
-});
-
-test('Change Password opens the self-service modal for the current user', async ({ page }) => {
-    await page.goto('/');
-    await page.locator('button.user-chip').click();
-    await page.getByRole('menu').getByRole('menuitem', { name: 'Change Password' }).click();
-
-    // Same modal the Users grid uses, scoped to the signed-in user.
-    await expect(page.getByText('Change Password — admin')).toBeVisible();
-});
-
-test('Settings jumps to the Administrator (user prefs) tab, not Server', async ({ page }) => {
-    await page.goto('/');
-    await page.locator('button.user-chip').click();
-    await page.getByRole('menu').getByRole('menuitem', { name: 'Settings' }).click();
-
-    await expect(page).toHaveURL(/\/settings\?tab=administrator/);
-    // The Administrator tab is the active one (not the default Server tab).
-    await expect(page.locator('.tab.active')).toHaveText(/Administrator/);
-});

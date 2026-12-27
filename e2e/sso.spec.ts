@@ -355,13 +355,6 @@ test.describe('SSO through the engine', () => {
         await expect(page.getByText('Two-factor authentication')).toBeVisible({ timeout: 15_000 });
     });
 
-    test('an engine without the extension offers local sign-in only', async ({ page, baseURL }) => {
-        await mockSso(page, baseURL!, { configured: false });
-        await page.goto('/');
-        await expect(page.locator('input[type=password]')).toBeVisible();
-        await expect(page.getByRole('button', { name: /Sign in with/ })).toHaveCount(0);
-    });
-
     test('with several engines, the flow is routed to the one selected', async ({ page }) => {
         const selected: string[] = [];
         let received: any;

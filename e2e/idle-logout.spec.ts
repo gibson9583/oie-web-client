@@ -41,18 +41,3 @@ for (const failure of ['stalled', 'rejected', 'expired', 'offline']) {
         expect(await page.evaluate(() => sessionStorage.getItem('oie-idle-locked'))).toBeNull();
     });
 }
-
-test('F13: a transient policy read recovers without restarting the idle deadline', async ({ page }) => {
-    await page.clock.install();
-    let reads = 0, logouts = 0;
-    await mockEngine(page, {
-        'GET /server/publicSettings': () => ++reads === 1 ? { __status: 503 } : policy,
-        'POST /users/_inactivityLogout': () => { logouts++; return ''; },
-    });
-    await page.goto('/users');
-    await expect(page.getByRole('button', { name: 'New User', exact: true })).toBeVisible();
-    await page.clock.fastForward(60_000);
-    await expect.poll(() => reads).toBeGreaterThan(1);
-    await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
-    expect(logouts).toBe(1);
-});

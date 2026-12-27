@@ -2,42 +2,13 @@ import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
 import { makeChannel } from './connector-fixtures.js';
 import { DEFAULT_FIXTURES } from './fixtures.js';
+import { readbackFixture } from './wizard-readback-fixtures.js';
 
-for (const surface of ['classic', 'wizard', 'transformer']) for (const leave of [false, true]) for (const expire of [false, true]) {
-    test(`${surface} ${leave ? 'save before leaving' : 'save'} ${expire ? 'stops after idle logout during readback' : 'continues after an ordinary readback failure'}`, async ({ page }, testInfo) => {
+for (const surface of ['classic', 'wizard', 'transformer']) for (const expire of surface === 'wizard' ? [false, true] : [false]) {
+    test(`${surface} save ${expire ? 'stops after idle logout during readback' : 'continues after an ordinary readback failure'}`, async ({ page }, testInfo) => {
         await page.clock.install();
-        let channel: any = makeChannel('readback-session');
-        const libraries = structuredClone(DEFAULT_FIXTURES['GET /codeTemplateLibraries']);
-        let saved = false, held = false, libraryWrites = 0, graphWrites = 0, deploys = 0, revocations = 0;
-        let graph: any[] = [];
-        let release!: () => void;
-        const gate = new Promise<void>(resolve => { release = resolve; });
-        const events: string[] = [];
-        await mockEngine(page, {
-            'GET /server/publicSettings': { administratorAutoLogoutIntervalEnabled: true, administratorAutoLogoutIntervalField: '1' },
-            'POST /users/_inactivityLogout': () => { revocations++; events.push('revocation-request'); return { __status: 503, body: 'synthetic remote revocation failure' }; },
-            'GET /channels/readback-session': async () => {
-                if (saved && !held) {
-                    held = true;
-                    events.push('readback-held');
-                    await gate;
-                    events.push('readback-released');
-                    if (!expire) return { __status: 503, body: 'synthetic readback failure' };
-                }
-                return { channel };
-            },
-            'PUT /channels/readback-session': (req: any) => { channel = req.postDataJSON().channel; saved = true; events.push('channel-accepted'); return true; },
-            'GET /channels/idsAndNames': { map: { entry: [{ string: ['root', 'Prerequisite'] }] } },
-            'GET /codeTemplateLibraries': () => libraries,
-            'POST /codeTemplateLibraries/_bulkUpdate': () => {
-                libraryWrites++; events.push('library-written');
-                libraries.list.codeTemplateLibrary[0].enabledChannelIds = { string: [channel.id] } as any;
-                return { result: { librariesSuccess: true, overrideNeeded: false } };
-            },
-            'GET /server/channelDependencies': () => ({ set: { channelDependency: graph } }),
-            'PUT /server/channelDependencies': (req: any) => { graphWrites++; events.push('graph-written'); graph = req.postDataJSON().set.channelDependency; return ''; },
-            'POST /channels/readback-session/_deploy': () => { deploys++; events.push('deployed'); return ''; },
-        });
+        const { fixtures, count, events, release, writes } = readbackFixture(expire);
+        await mockEngine(page, fixtures);
         try {
             await page.goto('/channels/readback-session/guided');
             await page.locator('.view-body input').first().fill('Readback session boundary');
@@ -55,19 +26,16 @@ for (const surface of ['classic', 'wizard', 'transformer']) for (const leave of 
                     await page.getByRole('button', { name: /^Edit Transformer/ }).click();
                 }
             }
-            if (leave) {
-                await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
-                await page.getByRole('dialog').last().getByRole('button', { name: surface === 'wizard' ? 'Save' : 'Save Changes', exact: true }).click();
-            } else if (surface === 'wizard') {
+            if (surface === 'wizard') {
                 for (let step = 0; step < 5; step++) await page.getByRole('button', { name: 'Next', exact: true }).click();
                 await page.getByRole('main').getByRole('button', { name: 'Save & Deploy', exact: true }).click();
             } else {
                 await page.getByRole('button', { name: surface === 'transformer' ? 'Save Channel' : 'Save Changes', exact: true }).click();
             }
-            await expect.poll(() => held).toBe(true);
+            await expect.poll(() => events.includes('readback-held')).toBe(true);
             if (expire) {
                 await page.clock.fastForward(90_000);
-                await expect.poll(() => revocations).toBe(1);
+                await expect.poll(() => count('revocation-request')).toBe(1);
                 await expect(page.locator('.shell')).toHaveCount(0);
                 await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
                 events.push('login-visible');
@@ -77,20 +45,20 @@ for (const surface of ['classic', 'wizard', 'transformer']) for (const leave of 
             if (expire) {
                 // Let the rejected response and the callers' async continuations finish.
                 await page.waitForTimeout(500);
-                expect({ libraryWrites, graphWrites, deploys }, JSON.stringify(events)).toEqual({ libraryWrites: 0, graphWrites: 0, deploys: 0 });
+                expect(writes(), JSON.stringify(events)).toEqual({ libraryWrites: 0, graphWrites: 0, deploys: 0 });
                 await expect(page.getByRole('dialog')).toHaveCount(0);
                 await expect(page.locator('.toast-msg')).toHaveCount(0);
                 await expect(page).toHaveURL(/\/$/);
             } else {
-                await expect.poll(() => graphWrites).toBe(1);
-                expect(libraryWrites).toBe(1);
+                await expect.poll(() => writes().graphWrites).toBe(1);
+                expect(writes().libraryWrites).toBe(1);
                 expect(events.filter(event => event === 'channel-accepted')).toHaveLength(1);
-                if (leave || surface === 'wizard') await expect(page).toHaveURL(/\/dashboard$/);
-                expect(deploys).toBe(surface === 'wizard' && !leave ? 1 : 0);
+                if (surface === 'wizard') await expect(page).toHaveURL(/\/dashboard$/);
+                expect(writes().deploys).toBe(surface === 'wizard' ? 1 : 0);
             }
         } finally {
             release();
-            await testInfo.attach('readback-session-observations', { body: JSON.stringify({ surface, leave, expire, events }, null, 2), contentType: 'application/json' });
+            await testInfo.attach('readback-session-observations', { body: JSON.stringify({ surface, leave: false, expire, events }, null, 2), contentType: 'application/json' });
         }
     });
 }

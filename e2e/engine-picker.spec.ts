@@ -24,20 +24,6 @@ const TWO_ENGINES = {
 };
 
 test.describe('engine picker', () => {
-    test('multiple engines show a dropdown by name', async ({ page }) => {
-        await routeConfig(page, TWO_ENGINES);
-        await mockEngine(page, { 'GET /users/current': { __status: 401 } });
-
-        await page.goto('/');
-        await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
-
-        const select = page.locator('.login-card select');
-        await expect(select).toBeVisible();
-        await expect(select.locator('option')).toHaveText(['Production', 'Staging']);
-        // No devMode → no manual URL escape hatch.
-        await expect(page.getByText('Custom URL…')).toHaveCount(0);
-    });
-
     test('picker remembers the last selected engine', async ({ page, baseURL }) => {
         // The prior choice persists in the oie-engine cookie (the engine's stable
         // key, not its list position); the picker preselects it instead of
@@ -77,83 +63,6 @@ test.describe('engine picker', () => {
         await expect(select.locator('option')).toHaveText(['Production', 'Staging']);
         await page.getByRole('button', { name: 'Sign in' }).click();
         await expect(page.locator('.shell')).toBeVisible({ timeout: 15_000 });
-    });
-
-    test('single engine hides the picker (just user/password)', async ({ page }) => {
-        await routeConfig(page, { engines: [{ key: 'k:only', name: 'Only' }], devMode: false });
-        await mockEngine(page, { 'GET /users/current': { __status: 401 } });
-
-        await page.goto('/');
-        await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
-        await expect(page.locator('.login-card select')).toHaveCount(0);
-    });
-
-    test('devMode offers a Custom URL option that reveals a URL field', async ({ page }) => {
-        await routeConfig(page, { engines: [{ key: 'k:prod', name: 'Prod' }], devMode: true });
-        await mockEngine(page, { 'GET /users/current': { __status: 401 } });
-
-        await page.goto('/');
-        await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
-
-        const select = page.locator('.login-card select');
-        await expect(select).toBeVisible();
-        await expect(page.getByPlaceholder('https://host:8443')).toHaveCount(0);
-        await select.selectOption('custom');
-        await expect(page.getByPlaceholder('https://host:8443')).toBeVisible();
-
-        // A scheme-less URL is refused here with a usable message — the proxy
-        // could only answer it with a generic ENGINE_UNKNOWN refusal.
-        await page.getByPlaceholder('https://host:8443').fill('localhost:8443');
-        await login(page, 'admin', 'admin');
-        await expect(page.locator('.login-error')).toHaveText('Enter a full engine URL, e.g. https://host:8443.');
-    });
-
-    test('a mid-session ENGINE_UNKNOWN refusal drops the tab to the login screen', async ({ page }) => {
-        // The engine this session rode was removed from allowedUrls (server now
-        // answers 421) — the tab must land back on the login screen with a
-        // reason, not error-storm in place (issue #53).
-        await routeConfig(page, TWO_ENGINES);
-        await mockEngine(page);   // signed in, boots into the shell
-
-        await page.goto('/');
-        // The shell appears before authorization/plugin discovery completes.
-        // Dashboard rows prove bootstrap finished and the status poll is active
-        // before the test injects its mid-session refusal.
-        await expect(page).toHaveURL(/\/dashboard$/, { timeout: 15_000 });
-        await expect(page.getByRole('row').filter({ has: page.getByText('Demo Started', { exact: true }) }))
-            .toBeVisible({ timeout: 15_000 });
-        await expect(page.getByRole('row').filter({ has: page.getByText('Demo Stopped', { exact: true }) })).toBeVisible();
-
-        // From now on the server refuses to route ANY /api call for this tab
-        // (registered after mockEngine, so it takes precedence). The shell's
-        // background polling hits it on its own — no user action required.
-        await page.route('**/api/**', (route) => route.fulfill({
-            status: 421,
-            contentType: 'application/json',
-            body: JSON.stringify({ error: 'ENGINE_UNKNOWN', message: 'The selected engine is no longer available on this server. Choose an engine and sign in again.' }),
-        }));
-
-        await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible({ timeout: 15_000 });
-        await expect(page.locator('.login-notice')).toHaveText('The engine you were signed in to is no longer available — choose an engine and sign in again.');
-    });
-
-    test('account menu offers Switch Engine when more than one engine', async ({ page }) => {
-        await routeConfig(page, TWO_ENGINES);
-        await mockEngine(page);   // defaults: current → signed in, boots into the shell
-
-        await page.goto('/');
-        await page.locator('button.user-chip').click();
-        await expect(page.getByRole('menu').getByRole('menuitem', { name: 'Switch Engine' })).toBeVisible();
-    });
-
-    test('account menu hides Switch Engine with a single engine', async ({ page }) => {
-        await routeConfig(page, { engines: [{ key: 'k:only', name: 'Only' }], devMode: false });
-        await mockEngine(page);
-
-        await page.goto('/');
-        await page.locator('button.user-chip').click();
-        await expect(page.getByRole('menu')).toBeVisible();
-        await expect(page.getByRole('menu').getByRole('menuitem', { name: 'Switch Engine' })).toHaveCount(0);
     });
 
     test('re-login to a different engine forces a full reload (no stale plugins)', async ({ page }) => {

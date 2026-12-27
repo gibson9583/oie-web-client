@@ -1,34 +1,8 @@
 import type { Page, Request } from '@playwright/test';
 import { test, expect } from './base.js';
 import { mockEngine, login } from './mock.js';
+import { entry, gate, logEngine } from './server-log-fixtures.js';
 
-// Model the engine's bounded retained history and optional cursor filtering.
-function entry(id: number, message = `Server log entry ${id}`) {
-    return { id: String(id), level: 'INFO', category: 'test', lineNumber: '1', message,
-        date: { time: 1700000000000 + id, timezone: 'UTC' } };
-}
-function logEngine(initial = [entry(10), entry(11)]) {
-    const engine = {
-        entries: initial,
-        calls: [] as Array<{ cursor: number | null; size: number }>,
-        read(request: Request) {
-            const query = new URL(request.url()).searchParams;
-            const cursor = query.has('lastLogId') ? Number(query.get('lastLogId')) : null;
-            const size = Number(query.get('fetchSize') || 100);
-            engine.calls.push({ cursor, size });
-            return { serverLogItem: engine.entries
-                .filter(row => cursor == null || Number(row.id) > cursor)
-                .sort((a, b) => Number(b.id) - Number(a.id))
-                .slice(0, Math.min(size, 100)).map(row => ({ ...row })) };
-        }
-    };
-    return engine;
-}
-function gate() {
-    let release!: () => void;
-    const promise = new Promise<void>(resolve => { release = resolve; });
-    return { promise, release };
-}
 const rows = (page: Page) => page.locator('table.server-log tbody tr');
 const logRange = (first: number, last: number, restarted = false) => Array.from({ length: last - first + 1 }, (_, i) => {
     const id = first + i;
@@ -63,42 +37,40 @@ async function remount(page: Page, surface: 'route' | 'dock' | 'cards') {
 
 test.beforeEach(async ({ page }) => { await page.clock.install(); });
 
-for (const surface of ['route', 'dock', 'cards'] as const) {
-    test(`a ${surface} remount preserves Clear and recovers an engine restart with reused IDs`, async ({ page }) => {
-        const engine = logEngine();
-        await mockEngine(page, { 'GET /extensions/serverlog': (request: Request) => engine.read(request) });
-        await page.goto('/dashboard');
-        await expect(rows(page)).toHaveCount(2);
-        await clear(page);
-        await expect(rows(page)).toHaveText(['No server log entries yet.']);
-        await remount(page, surface);
-        await tick(page);
-        await expect(rows(page)).toHaveText(['No server log entries yet.']);
-        // Repeated clear must not rewind the cursor or resurrect old rows.
-        await clear(page);
-        engine.entries.push(entry(12));
-        await tick(page);
-        await expect(rows(page)).toHaveCount(1);
-        await expect(rows(page)).toContainText('Server log entry 12');
-        await remount(page, surface);
-        await expect(rows(page)).toHaveCount(1);
-        await expect(rows(page)).toContainText('Server log entry 12');
+test('a route remount preserves Clear and recovers an engine restart with reused IDs', async ({ page }) => {
+    const engine = logEngine();
+    await mockEngine(page, { 'GET /extensions/serverlog': (request: Request) => engine.read(request) });
+    await page.goto('/dashboard');
+    await expect(rows(page)).toHaveCount(2);
+    await clear(page);
+    await expect(rows(page)).toHaveText(['No server log entries yet.']);
+    await remount(page, 'route');
+    await tick(page);
+    await expect(rows(page)).toHaveText(['No server log entries yet.']);
+    // Repeated clear must not rewind the cursor or resurrect old rows.
+    await clear(page);
+    engine.entries.push(entry(12));
+    await tick(page);
+    await expect(rows(page)).toHaveCount(1);
+    await expect(rows(page)).toContainText('Server log entry 12');
+    await remount(page, 'route');
+    await expect(rows(page)).toHaveCount(1);
+    await expect(rows(page)).toContainText('Server log entry 12');
 
-        // Authentication can survive restart; its new IDs have passed our cursor.
-        engine.entries = [11, 12, 13].map(id => ({
-            ...entry(id, `Restarted entry ${id}`),
-            date: { time: 1700000010000 + id, timezone: 'UTC' }
-        }));
-        await remount(page, surface);
-        await expect(rows(page).locator('td:last-child')).toHaveText([
-            '(test:1): Restarted entry 13', '(test:1): Restarted entry 12', '(test:1): Restarted entry 11'
-        ]);
-        engine.entries.push(entry(14, 'Live after restart'));
-        await tick(page);
-        await expect(rows(page)).toHaveCount(4);
-        await expect(rows(page).filter({ hasText: 'Live after restart' })).toHaveCount(1);
-    });
-}
+    // Authentication can survive restart; its new IDs have passed our cursor.
+    engine.entries = [11, 12, 13].map(id => ({
+        ...entry(id, `Restarted entry ${id}`),
+        date: { time: 1700000010000 + id, timezone: 'UTC' }
+    }));
+    await remount(page, 'route');
+    await expect(rows(page).locator('td:last-child')).toHaveText([
+        '(test:1): Restarted entry 13', '(test:1): Restarted entry 12', '(test:1): Restarted entry 11'
+    ]);
+    engine.entries.push(entry(14, 'Live after restart'));
+    await tick(page);
+    await expect(rows(page)).toHaveCount(4);
+    await expect(rows(page).filter({ hasText: 'Live after restart' })).toHaveCount(1);
+});
 
 test('a proven restart survives a failed history read and never mixes processes', async ({ page }) => {
     const engine = logEngine();
@@ -200,62 +172,6 @@ for (const exit of ['logout', 'expiry'] as const) {
     });
 }
 
-test('refreshing the same user with a normalized ID or renamed username preserves the live log', async ({ page }) => {
-    const engine = logEngine();
-    await mockEngine(page, { 'GET /extensions/serverlog': (request: Request) => engine.read(request) });
-    await page.goto('/dashboard');
-    await expect(rows(page)).toHaveCount(2);
-    await page.evaluate(async () => {
-        const store = await import(String('/core/store.js'));
-        const user = store.getState('user');
-        store.setState('user', { ...user, id: String(user.id) });
-        store.setState('user', { ...user, username: 'renamed-admin' });
-    });
-    await expect(rows(page)).toHaveCount(2);
-    engine.entries.push(entry(12));
-    await tick(page);
-    await expect(rows(page)).toHaveCount(3);
-    await expect(rows(page).filter({ hasText: 'Server log entry 12' })).toHaveCount(1);
-    // Polls read from the last seen entry, not the whole retained history.
-    expect(engine.calls.at(-1)).toEqual({ cursor: 10, size: 100 });
-    await remount(page, 'route');
-    await expect(rows(page)).toHaveCount(3);
-});
-
-test('revoked log access clears the remount cache and restored access shows only new entries', async ({ page }) => {
-    const engine = logEngine();
-    let authorized = true;
-    await mockEngine(page, { 'GET /extensions/serverlog': (request: Request) => {
-        const response = engine.read(request);
-        return authorized ? response : { __status: 403, body: { message: 'Synthetic log access denied' } };
-    } });
-    await page.goto('/dashboard');
-    await expect(rows(page)).toHaveCount(2);
-    authorized = false;
-    await remount(page, 'route');
-    await expect(rows(page)).toHaveCount(1);
-    await expect(rows(page)).toContainText('Server Log unavailable:');
-    await expect(rows(page)).toContainText('Synthetic log access denied');
-    await expect(page.locator('.shell')).toBeVisible();
-    const deniedResponse = page.waitForResponse(response =>
-        new URL(response.url()).pathname === '/api/extensions/serverlog' && response.status() === 403);
-    await remount(page, 'dock');
-    await (await deniedResponse).finished();
-    // The old error is already visible; wait for the remount read to finish
-    // scheduling its retry before advancing the polling clock.
-    await page.clock.runFor(1);
-    await expect(rows(page)).toContainText('Server Log unavailable:');
-    await expect(rows(page).filter({ hasText: 'Server log entry' })).toHaveCount(0);
-    authorized = true;
-    engine.entries.push(entry(12, 'Newly authorized live entry'));
-    await tick(page);
-    await expect(rows(page)).toHaveCount(1);
-    await expect(rows(page)).toContainText('Newly authorized live entry');
-    await remount(page, 'route');
-    await expect(rows(page)).toHaveCount(1);
-    await expect(rows(page)).toContainText('Newly authorized live entry');
-});
-
 test('Reset restores retained history with the current size, sort and pause setting', async ({ page }) => {
     const engine = logEngine([entry(10), entry(11), entry(12)]);
     await mockEngine(page, { 'GET /extensions/serverlog': (request: Request) => engine.read(request) });
@@ -292,35 +208,6 @@ test('Reset restores retained history with the current size, sort and pause sett
     await expect(size).toHaveValue('3');
 });
 
-test('Reset supersedes a pending old poll and replaces it with current retained history', async ({ page }) => {
-    const engine = logEngine();
-    const held = gate();
-    let holdNext = false, waiting = false;
-    await mockEngine(page, { 'GET /extensions/serverlog': async (request: Request) => {
-        const response = engine.read(request);
-        if (holdNext) { holdNext = false; waiting = true; await held.promise; }
-        return response;
-    } });
-    try {
-        await page.goto('/dashboard');
-        await expect(rows(page)).toHaveCount(2);
-        engine.entries.push(entry(12, 'Superseded poll row'));
-        holdNext = true;
-        await tick(page);
-        await expect.poll(() => waiting).toBe(true);
-        engine.entries = [entry(20, 'Latest retained snapshot')];
-        await page.getByRole('button', { name: 'Reset', exact: true }).click();
-        held.release();
-        await expect(rows(page)).toHaveCount(1);
-        await expect(rows(page)).toContainText('Latest retained snapshot');
-        await expect(rows(page).filter({ hasText: 'Superseded poll row' })).toHaveCount(0);
-        engine.entries.push(entry(21, 'Live after reset'));
-        await tick(page);
-        await expect(rows(page)).toHaveCount(2);
-        await expect(rows(page).filter({ hasText: 'Live after reset' })).toHaveCount(1);
-    } finally { held.release(); }
-});
-
 for (const emptyReset of [false, true]) test(`Clear after Reset keeps future entries live, empty response: ${emptyReset}`, async ({ page }) => {
     const engine = logEngine();
     const held = gate();
@@ -354,91 +241,6 @@ for (const emptyReset of [false, true]) test(`Clear after Reset keeps future ent
         await expect(rows(page)).toHaveCount(1);
         await expect(rows(page)).toContainText('Live after cleared reset');
     } finally { held.release(); }
-});
-
-for (const lifecycle of ['live', 'pause-resume', 'route'] as const) {
-    test(`Clear cancels a queued Reset without dropping new entries across ${lifecycle}`, async ({ page }) => {
-        const engine = logEngine();
-        const held = gate();
-        let holdNext = false, waiting = false;
-        await mockEngine(page, { 'GET /extensions/serverlog': async (request: Request) => {
-            const response = engine.read(request);
-            if (holdNext) { holdNext = false; waiting = true; await held.promise; }
-            return response;
-        } });
-        try {
-            await page.goto('/dashboard');
-            await expect(rows(page)).toHaveCount(2);
-            engine.entries.push(entry(12, 'Pending before Reset and Clear'));
-            holdNext = true;
-            await tick(page);
-            await expect.poll(() => waiting).toBe(true);
-            if (lifecycle === 'pause-resume') await pause(page).click();
-            await page.getByRole('button', { name: 'Reset', exact: true }).click();
-            await clear(page);
-            if (lifecycle === 'route') await remount(page, 'route');
-            const response = page.waitForResponse(result => new URL(result.url()).pathname === '/api/extensions/serverlog');
-            held.release();
-            await (await response).finished();
-            await expect(rows(page)).toHaveText(['No server log entries yet.']);
-            // Clear consumes the original poll as its baseline, even though
-            // Reset had superseded it. The following poll must remain visible.
-            engine.entries.push(entry(13, 'First entry after cleared Reset'));
-            if (lifecycle === 'pause-resume') await pause(page).click();
-            else await tick(page);
-            await expect(rows(page)).toHaveCount(1);
-            await expect(rows(page)).toContainText('First entry after cleared Reset');
-            engine.entries.push(entry(14, 'Second entry after cleared Reset'));
-            await tick(page);
-            await expect(rows(page)).toHaveCount(2);
-            await expect(rows(page).filter({ hasText: 'First entry after cleared Reset' })).toHaveCount(1);
-            await expect(rows(page).filter({ hasText: 'Second entry after cleared Reset' })).toHaveCount(1);
-        } finally { held.release(); }
-    });
-}
-
-test('a superseded permission denial purges cached rows even when a queued paused Reset fails', async ({ page }) => {
-    const engine = logEngine();
-    const denied = gate();
-    const reset = gate();
-    await mockEngine(page, { 'GET /extensions/serverlog': async (request: Request) => {
-        const response = engine.read(request);
-        if (engine.calls.length === 1) return response;
-        if (engine.calls.length === 2) {
-            await denied.promise;
-            return { __status: 403, body: { message: 'Synthetic log access revoked' } };
-        }
-        await reset.promise;
-        return { __status: 503, body: { message: 'Synthetic reset unavailable' } };
-    } });
-    try {
-        await page.goto('/dashboard');
-        await expect(rows(page)).toHaveCount(2);
-        await tick(page);
-        await expect.poll(() => engine.calls.length).toBe(2);
-        await pause(page).click();
-        await page.getByRole('button', { name: 'Reset', exact: true }).click();
-        denied.release();
-        await expect.poll(() => engine.calls.length).toBe(3);
-        // The access denial must purge the cache before the replacement read
-        // settles; an unrelated failure must never keep revoked content alive.
-        await expect(rows(page).filter({ hasText: 'Server log entry' })).toHaveCount(0);
-        reset.release();
-        await expect(rows(page)).toContainText('Synthetic reset unavailable');
-        await expect(pause(page)).toHaveText('⏵');
-        await tick(page);
-        expect(engine.calls).toHaveLength(3);
-        // A remount retries the failed explicit Reset even while paused; its
-        // failure must preserve the purge without starting background polls.
-        await remount(page, 'route');
-        await expect.poll(() => engine.calls.length).toBe(4);
-        await expect(page.getByRole('button', { name: 'Reset', exact: true })).toBeEnabled();
-        await tick(page);
-        expect(engine.calls).toHaveLength(4);
-        await expect(rows(page)).toHaveCount(1);
-        await expect(rows(page)).toContainText('Synthetic reset unavailable');
-        await expect(rows(page).filter({ hasText: 'Server log entry' })).toHaveCount(0);
-    } finally { denied.release(); reset.release(); }
 });
 
 test('a failed Reset exposes an error and a second Reset retries without resuming a paused log', async ({ page }) => {

@@ -1,8 +1,7 @@
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
 import type { Page } from '@playwright/test';
-
-const IMPORT_XML = '<list><message><messageId>11</messageId></message><message><messageId>22</messageId></message></list>';
+import { IMPORT_XML } from './message-import-fixtures.js';
 
 async function chooseMessages(page: Page) {
     const choosing = page.waitForEvent('filechooser');
@@ -11,77 +10,30 @@ async function chooseMessages(page: Page) {
     await (await choosing).setFiles({ name: 'messages.xml', mimeType: 'application/xml', buffer: Buffer.from(IMPORT_XML) });
 }
 
-for (const first of ['401', 'late-success', 'late-failure', 'cookie-change']) {
-    test(`message import stops after ${first} ends its initiating session`, async ({ page }) => {
-        let imports = 0;
-        let release!: () => void;
-        const gate = new Promise<void>(resolve => { release = resolve; });
-        await mockEngine(page, {
-            'GET /session-expiry-probe': { __status: 401 }, 'GET /users/current': (request: any) => request.headers()['x-oie-context']?.includes('replacement-session') ? { __status: 401 } : { user: { id: 1, username: 'admin' } },
-            'POST /channels/c-started/messages/_import': async () => {
-                imports++;
-                if (imports === 1) {
-                    await gate;
-                    if (first === '401') return { __status: 401 };
-                    if (first === 'late-failure') return { __status: 503 };
-                }
-                return '';
-            },
-        });
-        await page.goto('/messages/c-started');
-        await chooseMessages(page);
-        await expect.poll(() => imports).toBe(1);
-        if (first.startsWith('late-')) {
-            await page.evaluate(async () => {
-                const api = await import(String('/core/api.js'));
-                await api.get('/session-expiry-probe').catch(() => {});
-            });
-        } else if (first === 'cookie-change') {
-            await page.evaluate(() => { document.cookie = 'oie-login=replacement-session; path=/'; });
-        }
-        const response = page.waitForResponse('**/api/channels/c-started/messages/_import');
-        release();
-        await response;
-        await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
-        await page.waitForTimeout(150);
-        expect(imports).toBe(1);
-        await expect(page.getByRole('dialog')).toHaveCount(0);
+test('message import stops after cookie-change ends its initiating session', async ({ page }) => {
+    let imports = 0;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await mockEngine(page, {
+        'GET /session-expiry-probe': { __status: 401 }, 'GET /users/current': (request: any) => request.headers()['x-oie-context']?.includes('replacement-session') ? { __status: 401 } : { user: { id: 1, username: 'admin' } },
+        'POST /channels/c-started/messages/_import': async () => {
+            imports++;
+            if (imports === 1) await gate;
+            return '';
+        },
     });
-}
-
-for (const outcome of ['load', 'error']) {
-    test(`message import ignores a file ${outcome} after forced session expiry`, async ({ page }) => {
-        await page.addInitScript(outcome => {
-            const read = FileReader.prototype.readAsText;
-            FileReader.prototype.readAsText = function (...args) {
-                (window as any).completeMessageRead = () => new Promise<void>(resolve => {
-                    if (outcome === 'error') { this.dispatchEvent(new ProgressEvent('error')); resolve(); }
-                    else {
-                        this.addEventListener('loadend', () => resolve(), { once: true });
-                        read.apply(this, args);
-                    }
-                });
-            };
-        }, outcome);
-        let imports = 0;
-        await mockEngine(page, {
-            'GET /session-expiry-probe': { __status: 401 }, 'GET /users/current': (request: any) => request.headers()['x-oie-context']?.includes('replacement-session') ? { __status: 401 } : { user: { id: 1, username: 'admin' } },
-            'POST /channels/c-started/messages/_import': () => { imports++; return ''; },
-        });
-        await page.goto('/messages/c-started');
-        await chooseMessages(page);
-        await expect.poll(() => page.evaluate(() => typeof (window as any).completeMessageRead)).toBe('function');
-        await page.evaluate(async () => {
-            const api = await import(String('/core/api.js'));
-            await api.get('/session-expiry-probe').catch(() => {});
-        });
-        await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
-        await page.evaluate(() => (window as any).completeMessageRead());
-        await page.waitForTimeout(150);
-        expect(imports).toBe(0);
-        await expect(page.getByRole('dialog')).toHaveCount(0);
-    });
-}
+    await page.goto('/messages/c-started');
+    await chooseMessages(page);
+    await expect.poll(() => imports).toBe(1);
+    await page.evaluate(() => { document.cookie = 'oie-login=replacement-session; path=/'; });
+    const response = page.waitForResponse('**/api/channels/c-started/messages/_import');
+    release();
+    await response;
+    await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+    await page.waitForTimeout(150);
+    expect(imports).toBe(1);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+});
 
 for (const partial of [false, true]) {
     test(`message import preserves ${partial ? 'partial failure counts' : 'successful XML requests'}`, async ({ page }) => {
@@ -152,16 +104,6 @@ test('local TAR/BZip2 import works in the browser', async ({ page }) => {
     await (await chooser).setFiles({ name: 'messages.tar.bz2', mimeType: 'application/octet-stream', buffer: Buffer.from('QlpoOTFBWSZTWQwJQ5wAADnfgsIiQAHnBQAgBABmhh5AAgABCCAASGhTTJ6mm1MgNA0GSgDQANNNqP1RRutqmBN4AJr0IAzLqgk4FqzXLTFtEmj5OhCySkGNg1IfsTIchyGnEMlXhAhiFQlmT+LuSKcKEgGBKHOA', 'base64') });
     await expect(page.getByText('Imported 1 message(s)', { exact: true })).toBeVisible();
     expect(imports).toBe(1);
-});
-
-test('cancelling message import produces no writes and releases the action lock', async ({ page }) => {
-    let writes = 0;
-    await mockEngine(page, { 'POST /channels/c-started/messages/_import': () => { writes++; return ''; } });
-    await page.goto('/messages/c-started');
-    await page.getByRole('button', { name: 'Import Messages', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Import Messages', exact: true }).getByRole('button', { name: 'Cancel', exact: true }).click();
-    await expect(page.locator('.content-row')).not.toHaveAttribute('inert');
-    expect(writes).toBe(0);
 });
 
 for (const recursive of [false, true]) {

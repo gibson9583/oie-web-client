@@ -227,22 +227,6 @@ test('Save snapshots submitted settings across a retry and confirms a newly disc
     expect(templates.get('Broker')).not.toContain('later.factory');
 });
 
-test('Load follows a restored template reference and leaves current settings intact for a missing target', async ({ page }) => {
-    const templates = new Map([['Original', settings('shared.factory')], ['Alias', fixtureXml(bean, { '@reference': `../../entry/${bean}` })],
-        ['Broken', fixtureXml(bean, { '@reference': `../../entry[8]/${bean}` })]]);
-    const { picker, button, dialog } = await openPanel(page, 'JMS Listener', templates);
-    for (const name of ['Alias', 'Broken']) {
-        await picker.selectOption(name);
-        await button('Load').click();
-        await dialog.getByRole('button', { name: 'Load' }).click();
-        if (name === 'Broken') {
-            await expect(dialog).toContainText('could not be found');
-            await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
-        }
-        await expect(field(page)).toHaveValue('shared.factory');
-    }
-});
-
 test('Back dismisses each open template dialog without submitting a write', async ({ page }) => {
     const templates = new Map([['Broker', settings('original')]]);
     const { picker, button, dialog } = await openPanel(page, 'JMS Listener', templates);
@@ -290,28 +274,4 @@ test('a reopened panel reads the saved template after its pending PUT completes'
         await expect(picker).toBeDisabled();
     } finally { release(); }
     await expect(picker.locator('option')).toHaveText([...predefined, 'Copy']);
-});
-
-test('editing a shared JMS sender preserves the other sender settings', async ({ page }) => {
-    const channel = makeChannel('shared', { destination: { transportName: 'JMS Sender', properties: CASES.find(c => c.name === 'JMS Sender')!.properties() } });
-    const owner = channel.destinationConnectors.connector[0];
-    owner.properties.username = 'first sender';
-    channel.nextMetaDataId = 3;
-    channel.destinationConnectors.connector.push({ ...owner, metaDataId: 2, name: 'Shared sender',
-        properties: { '@reference': '../../connector/properties' } });
-    await mockEngine(page, { 'GET /channels/shared': { channel }, 'PUT /channels/shared': true });
-    await page.goto('/channels/shared/edit');
-    await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
-    await page.locator('.dest-grid').getByRole('cell', { name: 'JMS Sender', exact: true }).nth(1).click();
-    await expect(page.getByRole('combobox', { name: 'Connection Template' })).toBeVisible();
-    const username = page.locator('[data-fkey="username"]');
-    await expect(username).toHaveValue('first sender');
-    await username.fill('second sender');
-    const write = page.waitForRequest(request => request.method() === 'PUT' && new URL(request.url()).pathname === '/api/channels/shared');
-    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
-    const usernames = await page.evaluate(xml => {
-        const doc = new DOMParser().parseFromString(xml, 'application/xml');
-        return [...doc.querySelectorAll('destinationConnectors > connector > properties > username')].map(field => field.textContent);
-    }, (await write).postData()!);
-    expect(usernames).toEqual(['first sender', 'second sender']);
 });

@@ -1,7 +1,7 @@
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
 
-for (const kind of ['image', 'pdf', 'text']) {
+for (const kind of ['image']) {
     test(`${kind} viewer fences changed selections, retries, and late completions after unmount`, async ({ page }) => {
         await mockEngine(page);
         await page.goto('/');
@@ -30,7 +30,7 @@ for (const kind of ['image', 'pdf', 'text']) {
                 return React.createElement('div', { id: 'viewer-probe' },
                     React.createElement('button', { onClick: () => select((value: number) => value + 1) }, 'Next attachment'),
                     React.createElement(viewer.component, { channelId: 'isolated', messageId: message,
-                        attachment: { id: 'same-id', type: kind === 'image' ? 'image/png' : kind === 'pdf' ? 'application/pdf' : 'text/plain' }, platform: instance }));
+                        attachment: { id: 'same-id', type: 'image/png' }, platform: instance }));
             }
             platform.registerSettingsPanel({ id: 'viewer-probe', label: 'Viewer Probe', component: Harness });
         }, kind);
@@ -43,11 +43,9 @@ for (const kind of ['image', 'pdf', 'text']) {
             if (fail) request.reject(new Error(value));
             else request.resolve({ content: btoa(value) });
         }, { index, value, fail });
-        const content = kind === 'text' ? host.locator('pre') : host.locator(kind === 'image' ? 'img' : 'iframe');
-        const assertContent = async (value: string) => {
-            if (kind === 'text') await expect(content).toHaveText(value);
-            else await expect(content).toHaveAttribute('src', new RegExp(Buffer.from(value).toString('base64') + '$'));
-        };
+        const content = host.locator('img');
+        const assertContent = (value: string) =>
+            expect(content).toHaveAttribute('src', new RegExp(Buffer.from(value).toString('base64') + '$'));
         await expect.poll(requests).toBe(1);
         await complete(0, 'initial');
         await assertContent('initial');

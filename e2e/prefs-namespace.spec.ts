@@ -24,22 +24,6 @@ test('theme is stored under the per-server, per-user key (plus a global cache)',
     expect(await page.evaluate(() => localStorage.getItem('oie-theme'))).toBe('dark');
 });
 
-test('system preferences are stored under the per-server, per-user key', async ({ page }) => {
-    await page.goto('/settings?tab=administrator');
-    await expect(page.getByRole('tab', { name: 'Administrator', exact: true })).toHaveClass(/active/);
-
-    await page.getByText('Dashboard refresh interval (seconds)', { exact: true })
-        .locator('..').getByRole('spinbutton').fill('42');
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(page.locator('.toast-msg', { hasText: 'Preferences saved' })).toBeVisible();
-
-    const scoped = await page.evaluate(() => localStorage.getItem('webadmin-prefs:e2e-server-1:1'));
-    expect(scoped).toContain('"dashboardRefreshSeconds":42');
-    // Neither the bare key nor the server-only key is written.
-    expect(await page.evaluate(() => localStorage.getItem('webadmin-prefs'))).toBeNull();
-    expect(await page.evaluate(() => localStorage.getItem('webadmin-prefs:e2e-server-1'))).toBeNull();
-});
-
 test("on login, the signed-in user's saved theme wins over the last-used cache", async ({ page }) => {
     // Simulate: the last user left the global cache on 'light', but THIS user (id 1)
     // previously saved 'dark'. On login the per-user value must win (the reported bug

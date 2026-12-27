@@ -10,7 +10,9 @@ configure({ asyncUtilTimeout: 4000 });
 // per document. Recreate that boundary for each mount, including document-wide
 // listeners installed once at module initialisation.
 const dispose: Array<() => void> = [];
-afterEach(async () => {
+afterEach(disposeApp);
+
+export async function disposeApp() {
     const router = await import('../../web-administrator/client/core/router.js');
     act(() => router.setOutlet(null));
     cleanup();
@@ -19,15 +21,16 @@ afterEach(async () => {
     document.body.removeAttribute('style');
     document.documentElement.removeAttribute('style');
     for (const key of Object.keys(document.documentElement.dataset)) delete document.documentElement.dataset[key];
-});
+}
 
 interface Boot {
+    config?: object;
     fixtures?: Record<string, unknown>;
     plugins?: object[];
     intercept?: (path: string, init: RequestInit) => Response | void;
 }
 
-export async function mountApp(path: string, { fixtures, plugins = [], intercept }: Boot = {}) {
+export async function mountApp(path: string, { config = { engines: [{ name: 'Demo' }] }, fixtures, plugins = [], intercept }: Boot = {}) {
     vi.resetModules();
     const base = document.createElement('base');
     base.href = '/';
@@ -43,17 +46,18 @@ export async function mountApp(path: string, { fixtures, plugins = [], intercept
     }
     for (const target of [window, document] as EventTarget[]) {
         const add = target.addEventListener.bind(target);
-        vi.spyOn(target, 'addEventListener').mockImplementation((type, listener, options) => {
+        const spy = vi.spyOn(target, 'addEventListener').mockImplementation((type, listener, options) => {
             add(type, listener, options);
             dispose.push(() => target.removeEventListener(type, listener, options));
         });
+        dispose.push(() => spy.mockRestore());
     }
     await installEngine({ 'GET /session-expiry-probe': { __status: 401 }, ...fixtures });
     const engine = fetch;
     const requests: Array<{ path: string; method: string; body?: BodyInit | null }> = [];
     vi.stubGlobal('fetch', async (input: string, init: RequestInit = {}) => {
         const url = new URL(input, location.href);
-        if (url.pathname === '/webadmin/config.json') return Response.json({ engines: [{ name: 'Demo' }] });
+        if (url.pathname === '/webadmin/config.json') return Response.json(config);
         if (url.pathname === '/webadmin/plugins.json') return Response.json(plugins);
         if (!url.pathname.startsWith('/api/')) return new Response(null, { status: 404 });
         requests.push({ path: url.pathname, method: init.method ?? 'GET', body: init.body });

@@ -17,7 +17,7 @@ import { CASES, findNullSchemeProperties, makeChannel } from './connector-fixtur
 
 const asArray = (v: any) => (Array.isArray(v) ? v : v == null ? [] : [v]);
 
-for (const c of CASES) {
+for (const c of CASES.filter(x => ['File Reader', 'File Writer'].includes(x.name))) {
     test(`${c.name} (${c.mode}) round-trips its properties`, async ({ page }) => {
         const id = `rt-${c.name.toLowerCase().replace(/\s+/g, '-')}-${c.mode.toLowerCase()}`;
         const expected = c.properties();

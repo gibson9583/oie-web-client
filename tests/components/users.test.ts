@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { expect, test } from 'vitest';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, isInaccessible, screen, waitFor, within } from '@testing-library/react';
 import type { EngineRequest } from '../engine.js';
 import { mountApp } from './app.jsx';
 
 for (const self of [false, true]) {
     const outcomes = self
-        ? ['unchanged', 'accepted replacement', 'failed response', 'lost response with history']
-        : ['policy rejection', 'accepted replacement', 'failed response', 'lost response'];
+        ? ['unchanged', 'policy rejection', 'accepted replacement', 'failed response', 'lost response with history']
+        : ['policy rejection', 'unchanged', 'accepted replacement', 'failed response', 'lost response'];
     for (const outcome of outcomes) {
         test(`Edit ${self ? 'Account' : 'User'} retries partial saves after ${outcome}`, async () => {
             const id = self ? 1 : 2;
@@ -53,10 +53,10 @@ for (const self of [false, true]) {
                 fireEvent.click(await screen.findByRole('button', { name: 'Edit User' }));
             }
             const dialog = await screen.findByRole('dialog', { name: /Edit User/ });
-            const fields = dialog.querySelectorAll('input[type=password]');
+            const fields = dialog.querySelectorAll<HTMLInputElement>('input[type=password]');
             expect(fields.length).toBe(2);
             const save = (value: string) => {
-                for (const input of fields) fireEvent.input(input, { target: { value } });
+                for (const input of fields) fill(input, value);
                 fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
             };
             const dismiss = async (message: string) => {
@@ -100,3 +100,112 @@ for (const self of [false, true]) {
         });
     }
 }
+
+function fill(input: HTMLElement, value: string) {
+    expect(isInaccessible(input)).toBe(false);
+    expect(input.closest(':disabled, [readonly], [inert]')).toBeNull();
+    fireEvent.input(input, { target: { value } });
+}
+
+async function users(fixtures = {}) {
+    const { requests } = await mountApp('/', { fixtures });
+    await screen.findByText('Demo Started');
+    fireEvent.click(screen.getByRole('button', { name: 'Users' }));
+    const operator = await screen.findByRole('cell', { name: 'operator' });
+    return { requests, operator };
+}
+
+async function openForm(user?: string, fixtures = {}) {
+    const { requests } = await users(fixtures);
+    if (user) fireEvent.click(screen.getByRole('cell', { name: user }));
+    fireEvent.click(await screen.findByRole('button', { name: user ? 'Edit User' : 'New User' }));
+    const dialog = await screen.findByRole('dialog', { name: user ? /Edit User/ : /New User/ });
+    const username = dialog.querySelector<HTMLInputElement>('input[type=text]')!;
+    const passwords = dialog.querySelectorAll<HTMLInputElement>('input[type=password]');
+    const save = async () => {
+        const button = within(dialog).getByRole('button', { name: 'Save' });
+        expect(button.matches(':disabled')).toBe(false);
+        fireEvent.click(button);
+        await waitFor(() => expect(document.querySelector('.modal')).toBeNull());
+    };
+    return { dialog, username, passwords, requests, save };
+}
+
+test('Users view lists users and gates task actions on selection', async () => {
+    const { operator } = await users();
+    expect(location.pathname).toBe('/users');
+    expect(screen.getByRole('cell', { name: 'Erator' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'New User' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Edit User' })).toBeNull();
+    fireEvent.click(operator);
+    await screen.findByRole('button', { name: 'Edit User' });
+    expect(screen.getByRole('button', { name: 'Delete User' })).toBeTruthy();
+});
+
+test('New User dialog shows the configured password requirements', async () => {
+    const { dialog } = await openForm(undefined, {
+        'GET /server/passwordRequirements': { minLength: 8, minUpper: 1, minLower: 0, minNumeric: 1, minSpecial: 0 },
+    });
+    expect(isInaccessible(await within(dialog).findByText(/at least 8 characters, 1 uppercase letter, 1 number/i))).toBe(false);
+});
+
+test('New User dialog marks the mandatory fields (Username, Password, Confirm) like Swing', async () => {
+    const { dialog, username } = await openForm();
+    expect(within(dialog).getAllByText('*')).toHaveLength(3);
+    expect(isInaccessible(within(username.closest<HTMLElement>('.field')!).getByText('*'))).toBe(false);
+});
+
+test('Edit User exposes an optional password section (no required-asterisk on it)', async () => {
+    const { dialog, passwords } = await openForm('operator');
+    expect(passwords).toHaveLength(2);
+    expect(within(dialog).getAllByText('*')).toHaveLength(1);
+    expect(isInaccessible(within(dialog).getByText(/Leave blank to keep the current password/i))).toBe(false);
+});
+
+test('Edit User leaves the password untouched when the fields are blank', async () => {
+    const { dialog, requests, save } = await openForm('operator');
+    const organization = within(dialog).getByText('Organization').closest('.field')!.querySelector('input')!;
+    fill(organization, 'Acme');
+    await save();
+    const puts = requests.filter(r => r.method === 'PUT');
+    expect(puts.map(r => r.path)).toEqual(['/api/users/2']);
+    expect(JSON.parse(String(puts[0].body)).user).toMatchObject({ id: 2, username: 'operator', organization: 'Acme' });
+});
+
+test('Edit User resets the password through the engine policy, like Swing', async () => {
+    const { passwords, requests, save } = await openForm('operator');
+    expect(passwords).toHaveLength(2);
+    for (const field of passwords) fill(field, 'NewPassw0rd!');
+    await save();
+    expect(requests.some(r => r.method === 'POST' && r.path === '/api/users/_checkPassword')).toBe(false);
+    expect(requests.find(r => r.method === 'PUT' && r.path === '/api/users/2/password')?.body).toBe('NewPassw0rd!');
+});
+
+test('Save and Create stay disabled until the required fields are filled, like Swing', async () => {
+    const { dialog, username, passwords } = await openForm();
+    const create = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Create' });
+    expect(create.disabled).toBe(true);
+    fill(username, 'newguy');
+    expect(create.disabled).toBe(true);
+    fill(passwords[0], 'Passw0rd!');
+    expect(create.disabled).toBe(true);
+    fill(passwords[1], 'Passw0rd!');
+    expect(create.disabled).toBe(false);
+    fill(username, '');
+    expect(create.disabled).toBe(true);
+});
+
+test('renaming your own account requires a new password, like Swing', async () => {
+    const { dialog, username, requests } = await openForm('admin');
+    fill(username, 'renamed-admin');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(isInaccessible(await screen.findByText('If you are changing your username, you must also update your password.'))).toBe(false);
+    expect(requests.some(r => r.method === 'PUT' && r.path === '/api/users/1')).toBe(false);
+});
+
+test('New User dialog includes the extended profile fields (country/role/business/description)', async () => {
+    const { dialog } = await openForm();
+    for (const label of ['Country', 'Role', 'Business', 'Description']) {
+        expect(isInaccessible(within(dialog).getByText(label))).toBe(false);
+    }
+});

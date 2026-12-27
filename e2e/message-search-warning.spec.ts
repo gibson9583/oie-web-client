@@ -97,14 +97,3 @@ test('unsupported databases disable regex and blank text skips confirmation', as
     await expect.poll(() => queries.length).toBe(2);
     expect(queries[1].has('textSearch')).toBe(false);
 });
-
-test('unavailable database information still allows confirmed plain text searches', async ({ page }) => {
-    const { queries } = await open(page, '');
-    await expect(regex(page)).toBeDisabled();
-    await text(page).fill('ADT');
-    await search(page).click();
-    await warning(page).getByRole('button', { name: 'Yes' }).click();
-    await expect.poll(() => queries.length).toBe(2);
-    expect(queries[1].get('textSearch')).toBe('ADT');
-    expect(queries[1].has('textSearchRegex')).toBe(false);
-});

@@ -90,19 +90,6 @@ for (const [name, target] of [['TCP Listener', basic], ['TCP Sender', mllp]] as 
     });
 }
 
-test('incomplete and throwing mode initializers leave the previous settings intact', async ({ page }) => {
-    const { selector, save } = await openPanel(page, 'TCP Sender', basic, registerTestModes);
-    await selector.selectOption('Frame'); // The old SDK example only supplied the frame bytes.
-    for (const mode of ['Incomplete', 'Throwing']) {
-        await selector.selectOption(mode);
-        const error = page.getByRole('dialog', { name: 'Error' });
-        await expect(error).toContainText('Cannot select ' + mode);
-        await error.getByRole('button', { name: 'Close', exact: true }).last().click();
-        await expect(selector).toHaveValue('Frame');
-    }
-    expect(await save()).toEqual({ ...basic, pluginPointName: 'Frame', startOfMessageBytes: '01', endOfMessageBytes: '04' });
-});
-
 test('Basic remains selectable when the saved MLLP web plugin fails to load', async ({ page }) => {
     await page.route('**/plugins/mllpmode/web/plugin.js*', route => route.abort('failed'));
     const initial = { ...basic, pluginPointName: 'MLLP', startOfMessageBytes: '02', endOfMessageBytes: '03' };
@@ -116,19 +103,4 @@ test('Basic remains selectable when the saved MLLP web plugin fails to load', as
     await expect(selector).toHaveValue('Basic');
     await expect(selector.getByRole('option')).toHaveCount(1);
     expect(await save()).toEqual(basic);
-});
-
-test('confirming MLLP settings upgrades a legacy frame without losing its custom bytes', async ({ page }) => {
-    const legacy = { ...basic, pluginPointName: 'MLLP', startOfMessageBytes: '02', endOfMessageBytes: '03', '@version': '4.7.0' };
-    const { section, save } = await openPanel(page, 'TCP Listener', legacy);
-    const settings = section.getByRole('button', { name: 'Transmission Mode Settings' });
-    const dialog = page.getByRole('dialog', { name: 'MLLP Settings' });
-    await settings.click();
-    await dialog.getByRole('button', { name: 'Cancel' }).click();
-    await page.locator('[data-fkey="listenerConnectorProperties.port"]').fill('8880');
-    expect(await save()).toEqual(legacy);
-    await settings.click();
-    await dialog.getByRole('radio', { name: 'Yes' }).check();
-    await dialog.getByRole('button', { name: 'OK' }).click();
-    expect(await save()).toEqual({ ...mllp, ...legacy, '@class': mllpClass, useMLLPv2: true });
 });

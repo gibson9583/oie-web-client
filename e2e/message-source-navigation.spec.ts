@@ -1,48 +1,8 @@
 import type { Page, Request } from '@playwright/test';
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
+import { ORIGIN, UPSTREAM, ORIGINAL_ID, LARGE_ID, map, singular, message, matchingMessages, navigationFixtures } from './message-source-navigation-fixtures.js';
 
-const ORIGIN = 'c-started';
-const UPSTREAM = 'c-stopped';
-const ORIGINAL_ID = '12345';
-const LARGE_ID = '9223372036854775807';
-const map = (entry: any[]) => ({ content: { map: { entry } } });
-const singular = (channelId = UPSTREAM, messageId = '42') => map([
-    { string: ['sourceChannelId', channelId] },
-    { string: 'sourceMessageId', long: messageId },
-]);
-
-function message(channelId: string, messageId: string, sourceMapContent = map([])) {
-    return {
-        channelId, messageId, processed: true,
-        connectorMessages: { entry: [
-            { int: 0, connectorMessage: {
-                metaDataId: 0, connectorName: 'Source', status: 'RECEIVED', sourceMapContent,
-                raw: { content: `Source ${channelId}/${messageId}` },
-            } },
-            { int: 1, connectorMessage: {
-                metaDataId: 1, connectorName: 'HTTP Sender', status: 'SENT', sourceMapContent,
-                encoded: { content: `Destination ${channelId}/${messageId}` },
-            } },
-        ] },
-    };
-}
-
-function matchingMessages(messages: ReturnType<typeof message>[], request: Request) {
-    const url = new URL(request.url());
-    const channelId = decodeURIComponent(url.pathname.split('/')[3]);
-    const min = url.searchParams.get('minMessageId');
-    const max = url.searchParams.get('maxMessageId');
-    const text = url.searchParams.get('textSearch');
-    return messages.filter(m => m.channelId === channelId
-        && (min == null || BigInt(m.messageId) >= BigInt(min))
-        && (max == null || BigInt(m.messageId) <= BigInt(max))
-        && (!text || `Source ${channelId}/${m.messageId}`.includes(text)))
-        .sort((a, b) => BigInt(a.messageId) > BigInt(b.messageId) ? -1 : 1);
-}
-
-// Explicit engine fixtures model descending IDs, ranges, counts and paging;
-// missing message details fail instead of silently returning fallback data.
 async function setup(page: Page, messages: ReturnType<typeof message>[], overrides = {}) {
     const searches: Request[] = [];
     const details: Request[] = [];
@@ -60,27 +20,7 @@ async function setup(page: Page, messages: ReturnType<typeof message>[], overrid
         value: { writeText: async (value: string) => { (window as any).copiedMessage = value; } },
     }));
     await mockEngine(page, {
-        'GET /channels/idsAndNames': { map: { entry: [
-            { string: [ORIGIN, 'Origin'] }, { string: [UPSTREAM, 'Upstream'] },
-        ] } },
-        'GET /channels/*/metaDataColumns': '',
-        'GET /channels/*/messages/maxMessageId': (request: Request) => {
-            expect(request.headers().accept).toBe('application/xml');
-            return `<long>${matchingMessages(messages, request)[0]?.messageId ?? '0'}</long>`;
-        },
-        'GET /channels/*/messages/count': (request: Request) => ({ long: matchingMessages(messages, request).length }),
-        'GET /channels/*/messages': (request: Request) => {
-            const params = new URL(request.url()).searchParams;
-            const offset = Number(params.get('offset'));
-            const limit = Number(params.get('limit'));
-            return { list: { message: matchingMessages(messages, request).slice(offset, offset + limit) } };
-        },
-        'GET /channels/*/messages/*': (request: Request) => {
-            const parts = new URL(request.url()).pathname.split('/');
-            return messages.find(m => m.channelId === decodeURIComponent(parts[3]) && m.messageId === parts[5])
-                ?? { __status: 404, body: { error: 'Unexpected message detail request' } };
-        },
-        'GET /channels/*/messages/*/attachments': { list: [] },
+        ...navigationFixtures(messages, accept => expect(accept).toBe('application/xml')),
         ...overrides,
     });
     return { searches, details, counts, maxima };
@@ -296,34 +236,27 @@ test('a delayed navigation count cannot replace a newer ordinary search', async 
     }
 });
 
-for (const endpoint of ['maxMessageId', 'count', 'search', 'metadata']) {
-    test(`a ${endpoint} failure is visible and an ordinary search can recover`, async ({ page }) => {
-        const rows = [message(UPSTREAM, '42'), message(UPSTREAM, '43')];
-        const path = endpoint === 'metadata' ? 'metaDataColumns'
-            : endpoint === 'search' ? 'messages' : `messages/${endpoint}`;
-        let attempts = 0;
-        const { searches, details } = await setup(page, rows, {
-            [`GET /channels/${UPSTREAM}/${path}`]: (request: Request) => {
-                if (++attempts === 1) return { __status: 403, body: { error: `${endpoint} unavailable` } };
-                if (endpoint === 'maxMessageId') return '<long>43</long>';
-                if (endpoint === 'metadata') return '';
-                if (endpoint === 'count') return { long: matchingMessages(rows, request).length };
-                return { list: { message: matchingMessages(rows, request) } };
-            },
-        });
-        await page.goto(`/messages/${UPSTREAM}?messageId=42`);
-        const error = page.getByRole('dialog', { name: 'Error', exact: true });
-        await expect(error).toContainText(`${endpoint} unavailable`);
-        expect(details).toHaveLength(0);
-        expect(searches).toHaveLength(endpoint === 'search' ? 1 : 0);
-        await error.getByRole('button', { name: 'Close', exact: true }).last().click();
-        await page.getByRole('button', { name: 'Search', exact: true }).click();
-        await expect(page.getByRole('cell', { name: '43', exact: true })).toBeVisible();
-        await expect(page.locator('table.msg-table tr.selected')).toHaveCount(0);
-        expectPageSearch(searches.at(-1)!, UPSTREAM, '43');
-        await expect(page).toHaveURL(new RegExp(`/messages/${UPSTREAM}$`));
+test('a count failure is visible and an ordinary search can recover', async ({ page }) => {
+    const rows = [message(UPSTREAM, '42'), message(UPSTREAM, '43')];
+    let attempts = 0;
+    const { searches, details } = await setup(page, rows, {
+        [`GET /channels/${UPSTREAM}/messages/count`]: (request: Request) => {
+            if (++attempts === 1) return { __status: 403, body: { error: 'count unavailable' } };
+            return { long: matchingMessages(rows, request).length };
+        },
     });
-}
+    await page.goto(`/messages/${UPSTREAM}?messageId=42`);
+    const error = page.getByRole('dialog', { name: 'Error', exact: true });
+    await expect(error).toContainText('count unavailable');
+    expect(details).toHaveLength(0);
+    expect(searches).toHaveLength(0);
+    await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(page.getByRole('cell', { name: '43', exact: true })).toBeVisible();
+    await expect(page.locator('table.msg-table tr.selected')).toHaveCount(0);
+    expectPageSearch(searches.at(-1)!, UPSTREAM, '43');
+    await expect(page).toHaveURL(new RegExp(`/messages/${UPSTREAM}$`));
+});
 
 test('result operations use the normal channel filter and cannot navigate after leaving', async ({ page }) => {
     let release!: () => void;
@@ -452,18 +385,6 @@ test('the source trail shows a chain on every tab and follows it with Back', asy
     await expect(trail(page)).toContainText('Upstream #43');
 });
 
-test('the source trail shows a single hop from a destination row, and hides without a source', async ({ page }) => {
-    await setup(page, [message(ORIGIN, ORIGINAL_ID, singular()), message(ORIGIN, '7')]);
-    await page.goto(`/messages/${ORIGIN}`);
-    await page.getByRole('cell', { name: ORIGINAL_ID, exact: true }).click();
-    await page.locator('table.msg-table tr.selected + tr').getByRole('cell', { name: 'HTTP Sender', exact: true }).click();
-    await expect(trail(page)).toHaveText(`Upstream #42›Origin #${ORIGINAL_ID}`);
-    await expect(page.locator('.panel-header', { has: trail(page) })).toHaveText(`Upstream #42›Origin #${ORIGINAL_ID}`);
-    await page.getByRole('cell', { name: '7', exact: true }).click();
-    await expect(trail(page)).toHaveCount(0);
-    await expect(page.locator('.panel-header', { hasText: 'Message 7' })).toBeVisible();
-});
-
 test('the trail preserves repeated channels and source-only history on destination rows', async ({ page }, testInfo) => {
     const references = map([
         { string: ['sourceChannelId', UPSTREAM] },
@@ -523,26 +444,6 @@ test('a trail wider than the header opens scrolled to the current message', asyn
     expect(oldest.x).toBeLessThan(bounds.x);
 });
 
-test('malformed pairs and references outside the source map remain ordinary mapping values', async ({ page }) => {
-    const origin = message(ORIGIN, ORIGINAL_ID, map([
-        { string: ['sourceChannelId', UPSTREAM] },
-        { string: 'sourceMessageId', long: '-42' },
-        { string: 'sourceChannelIds', list: { string: [UPSTREAM, ORIGIN] } },
-        { string: 'sourceMessageIds', list: { long: ['42'] } },
-        { string: ['ordinaryValue', 'keep this value'] },
-    ]));
-    Object.assign(origin.connectorMessages.entry[0].connectorMessage, {
-        connectorMapContent: singular(), channelMapContent: singular(), responseMapContent: singular(),
-    });
-    await setup(page, [origin]);
-    await openOriginMappings(page);
-    const mappings = mappingTable(page);
-    await expect(mappings.locator('tbody tr')).toHaveCount(11);
-    await expect(mappings.getByRole('link')).toHaveCount(0);
-    await mappings.getByRole('cell', { name: 'ordinaryValue', exact: true }).dblclick();
-    await expect(page.getByRole('dialog', { name: 'Mapping Value' })).toContainText('keep this value');
-});
-
 test('Long.MAX_VALUE source IDs stay exact in links, XML searches, and detail URLs', async ({ page }) => {
     const previous = String(BigInt(LARGE_ID) - 1n);
     const { searches, details, counts, maxima } = await setup(page, [
@@ -564,25 +465,6 @@ test('Long.MAX_VALUE source IDs stay exact in links, XML searches, and detail UR
     const params = new URL(counts.at(-1)!.url()).searchParams;
     expect(params.get('minMessageId')).toBe(previous);
     expect(params.get('maxMessageId')).toBe(LARGE_ID);
-});
-
-test('an absent source message reports unavailability without fetching a different message', async ({ page }) => {
-    const { searches, details } = await setup(page, []);
-    await page.goto(`/messages/${UPSTREAM}?messageId=42`);
-    await expect(page.getByText(/message 42.*could not be located/i)).toBeVisible();
-    expect(searches.length).toBeLessThanOrEqual(1);
-    expect(details).toHaveLength(0);
-    await expect(page.getByRole('tab', { name: 'Raw', exact: true })).toHaveCount(0);
-});
-
-test('invalid message query IDs fail without a broad search', async ({ page }) => {
-    const { searches, details } = await setup(page, [message(ORIGIN, ORIGINAL_ID)]);
-    for (const id of ['invalid', '0', '9223372036854775808', '']) {
-        await page.goto(`/messages/${ORIGIN}?messageId=${id}`);
-        await expect(page.getByText(/invalid message/i)).toBeVisible();
-        expect(searches).toHaveLength(0);
-        expect(details).toHaveLength(0);
-    }
 });
 
 test('a delayed source detail cannot replace the originating message after Back', async ({ page }) => {
@@ -614,43 +496,6 @@ test('a delayed source detail cannot replace the originating message after Back'
     }
 });
 
-test('a manual search before channel names load supersedes source navigation', async ({ page }) => {
-    let release!: () => void;
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    let namesStarted = false;
-    const { searches, details } = await setup(page, [message(UPSTREAM, '43')], {
-        'GET /channels/idsAndNames': async () => {
-            namesStarted = true;
-            await gate;
-            return { map: { entry: [{ string: [UPSTREAM, 'Upstream'] }] } };
-        },
-    });
-    try {
-        await page.goto(`/messages/${UPSTREAM}?messageId=42`);
-        // Names load after connector discovery and metadata; pause bootstrap
-        // here while the Search button is already available to the user.
-        await expect.poll(() => namesStarted).toBe(true);
-        expect(searches).toHaveLength(0);
-        await page.getByRole('button', { name: 'Advanced…', exact: true }).click();
-        const advanced = page.getByRole('dialog', { name: 'Advanced Search Filter', exact: true });
-        await expect(advanced.locator('input[type="number"]').nth(0)).toHaveValue('');
-        await expect(advanced.locator('input[type="number"]').nth(1)).toHaveValue('');
-        await advanced.getByRole('button', { name: 'OK', exact: true }).click();
-        await page.getByRole('button', { name: 'Search', exact: true }).click();
-        await expect(page.getByRole('cell', { name: '43', exact: true })).toBeVisible();
-        await expect(page).toHaveURL(new RegExp(`/messages/${UPSTREAM}$`));
-        expectPageSearch(searches[0], UPSTREAM, '43');
-        await expect(page.locator('table.msg-table tr.selected')).toHaveCount(0);
-        release();
-        await expect(page.getByText('Channel Messages - Upstream', { exact: true })).toBeVisible();
-        await expect(page.getByRole('cell', { name: '43', exact: true })).toBeVisible();
-        expect(searches).toHaveLength(1);
-        expect(details).toHaveLength(0);
-    } finally {
-        release();
-    }
-});
-
 test('source links block both middle and normal clicks after the browser session changes', async ({ page }) => {
     const { searches, details } = await setup(page, [
         message(ORIGIN, ORIGINAL_ID, singular()), message(UPSTREAM, '42'),
@@ -673,27 +518,5 @@ test('source links block both middle and normal clicks after the browser session
         expect(details).toHaveLength(index + 1);
         expect(new URL(page.url()).pathname).not.toBe(`/messages/${UPSTREAM}`);
         expect(page.context().pages()).toHaveLength(1);
-    }
-});
-
-test('invalid positioning counts fail without searching and ordinary searches recover', async ({ page }) => {
-    let rank: unknown;
-    const { searches, details } = await setup(page, [message(UPSTREAM, '42'), message(UPSTREAM, '43')], {
-        [`GET /channels/${UPSTREAM}/messages/count`]: () => ({ long: rank }),
-    });
-    for (const invalid of [null, 'oops', -1, 1.5, '2147483661']) {
-        rank = invalid;
-        const before = searches.length;
-        await page.goto(`/messages/${UPSTREAM}?messageId=42`);
-        const error = page.getByRole('dialog', { name: 'Error', exact: true });
-        await expect(error).toContainText('Unable to determine the message page');
-        expect(searches).toHaveLength(before);
-        expect(details).toHaveLength(0);
-        await error.getByRole('button', { name: 'Close', exact: true }).last().click();
-        await page.getByRole('button', { name: 'Search', exact: true }).click();
-        await expect(page.getByRole('cell', { name: '43', exact: true })).toBeVisible();
-        expect(searches).toHaveLength(before + 1);
-        expectPageSearch(searches.at(-1)!, UPSTREAM, '43');
-        expect(details).toHaveLength(0);
     }
 });

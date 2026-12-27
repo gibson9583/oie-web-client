@@ -69,56 +69,6 @@ for (const surface of surfaces) {
     }
 }
 
-for (const expired of [false, true]) {
-    test(`channel export library lookup ${expired ? 'cannot start a picker after logout' : 'still permits export when unavailable'}`, async ({ page }) => {
-        await page.addInitScript(() => {
-            const probe: any = (window as any).libraryExportProbe = { pickers: 0, writes: 0 };
-            (window as any).showSaveFilePicker = async () => {
-                probe.pickers++;
-                return { createWritable: async () => ({
-                    write: async () => { probe.writes++; }, close: async () => {}, abort: async () => {},
-                }) };
-            };
-        });
-        let held = false, released = false, reads = 0;
-        let release!: () => void;
-        const gate = new Promise<void>(resolve => { release = resolve; });
-        await mockEngine(page, {
-            'GET /session-expiry-probe': { __status: 401 },
-            'GET /codeTemplateLibraries': async () => {
-                held = true; await gate; released = true;
-                return { __status: 503, body: 'linked libraries unavailable' };
-            },
-            'GET /channels/c-started': () => { reads++; return '<channel><id>c-started</id></channel>'; },
-        });
-        try {
-            await page.goto('/channels');
-            await page.getByText('Demo Started', { exact: true }).click();
-            await page.getByRole('button', { name: 'Export Channel', exact: true }).click();
-            await expect.poll(() => held).toBe(true);
-            if (expired) {
-                await page.evaluate(async () => {
-                    const api = await import(String('/core/api.js'));
-                    await api.get('/session-expiry-probe').catch(() => {});
-                });
-                await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
-            }
-            release();
-            await expect.poll(() => released).toBe(true);
-            if (expired) {
-                await page.waitForTimeout(150);
-                expect(await page.evaluate(() => (window as any).libraryExportProbe.pickers)).toBe(0);
-                expect(reads).toBe(0);
-                await expect(page.getByRole('dialog')).toHaveCount(0);
-            } else {
-                await expect.poll(() => page.evaluate(() => (window as any).libraryExportProbe.writes)).toBe(1);
-                expect(reads).toBe(1);
-                await expect(page.getByText(/Could not check linked code template libraries\. Exporting without them\.\s+HTTP 503\. "?linked libraries unavailable/)).toBeVisible();
-            }
-        } finally { release(); }
-    });
-}
-
 test('a channel export keeps resource assignments when the catalog is unavailable', async ({ page }) => {
     const opened = makeChannel('resource-export');
     let resourceReads = 0;

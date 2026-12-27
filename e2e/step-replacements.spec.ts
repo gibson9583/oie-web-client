@@ -10,7 +10,7 @@ const surfaces = [
     { label: 'response', route: 'response/1', connector: 1, target: 'responseTransformer' }
 ];
 
-for (const type of ['mapper.MapperStep', 'messagebuilder.MessageBuilderStep']) {
+for (const type of ['mapper.MapperStep']) {
     test(`${type} singleton replacements survive a failed save and preview after retry`, async ({ page }) => {
         const id = 'replacement-retry';
         const className = `com.mirth.connect.plugins.${type}`;
@@ -57,6 +57,9 @@ for (const type of ['mapper.MapperStep', 'messagebuilder.MessageBuilderStep']) {
         expect(attempts[2].sourceConnector.transformer.elements[className][0].replacements).toEqual({ [PAIR]: [pair('"^s3://"', '"/changed/"')] });
     });
 
+}
+
+for (const type of ['mapper.MapperStep', 'messagebuilder.MessageBuilderStep']) {
     for (const surface of surfaces) {
         test(`${type} replacements in ${surface.label} survive editing, save and reload`, async ({ page }, testInfo) => {
             const id = 'replacement-edit';

@@ -1,0 +1,61 @@
+// @vitest-environment jsdom
+import { expect, test } from 'vitest';
+import { screen, within } from '@testing-library/react';
+import { click, fill, visible } from './channel-import.js';
+import { choose, combo, field, openPanel, radio, select } from './connector-panel.js';
+
+test('HTTP Sender: Charset Encoding stays settable for application/x-www-form-urlencoded', async () => {
+    await openPanel('HTTP Sender');
+    // Default method is POST; switching the content type to form-urlencoded must
+    // NOT disable the charset (the engine uses it for the form entity).
+    fill(field('contentType'), 'application/x-www-form-urlencoded');
+    expect(field('charset').matches(':disabled')).toBe(false);
+});
+
+test('File Reader: S3 "Use Temporary Credentials" is disabled when Anonymous', async () => {
+    await openPanel('File Reader');
+    await select(combo('scheme'), 'S3');
+    await choose('anonymous', 'Yes');
+    expect(within(field('schemeProperties.useTemporaryCredentials')).getAllByRole('radio')[0].matches(':disabled')).toBe(true);
+});
+
+test('Database Reader: post-process options relabel under Aggregate Results', async () => {
+    await openPanel('Database Reader');
+    await visible('After each message');
+    await choose('aggregateResults', 'Yes');
+    await visible('For each row');
+    expect(screen.queryByText('After each message')).toBeNull();
+});
+
+test('Document Writer: "Test Write" is disabled when Output is Attachment', async () => {
+    await openPanel('Document Writer');
+    expect(screen.getByRole('button', { name: 'Test Write' }).matches(':disabled')).toBe(false);
+    await choose('output', 'Attachment');
+    expect(screen.getByRole('button', { name: 'Test Write' }).matches(':disabled')).toBe(true);
+});
+
+test('TCP Sender: Test Connection / Ports in Use grey by mode + local binding', async () => {
+    await openPanel('TCP Sender');
+    // Default is Client mode with no override: Test Connection on, Ports in Use off.
+    expect(screen.getByRole('button', { name: 'Test Connection' }).matches(':disabled')).toBe(false);
+    expect(screen.getByRole('button', { name: 'Ports in Use' }).matches(':disabled')).toBe(true);
+    // Server mode: Test Connection off (no remote to test), Ports in Use on (local bind).
+    await choose('serverMode', 'Server');
+    expect(screen.getByRole('button', { name: 'Test Connection' }).matches(':disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Ports in Use' }).matches(':disabled')).toBe(false);
+});
+
+test('TCP Listener: a saved Client-mode listener (wire-string boolean) keeps its remote fields editable', async () => {
+    await openPanel('TCP Listener', { serverMode: 'false' });
+    expect(radio('serverMode', 'Client').checked).toBe(true);
+    expect(field('remoteAddress').matches(':disabled')).toBe(false);
+    expect(field('remotePort').matches(':disabled')).toBe(false);
+    expect(field('maxConnections').matches(':disabled')).toBe(true);
+});
+
+test('Polling connector: Advanced Settings reveals the Active Days / Active Time editor', async () => {
+    await openPanel('File Reader');
+    await click('Advanced Settings');
+    await visible('Active Days');
+    await visible('Active Time');
+});

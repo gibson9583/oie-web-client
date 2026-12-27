@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import { Blob } from 'node:buffer';
 import { expect, test, vi } from 'vitest';
-import { act, fireEvent, screen, within } from '@testing-library/react';
+import { act, fireEvent, isInaccessible, screen, waitFor, within } from '@testing-library/react';
 import { exportFixtures, surfaces } from '../../e2e/editor-export-fixtures.js';
+import { click } from './channel-import.js';
+import { press } from './editor-controls.js';
+import { gate } from '../extract/gate.js';
 import { mountApp } from './app.jsx';
 
 // In jsdom the dynamic vendor URL is HTTP. Resolve it to the same library
@@ -59,4 +62,39 @@ for (const surface of surfaces) {
             expect(picker).toHaveBeenCalledTimes(1);
         });
     }
+}
+
+for (const expired of [false, true]) {
+    test(`channel export library lookup ${expired ? 'cannot start a picker after logout' : 'still permits export when unavailable'}`, async () => {
+        const pending = gate();
+        const write = vi.fn();
+        const picker = vi.fn(async () => ({
+            createWritable: async () => ({ write, close: async () => {}, abort: async () => {} }),
+        }));
+        vi.stubGlobal('showSaveFilePicker', picker);
+        let reads = 0;
+        const { expire } = await mountApp('/channels', { fixtures: {
+            'GET /codeTemplateLibraries': async () => {
+                await pending.hold();
+                return { __status: 503, body: 'linked libraries unavailable' };
+            },
+            'GET /channels/c-started': () => { reads++; return '<channel><id>c-started</id></channel>'; },
+        } });
+        try {
+            await press(await screen.findByText('Demo Started'));
+            await click('Export Channel');
+            await pending.started;
+            if (expired) await expire();
+            await act(async () => pending.release());
+            if (expired) {
+                expect(picker).not.toHaveBeenCalled();
+                expect(reads).toBe(0);
+                expect(screen.queryByRole('dialog')).toBeNull();
+            } else {
+                await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+                expect(reads).toBe(1);
+                expect(isInaccessible(await screen.findByText(/Could not check linked code template libraries\. Exporting without them\.\s+HTTP 503\. "?linked libraries unavailable/))).toBe(false);
+            }
+        } finally { pending.release(); }
+    });
 }

@@ -1,5 +1,6 @@
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
+import { CID, FIXTURES } from './message-actions-fixtures.js';
 
 /*
  * platform.registerMessageAction — a plugin's per-message action in the message
@@ -9,37 +10,6 @@ import { mockEngine } from './mock.js';
  * connectorMessage), isEnabled(ctx) gates per row, and the action's `task` flows
  * through the RBAC gate under the `message` group like every built-in item.
  */
-
-const CID = 'c-started';
-
-// One message with a source (metaDataId 0) and one destination (metaDataId 1),
-// in the XStream Map<Integer,ConnectorMessage> wire shape the client decodes.
-const MESSAGE = {
-    messageId: '12345', channelId: CID, serverId: 's1', receivedDate: { time: 1700000000000 }, processed: true,
-    connectorMessages: { entry: [
-        { int: 0, connectorMessage: {
-            metaDataId: 0, connectorName: 'Source', status: 'RECEIVED', receivedDate: { time: 1700000000000 },
-            raw: { content: 'MSH|^~\\&|SENDER|FAC|RECV|FAC|20231101||ADT^A01|MSG00001|P|2.3' }
-        } },
-        { int: 1, connectorMessage: {
-            metaDataId: 1, connectorName: 'HTTP Sender', status: 'SENT', receivedDate: { time: 1700000001000 },
-            sendDate: { time: 1700000002000 }, sendAttempts: 1, encoded: { content: '<x/>', dataType: 'XML' }
-        } }
-    ] }
-};
-
-const FIXTURES = {
-    [`GET /channels/${CID}/messages`]: (req: any) => {
-        const offset = Number(new URL(req.url()).searchParams.get('offset') || 0);
-        return { list: { message: offset > 0 ? [] : [MESSAGE] } };
-    },
-    [`GET /channels/${CID}/messages/count`]: { long: 1 },
-    [`GET /channels/${CID}/connectorNames`]: { map: { entry: [{ int: 0, string: 'Source' }, { int: 1, string: 'HTTP Sender' }] } },
-    [`GET /channels/${CID}/metaDataColumns`]: '',
-    'GET /channels/idsAndNames': { map: { entry: [{ string: [CID, 'Demo Started'] }] } },
-    [`GET /channels/${CID}/messages/12345`]: MESSAGE,
-    [`GET /channels/${CID}/messages/12345/attachments`]: ''
-};
 
 // Append a test plugin to the bundled manifest (the bundled plugins still load)
 // and serve its entry module from `source`. Same mechanism as rbac.spec.ts.
@@ -115,24 +85,4 @@ test('isEnabled gates a plugin message action per row', async ({ page }) => {
     await expect(menu).toBeHidden();
     await page.getByText('HTTP Sender', { exact: true }).click({ button: 'right' });
     await expect(page.getByRole('menu').getByRole('menuitem', { name: 'Destination Only' })).toBeVisible();
-});
-
-test('an RBAC controller hides a plugin message action by its task', async ({ page }) => {
-    await installPlugin(page, `
-        export function register(p) {
-            p.setAuthorizationController({ checkTask: (g, t) => !(g === 'message' && t === 'doDemoAction') });
-            p.registerMessageAction({ id: 'gated', label: 'Gated Action', icon: 'puzzle', task: 'doDemoAction', onInvoke: () => {} });
-        }`);
-    await mockEngine(page, FIXTURES);
-    await page.goto(`/messages/${CID}`);
-    await expect(page.getByText('12345', { exact: true })).toBeVisible();
-
-    await page.getByText('12345', { exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Reprocess Message', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Gated Action', exact: true })).toHaveCount(0);
-
-    await page.getByText('12345', { exact: true }).click({ button: 'right' });
-    const menu = page.getByRole('menu');
-    await expect(menu.getByRole('menuitem', { name: 'Reprocess Message' })).toBeVisible();
-    await expect(menu.getByRole('menuitem', { name: 'Gated Action' })).toHaveCount(0);
 });

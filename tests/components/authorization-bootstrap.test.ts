@@ -3,6 +3,8 @@ import { expect, test, vi } from 'vitest';
 import { fireEvent, screen } from '@testing-library/react';
 import type { Platform } from '@oie/web-shell';
 import { mountApp } from './app.jsx';
+import { press } from './editor-controls.js';
+import { button, show, visible } from './admin-actions.js';
 
 const failures = [
     { name: 'no entry', entry: null },
@@ -77,5 +79,42 @@ for (const failure of ['register', 'null-register']) {
         expect(registrationError).toHaveBeenCalledExactlyOnceWith('[plugins] ordinary register failed:',
             failure === 'register' ? expect.any(Error) : null);
         expect(platform.checkTask('view', 'doShowDashboard')).toBe(true);
+    });
+}
+
+async function expectPermitted(fixtures: Record<string, unknown>, missing = false) {
+    const { platform } = await mountApp('/dashboard', { fixtures });
+    if (missing) {
+        const dialog = await screen.findByRole('dialog');
+        expect(visible(dialog).textContent).toContain('The Web Support plugin is not installed');
+        await press(dialog.querySelector('.btn-primary')!);
+    }
+    visible(await button('Dashboard'));
+    await show('Demo Started');
+    expect(platform.checkTask('view', 'doShowDashboard')).toBe(true);
+}
+
+for (const mode of ['empty', 'missing']) {
+    test(`successful ${mode} discovery preserves engines without RBAC`, async () => {
+        await expectPermitted(mode === 'missing' ? {
+            'GET /webplugins': { __status: 404 },
+            'GET /extensions/websupport/webplugins': { __status: 405 },
+        } : { 'GET /webplugins': [] }, mode === 'missing');
+    });
+}
+
+for (const failure of ['incompatible', 'no-entry', 'empty-entry']) {
+    test(`an ordinary plugin ${failure} failure does not disable access`, async () => {
+        const register = vi.fn(() => { throw new Error('ordinary failure'); });
+        vi.doMock('/api/webplugins/ordinary/web/plugin.js', () => ({ register }));
+        await expectPermitted({
+            'GET /webplugins': ['ordinary'],
+            'GET /webplugins/ordinary/plugin.json': {
+                id: 'ordinary', version: '1.0.0',
+                oie: { apiMin: failure === 'incompatible' ? '999.0' : undefined },
+                client: { entry: failure === 'no-entry' ? null : failure === 'empty-entry' ? '' : 'web/plugin.js' },
+            },
+        });
+        expect(register).not.toHaveBeenCalled();
     });
 }

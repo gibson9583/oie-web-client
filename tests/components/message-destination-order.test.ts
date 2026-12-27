@@ -1,5 +1,8 @@
-import { test, expect } from './base.js';
-import { mockEngine } from './mock.js';
+// @vitest-environment jsdom
+import { expect, test } from 'vitest';
+import { fireEvent, isInaccessible, screen, waitFor } from '@testing-library/react';
+import { mountApp } from './app.jsx';
+import { cell, click, visible } from './message-actions.js';
 
 const CID = 'c-started';
 const names: Record<number, string> = {
@@ -29,10 +32,12 @@ function message(id: number, order: number[], includeSource: boolean) {
     };
 }
 
+const destinations = () => Array.from(document.querySelectorAll('.msg-table tbody tr.child'));
+
 for (const includeSource of [true, false]) {
-    test(`preserves each message's destination order ${includeSource ? 'with' : 'without'} its source`, async ({ page }) => {
+    test(`preserves each message's destination order ${includeSource ? 'with' : 'without'} its source`, async () => {
         const messages = [message(25, [4, 2, 3], includeSource), message(24, [2, 3, 4], includeSource)];
-        await mockEngine(page, {
+        await mountApp(`/messages/${CID}`, { fixtures: {
             [`GET /channels/${CID}/messages`]: { list: { message: messages } },
             [`GET /channels/${CID}/messages/count`]: { long: 2 },
             // Current connector configuration differs from message 25's history.
@@ -40,42 +45,38 @@ for (const includeSource of [true, false]) {
                 .map(int => ({ int, string: names[int] })) } },
             [`GET /channels/${CID}/messages/25`]: messages[0],
             [`GET /channels/${CID}/messages/25/attachments`]: '',
-        });
-        await page.goto(`/messages/${CID}`);
-        const destinations = page.locator('.msg-table tbody tr.child');
+        } });
         const expected = [4, 2, 3, 2, 3, 4].map(id => names[id]);
-        await expect(destinations).toHaveCount(6);
-        await expect(destinations.locator('td:nth-child(3)')).toHaveText(expected);
+        const order = () => destinations().map(row => row.querySelector('td:nth-child(3)')?.textContent);
+        await waitFor(() => expect(destinations()).toHaveLength(6));
+        expect(order()).toEqual(expected);
 
-        // A row still selects its actual connector ID after reordering.
-        await destinations.first().click();
-        await expect(destinations.first()).toHaveClass(/selected/);
-        await expect(page.getByRole('tabpanel', { name: 'Encoded', exact: true })).toContainText('connector-4');
+        fireEvent.click(destinations()[0]);
+        expect(destinations()[0].classList.contains('selected')).toBe(true);
+        expect((await screen.findByRole('tabpanel', { name: 'Encoded' })).textContent).toContain('connector-4');
 
-        // User sorting, collapsing and repeated searches preserve child order.
-        await page.getByRole('columnheader', { name: 'Received Date', exact: true }).click();
-        await expect(destinations.locator('td:nth-child(3)')).toHaveText(expected);
-        const toggle = page.locator('.msg-table tbody .msg-twisty').first();
-        await toggle.click();
-        await expect(destinations).toHaveCount(3);
-        await toggle.click();
-        await expect(destinations.locator('td:nth-child(3)')).toHaveText(expected);
-        await page.getByRole('button', { name: 'Search', exact: true }).click();
-        await expect(destinations.locator('td:nth-child(3)')).toHaveText(expected);
+        fireEvent.click(screen.getByRole('columnheader', { name: 'Received Date' }));
+        expect(order()).toEqual(expected);
+        const toggle = () => fireEvent.click(document.querySelector('.msg-table tbody .msg-twisty')!);
+        toggle();
+        expect(destinations()).toHaveLength(3);
+        toggle();
+        expect(order()).toEqual(expected);
+        await click('Search');
+        expect(order()).toEqual(expected);
     });
 }
 
-test('a singleton destination and an empty result remain valid', async ({ page }) => {
+test('a singleton destination and an empty result remain valid', async () => {
     const single = message(25, [4], false);
     let reads = 0;
-    await mockEngine(page, {
+    await mountApp(`/messages/${CID}`, { fixtures: {
         [`GET /channels/${CID}/messages`]: () => ({ list: { message: reads++ === 0
             ? [{ ...single, connectorMessages: { entry: single.connectorMessages.entry[0] } }] : [] } }),
         [`GET /channels/${CID}/messages/count`]: { long: 1 },
-    });
-    await page.goto(`/messages/${CID}`);
-    await expect(page.locator('.msg-table tbody tr.child')).toHaveCount(1);
-    await expect(page.getByRole('cell', { name: names[4], exact: true })).toBeVisible();
-    await page.getByRole('button', { name: 'Search', exact: true }).click();
-    await expect(page.getByText('No messages found', { exact: true })).toBeVisible();
+    } });
+    expect(isInaccessible(await cell(names[4]))).toBe(false);
+    expect(destinations()).toHaveLength(1);
+    await click('Search');
+    await visible('No messages found');
 });

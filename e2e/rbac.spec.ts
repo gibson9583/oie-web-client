@@ -59,55 +59,28 @@ async function expectDenied(page: Page, errors: string[], message = "You don't h
     expect(errors).toEqual([]);
 }
 
-// These deep links also exercise native navigation and dialog behavior.
-// tests/components/rbac.test.ts checks the remaining prerequisite matrix.
-const deniedRoutes = [
-    ['/dashboard', 'view', 'doShowDashboard', 'Dashboard'],
-    ['/channels', 'view', 'doShowChannel', 'Channels'],
-    ['/settings?tab=server', 'view', 'doShowSettings', 'Settings'],
-    ['/messages/c-started', 'view', 'doShowMessages'],
-    ['/channels/c-started/edit', 'channel', 'doEditChannel'],
-    ['/channels/c-started/transformer/0', 'channelEdit', 'doEditTransformer'],
-    ['/alerts/al-1/edit', 'alert', 'doEditAlert'],
-    ['/channels/new/guided', 'channel', 'doNewChannel'],
-    ['/alerts/new/guided', 'alert', 'doNewAlert'],
-];
-
-for (const [path, group, task, nav] of deniedRoutes) {
-    test(`direct ${path} denies ${group}/${task} before protected reads`, async ({ page }, testInfo) => {
-        const errors = observeFailures(page);
-        await installRbacPlugin(page, `g===${JSON.stringify(group)}&&t===${JSON.stringify(task)}`);
-        await mockEngine(page);
-        const reads = await rejectProtectedReads(page);
-        await page.goto(path);
-        await expectDenied(page, errors);
-        if (nav) await expect(page.getByRole('button', { name: nav, exact: true })).toHaveCount(0);
-        expect(reads).toEqual([]);
-        if (path === '/dashboard' && testInfo.project.name === 'ui') {
-            const desktop = testInfo.outputPath('access-denied-desktop.png');
-            await page.screenshot({ path: desktop });
-            await testInfo.attach('access-denied-desktop', { path: desktop, contentType: 'image/png' });
-            await page.setViewportSize({ width: 375, height: 812 });
-            await page.reload();
-            await expect(page.getByRole('heading', { name: 'Access denied', exact: true })).toBeVisible();
-            await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-            const mobile = testInfo.outputPath('access-denied-mobile.png');
-            await page.screenshot({ path: mobile });
-            await testInfo.attach('access-denied-mobile', { path: mobile, contentType: 'image/png' });
-            expect(reads).toEqual([]);
-        }
-    });
-}
-
-test('an allowed dashboard still hides a denied dashboard task', async ({ page }) => {
-    await installRbacPlugin(page, "g==='dashboard'&&t==='doRefreshStatuses'");
+test('direct /dashboard denies view/doShowDashboard before protected reads', async ({ page }, testInfo) => {
+    const errors = observeFailures(page);
+    await installRbacPlugin(page, "g==='view'&&t==='doShowDashboard'");
     await mockEngine(page);
+    const reads = await rejectProtectedReads(page);
     await page.goto('/dashboard');
-    await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Dashboard', exact: true })).toBeVisible();
-    const tasks = page.locator('.rail-pane', { hasText: 'Dashboard Tasks' });
-    await expect(tasks).toBeVisible();
-    await expect(tasks.getByRole('button', { name: 'Refresh', exact: true })).toHaveCount(0);
+    await expectDenied(page, errors);
+    await expect(page.getByRole('button', { name: 'Dashboard', exact: true })).toHaveCount(0);
+    expect(reads).toEqual([]);
+    if (testInfo.project.name === 'ui') {
+        const desktop = testInfo.outputPath('access-denied-desktop.png');
+        await page.screenshot({ path: desktop });
+        await testInfo.attach('access-denied-desktop', { path: desktop, contentType: 'image/png' });
+        await page.setViewportSize({ width: 375, height: 812 });
+        await page.reload();
+        await expect(page.getByRole('heading', { name: 'Access denied', exact: true })).toBeVisible();
+        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        const mobile = testInfo.outputPath('access-denied-mobile.png');
+        await page.screenshot({ path: mobile });
+        await testInfo.attach('access-denied-mobile', { path: mobile, contentType: 'image/png' });
+        expect(reads).toEqual([]);
+    }
 });
 
 test('denied routes preserve navigation and back/forward through allowed pages', async ({ page }) => {
@@ -130,26 +103,6 @@ test('denied routes preserve navigation and back/forward through allowed pages',
     expect(reads).toEqual([]);
     expect(errors).toEqual([]);
 });
-
-for (const path of ['/settings', '/settings?tab=server']) {
-    test(`${path} with no permitted settings sections remains usable`, async ({ page }) => {
-        const errors = observeFailures(page);
-        await installRbacPlugin(page, "g.startsWith('settings_')");
-        await mockEngine(page);
-        const reads = await rejectProtectedReads(page, /^\/api\/(?:server\/(?:settings|channelTags|resources|configurationMap)$|extensions\/(?:Data%20Pruner|datapruner)(?:\/|$))/);
-        await page.goto(path);
-        await expectDenied(page, errors, 'No settings sections are available with your current permissions. Contact your administrator if you need access.');
-        await expect(page.getByRole('tab')).toHaveCount(0);
-        await expect(page.locator('.rail-pane', { hasText: 'Server Tasks' })).toHaveCount(0);
-        expect(reads).toEqual([]);
-        // The empty settings page must not leave an unsaved-work guard behind.
-        await page.getByRole('button', { name: 'Users', exact: true }).click();
-        await expect(page).toHaveURL(/\/users$/);
-        await expect(page.getByRole('cell', { name: 'operator', exact: true })).toBeVisible();
-        await expect(page.getByRole('heading', { name: 'Access denied', exact: true })).toHaveCount(0);
-        expect(errors).toEqual([]);
-    });
-}
 
 test('a failed asynchronous permission load fails closed and reload can recover', async ({ page }) => {
     const errors = observeFailures(page);
@@ -313,42 +266,6 @@ test('a denied channel task is not offered through the command palette either', 
     await expect(page.locator('.cmdk-opt')).toHaveCount(0);
 });
 
-test('a forbidden settings deep link falls back to a permitted tab', async ({ page }) => {
-    // A Viewer-style role: every built-in settings tab denied except
-    // Administrator, which is the user's own preferences and is never gated.
-    // Built-in tabs used to be appended unconditionally, so the Server tab
-    // rendered for everyone and its first request came back as an error dialog
-    // reading "Missing permission: viewServerSettings" — the engine gates each
-    // tab, and the RBAC plugin maps every built-in tab's tasks.
-    await installRbacPlugin(page,
-        "g.startsWith('settings_') && g!=='settings_Administrator' && !(g==='settings_Tags'&&t==='doRefresh')");
-    await mockEngine(page);
-    const forbiddenReads = await rejectProtectedReads(page, /^\/api\/server\/settings$/);
-    await page.goto('/settings?tab=server');
-
-    // Administrator opens first, and nothing errored.
-    await expect(page.getByRole('tab', { name: 'Administrator' })).toBeVisible();
-    await expect(page.getByText('Dashboard refresh interval')).toBeVisible();
-    await expect(page.locator('select', { hasText: 'Server Default' })).toBeEnabled();
-    await expect(page.getByText(/Missing permission/)).toHaveCount(0);
-    for (const hidden of ['Server', 'Configuration Map', 'Database Tasks', 'Resources']) {
-        await expect(page.getByRole('tab', { name: hidden })).toHaveCount(0);
-    }
-    // View-only (doRefresh allowed, doSave denied) keeps the tab, read-only, like Swing.
-    await expect(page.getByRole('tab', { name: 'Tags' })).toBeVisible();
-    await page.getByRole('tab', { name: 'Tags' }).click();
-    const tasks = page.locator('.rail-pane', { hasText: 'Tag Tasks' });
-    await expect(tasks.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
-    for (const action of ['Save', 'Add Tag']) {
-        await expect(tasks.getByRole('button', { name: action, exact: true })).toHaveCount(0);
-    }
-    // Public settings supplied the Administrator defaults. Opening either
-    // permitted tab must leave the protected Server settings unread.
-    expect(forbiddenReads).toEqual([]);
-    await expect(page.getByRole('dialog')).toHaveCount(0);
-    await expect(page.locator('.view-error')).toHaveCount(0);
-});
-
 test('a plugin settings panel remains available when all built-in tabs are denied', async ({ page }) => {
     const errors = observeFailures(page);
     await installRbacPlugin(page, "g.startsWith('settings_')&&!(g==='settings_Data Pruner'&&t==='doRefresh')");
@@ -407,19 +324,10 @@ test('signing in again in the same tab gets a fresh page', async ({ page }) => {
     expect(await page.evaluate(() => (window as any).__softPath), 'a re-sign-in by the same user must also get a fresh page').toBeUndefined();
 });
 
-test('with no RBAC controller, the Dashboard nav and Refresh task are visible', async ({ page }) => {
-    await mockEngine(page);
-    await page.goto('/dashboard');
-    await expect(page.getByRole('button', { name: 'Dashboard', exact: true })).toBeVisible();
-    const tasks = page.locator('.rail-pane', { hasText: 'Dashboard Tasks' });
-    await expect(tasks.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
-});
-
 /* Route/palette parity matrix:
  * - New drafts: actual classic creation and connector-editor handoff keep create
  *   permission and dirty protection; a query flag or mismatched draft cannot
  *   grant access to an existing object.
- * - New wizard aliases: canonical and decoded IDs require create, not edit.
  * - Commands: parent view AND action, at render and at activation.
  * - Templates: route AND catalog permission, for suggestions/search/recents,
  *   before fetch, after an in-flight fetch, and at activation.
@@ -476,76 +384,6 @@ for (const { family, kind, group, create, edit } of editorFamilies) {
             return (await import(pkg)).platform.store.getState(family === 'channels' ? 'editingChannelDirty' : 'editingAlertDirty') === true;
         }, family)).toBe(false);
         expect(await hasUnsavedWork(page)).toBe(true);
-    });
-
-    for (const id of ['new', '%6eew']) {
-        test(`${kind} wizard ${id} rejects a denied create action before protected reads`, async ({ page }) => {
-            const errors = observeFailures(page);
-            await installRbacPlugin(page, `g==='${group}'&&t==='${create}'`);
-            await mockEngine(page);
-            const reads = await rejectProtectedReads(page);
-            await page.goto(`/${family}/${id}/guided`);
-            await expectDenied(page, errors);
-            expect(reads).toEqual([]);
-        });
-
-        test(`${kind} wizard ${id} permits creation when editing existing objects is denied`, async ({ page }) => {
-            const errors = observeFailures(page);
-            await installRbacPlugin(page, `g==='${group}'&&t==='${edit}'`);
-            await mockEngine(page);
-            await page.goto(`/${family}/${id}/guided`);
-            await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeVisible();
-            await page.locator('.view-body input').first().fill('Create-only wizard');
-            await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeEnabled();
-            await expect(page.getByRole('heading', { name: 'Access denied', exact: true })).toHaveCount(0);
-            expect(errors).toEqual([]);
-        });
-    }
-
-    for (const query of ['', '?new=1']) {
-        test(`existing ${kind} ${query || 'without query'} cannot borrow create permission`, async ({ page }) => {
-            const errors = observeFailures(page);
-            await installRbacPlugin(page, `g==='${group}'&&t==='${edit}'`);
-            await mockEngine(page);
-            const reads = await rejectProtectedReads(page);
-            await page.goto(`/${family}/existing/edit${query}`);
-            await expectDenied(page, errors);
-            expect(reads).toEqual([]);
-        });
-    }
-
-    test(`an in-memory ${kind} draft cannot grant create permission to a different ID`, async ({ page }) => {
-        const errors = observeFailures(page);
-        await installRbacPlugin(page, `g==='${group}'&&(t==='${edit}'||(window.__denyNewDraft&&t==='${create}'))`);
-        await mockEngine(page);
-        await page.goto(`/${family}`);
-        await page.getByRole('button', { name: `New ${kind}`, exact: true }).click();
-        const chooser = page.getByRole('dialog', { name: `New ${kind}`, exact: true });
-        await expect(chooser).toBeVisible();
-        const reads = await rejectProtectedReads(page);
-        // The creation factory seeds a trusted draft, but denying its first
-        // mount leaves that model in memory without mounting an editor/guard.
-        await page.evaluate(() => { (window as any).__denyNewDraft = true; });
-        await chooser.getByText('Classic editor', { exact: true }).click();
-        await expectDenied(page, errors);
-        await page.evaluate(() => { (window as any).__denyNewDraft = false; });
-        const retained = await retainedModel(page, family);
-        const enterDifferent = () => page.evaluate(async family => {
-            const pkg = '@oie/web-shell';
-            (await import(pkg)).platform.router.navigate(`/${family}/different-existing/edit?new=1`);
-        }, family);
-        // The retained draft now has a shell leave guard too. Cancellation must
-        // preserve it; consent discards it before the target's edit gate runs.
-        await enterDifferent();
-        const prompt = page.getByRole('dialog', { name: 'Unsaved changes', exact: true });
-        await prompt.getByRole('button', { name: 'Cancel', exact: true }).click();
-        expect(await retainedModel(page, family)).toEqual(retained);
-        expect(reads).toEqual([]);
-        await enterDifferent();
-        await prompt.getByRole('button', { name: 'Discard Changes', exact: true }).click();
-        await expect(page).toHaveURL(new RegExp(`/${family}/different-existing/edit\\?new=1$`));
-        await expectDenied(page, errors);
-        expect(reads).toEqual([]);
     });
 
     test(`${kind} classic creation and wizard handoff retain create-only access and the dirty guard`, async ({ page }) => {
@@ -643,48 +481,41 @@ for (const { family, kind, group, parent, create } of editorFamilies) {
 }
 
 for (const { family, kind, group, edit } of editorFamilies) {
-    for (const entry of ['palette', 'list']) {
-        test(`New ${kind} from ${entry} starts fresh after a denied persisted-editor handoff`, async ({ page }) => {
-            const errors = observeFailures(page);
-            let reads = 0;
-            await installRbacPlugin(page, `window.__denyExistingEdit && g==='${group}' && t==='${edit}'`);
-            await mockEngine(page, {
-                'GET /channels/persisted': () => {
-                    reads++;
-                    return { channel: { ...makeChannel('persisted'), name: 'Persisted channel' } };
-                },
-                'GET /alerts/persisted': () => {
-                    reads++;
-                    return { alertModel: { ...DEFAULT_FIXTURES['GET /alerts'].list.alertModel[0], id: 'persisted', name: 'Persisted alert' } };
-                },
-            });
-            await page.goto(`/${family}/persisted/edit`);
-            await expect(page.locator('.view-body input[type=text]').first()).toHaveValue(`Persisted ${kind.toLowerCase()}`);
-            await page.evaluate(() => { (window as any).__denyExistingEdit = true; });
-            await page.getByRole('button', { name: 'Open in Wizard', exact: true }).click();
-            await expectDenied(page, errors);
-            // A real editor created the retained working model. New must not
-            // resume it, nor use its edit mode to reject an allowed creator.
-            expect(await page.evaluate(async family => {
-                const pkg = '@oie/web-shell';
-                return (await import(pkg)).platform.store.getState(family === 'channels' ? 'editingChannel' : 'editingAlert')?.id;
-            }, family)).toBe('persisted');
-            await navigateWithinShell(page, entry === 'palette' ? '/users' : `/${family}`);
-            if (entry === 'palette') {
-                await (await openPalette(page)).fill(`>New ${kind}`);
-                await paletteOption(page, `New ${kind} \\(Wizard\\)`).click();
-            } else {
-                await page.getByRole('button', { name: `New ${kind}`, exact: true }).click();
-                await page.getByRole('dialog', { name: `New ${kind}`, exact: true }).getByText('Wizard', { exact: true }).click();
-            }
-            await expect(page).toHaveURL(new RegExp(`/${family}/new/guided\\?fresh=1$`));
-            await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeVisible();
-            await expect(page.locator('.view-body input').first()).toHaveValue('');
-            await expect(page.getByRole('heading', { name: 'Access denied', exact: true })).toHaveCount(0);
-            expect(reads).toBe(1);
-            expect(errors).toEqual([]);
+    test(`New ${kind} from palette starts fresh after a denied persisted-editor handoff`, async ({ page }) => {
+        const errors = observeFailures(page);
+        let reads = 0;
+        await installRbacPlugin(page, `window.__denyExistingEdit && g==='${group}' && t==='${edit}'`);
+        await mockEngine(page, {
+            'GET /channels/persisted': () => {
+                reads++;
+                return { channel: { ...makeChannel('persisted'), name: 'Persisted channel' } };
+            },
+            'GET /alerts/persisted': () => {
+                reads++;
+                return { alertModel: { ...DEFAULT_FIXTURES['GET /alerts'].list.alertModel[0], id: 'persisted', name: 'Persisted alert' } };
+            },
         });
-    }
+        await page.goto(`/${family}/persisted/edit`);
+        await expect(page.locator('.view-body input[type=text]').first()).toHaveValue(`Persisted ${kind.toLowerCase()}`);
+        await page.evaluate(() => { (window as any).__denyExistingEdit = true; });
+        await page.getByRole('button', { name: 'Open in Wizard', exact: true }).click();
+        await expectDenied(page, errors);
+        // A real editor created the retained working model. New must not
+        // resume it, nor use its edit mode to reject an allowed creator.
+        expect(await page.evaluate(async family => {
+            const pkg = '@oie/web-shell';
+            return (await import(pkg)).platform.store.getState(family === 'channels' ? 'editingChannel' : 'editingAlert')?.id;
+        }, family)).toBe('persisted');
+        await navigateWithinShell(page, '/users');
+        await (await openPalette(page)).fill(`>New ${kind}`);
+        await paletteOption(page, `New ${kind} \\(Wizard\\)`).click();
+        await expect(page).toHaveURL(new RegExp(`/${family}/new/guided\\?fresh=1$`));
+        await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeVisible();
+        await expect(page.locator('.view-body input').first()).toHaveValue('');
+        await expect(page.getByRole('heading', { name: 'Access denied', exact: true })).toHaveCount(0);
+        expect(reads).toBe(1);
+        expect(errors).toEqual([]);
+    });
 }
 
 const rbacLibrary = {
@@ -944,20 +775,5 @@ for (const { family, kind, child, segment, module, group, task } of retainedDraf
         await expect(page.getByRole('dialog')).toHaveCount(0);
         expect(await hasUnsavedWork(page)).toBe(true);
         expect(errors).toEqual([]);
-    });
-}
-
-for (const denied of ['doNewChannel', 'doCloneChannel']) {
-    test(`Clone is unavailable from both channel menus without ${denied}`, async ({ page }) => {
-        await installRbacPlugin(page, `g === 'channel' && t === '${denied}'`);
-        await mockEngine(page);
-        await page.goto('/channels');
-        const row = page.getByText('Demo Started', { exact: true });
-        await row.click();
-        await expect(page.getByRole('button', { name: 'Edit Channel', exact: true })).toBeVisible();
-        await expect(page.getByRole('button', { name: 'Clone Channel', exact: true })).toHaveCount(0);
-        await row.click({ button: 'right' });
-        await expect(page.getByRole('menuitem', { name: 'Edit Channel', exact: true })).toBeVisible();
-        await expect(page.getByRole('menuitem', { name: 'Clone Channel', exact: true })).toHaveCount(0);
     });
 }

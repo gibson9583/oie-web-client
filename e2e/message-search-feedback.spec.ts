@@ -1,17 +1,13 @@
-import type { Page, Request } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
+import { CID, PATH, message, rows, feedbackFixtures } from './message-search-feedback-fixtures.js';
 
 // Exercise overlapping submissions without stopping for confirmation.
 test.beforeEach(async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('webadmin-prefs:e2e-server-1:1', JSON.stringify({ textSearchWarning: false })));
 });
 
-const CID = 'c-started';
-const PATH = `/channels/${CID}/messages`;
-const message = (id: number, channelId = CID) => ({ messageId: String(id), channelId,
-    connectorMessages: { entry: { int: 0, connectorMessage: { metaDataId: 0, connectorName: 'Source', status: 'RECEIVED' } } } });
-const rows = Array.from({ length: 21 }, (_, index) => message(1000 - index));
 const feedback = (page: Page) => page.getByRole('status').filter({ hasText: /^Search/ });
 const results = (page: Page) => page.getByRole('region', { name: 'Message results', exact: true });
 const gate = () => {
@@ -23,12 +19,7 @@ const settle = (page: Page) => page.evaluate(() => new Promise<void>(resolve => 
 
 async function open(page: Page, fixtures = {}, query = '') {
     await page.setViewportSize({ width: 1600, height: 900 });
-    await mockEngine(page, {
-        [`GET ${PATH}`]: { list: { message: rows } },
-        [`GET ${PATH}/count`]: { long: rows.length },
-        'GET /channels/idsAndNames': { map: { entry: [{ string: [CID, 'Demo Started'] }, { string: ['c-stopped', 'Demo Stopped'] }] } },
-        ...fixtures,
-    });
+    await mockEngine(page, { ...feedbackFixtures, ...fixtures });
     await page.goto(`/messages/${CID}${query}`);
 }
 
@@ -167,13 +158,6 @@ for (const failure of ['metadata', 'messages']) {
     });
 }
 
-test('connectorNames discovery failure does not mislabel a successful message search', async ({ page }) => {
-    await open(page, { [`GET /channels/${CID}/connectorNames`]: { __status: 503, body: { error: 'Names unavailable' } } });
-    await closeError(page);
-    await expect(feedback(page)).toHaveText('Search complete.');
-    await expect(page.getByRole('cell', { name: '1000', exact: true })).toBeVisible();
-});
-
 for (const olderFails of [false, true]) {
     test(`superseded ${olderFails ? 'failure' : 'success'} after the latest response cannot change its feedback`, async ({ page }) => {
         const old = gate(), latest = gate();
@@ -237,94 +221,6 @@ test('an earlier Count cannot end a pending search or change the latest pager', 
     } finally { count.release(); search.release(); }
 });
 
-test('a completed message removal refresh supersedes a pending response from before the write', async ({ page }) => {
-    const hold = gate();
-    let searches = 0, removed = false;
-    await open(page, {
-        [`GET ${PATH}`]: async () => {
-            const snapshot = removed ? [] : [message(42)];
-            if (++searches === 2) await hold.promise;
-            return { list: { message: snapshot } };
-        },
-        [`GET ${PATH}/42`]: message(42),
-        [`DELETE ${PATH}/42`]: () => { removed = true; return ''; },
-    });
-    try {
-        await expect(feedback(page)).toHaveText('Search complete.');
-        await page.getByRole('cell', { name: '42', exact: true }).click();
-        await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-        await expect.poll(() => searches).toBe(2);
-        await page.getByRole('button', { name: 'Remove Message', exact: true }).click();
-        await page.getByRole('dialog', { name: 'Remove message', exact: true }).getByRole('button', { name: 'Remove', exact: true }).click();
-        await expect.poll(() => searches).toBe(3);
-        await expect(feedback(page)).toHaveText('Search complete. No messages found.');
-        const finished = page.waitForResponse(response => new URL(response.url()).pathname === `/api${PATH}`);
-        hold.release();
-        await (await finished).finished();
-        await settle(page);
-        await expect(feedback(page)).toHaveText('Search complete. No messages found.');
-        await expect(page.getByRole('cell', { name: '42', exact: true })).toHaveCount(0);
-        await expect(page.locator('.counts')).toHaveText('No results');
-    } finally { hold.release(); }
-});
-
-test('an empty page after pruning reports only that page as empty', async ({ page }) => {
-    await open(page, {
-        [`GET ${PATH}`]: (request: Request) => ({ list: { message: new URL(request.url()).searchParams.get('offset') === '0' ? rows : [] } }),
-    });
-    await expect(feedback(page)).toHaveText('Search complete.');
-    await page.getByRole('button', { name: 'Next ›', exact: true }).click();
-    await expect(feedback(page)).toHaveText('Search complete. No messages on this page.');
-    await expect(results(page)).toContainText('No messages on this page');
-    await expect(page.getByText('No messages found', { exact: true })).toHaveCount(0);
-});
-
-test('invalid navigation targets do not claim an empty search and a manual search recovers', async ({ page }) => {
-    await open(page, {}, '?messageId=invalid');
-    await expect(feedback(page)).toHaveText('Search not run. Check the message ID.');
-    await expect(results(page)).toContainText('Search did not complete.');
-    await expect(page.getByText('No messages found', { exact: true })).toHaveCount(0);
-    await page.getByRole('button', { name: 'Search', exact: true }).click();
-    await expect(feedback(page)).toHaveText('Search complete.');
-});
-
-for (const leave of ['channel', 'session']) {
-    test(`late search feedback is discarded after a ${leave} change`, async ({ page }) => {
-        const hold = gate();
-        let searches = 0;
-        await open(page, {
-            [`GET ${PATH}`]: async () => {
-                if (++searches > 1) { await hold.promise; return { __status: 503, body: { error: 'Old search failed' } }; }
-                return { list: { message: rows } };
-            },
-            'GET /channels/c-stopped/messages': { list: { message: [message(77, 'c-stopped')] } },
-            'GET /session-expiry-probe': { __status: 401 },
-        });
-        try {
-            await expect(feedback(page)).toHaveText('Search complete.');
-            await page.getByRole('button', { name: 'Search', exact: true }).click();
-            await expect.poll(() => searches).toBe(2);
-            if (leave === 'channel') {
-                await page.getByRole('combobox', { name: 'Channel', exact: true }).selectOption('c-stopped');
-                await expect(page.getByRole('cell', { name: '77', exact: true })).toBeVisible();
-            } else {
-                await page.evaluate(async () => {
-                    const api = await import(String('/core/api.js'));
-                    await api.get('/session-expiry-probe').catch(() => {});
-                });
-                await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
-            }
-            const finished = page.waitForResponse(response => new URL(response.url()).pathname === `/api${PATH}`);
-            hold.release();
-            await (await finished).finished();
-            await settle(page);
-            await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toHaveCount(0);
-            if (leave === 'channel') await expect(feedback(page)).toHaveText('Search complete.');
-            else await expect(feedback(page)).toHaveCount(0);
-        } finally { hold.release(); }
-    });
-}
-
 test('pending search indicators respect reduced motion', async ({ page }) => {
     const hold = gate();
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -363,51 +259,5 @@ for (const width of [800, 500]) {
         expect(geometry.width).toBeGreaterThanOrEqual(geometry.rowWidth - 1);
         expect(geometry.textHeight).toBeLessThanOrEqual(geometry.lineHeight * (width === 500 ? 2 : 1) + 1);
         await page.screenshot({ path: testInfo.outputPath('narrow-metadata-failure.png'), animations: 'disabled' });
-    });
-}
-
-for (const action of ['Next ›', 'Remove Message']) {
-    test(`${action} failure does not suggest Search as a retry of the displayed result`, async ({ page }) => {
-        let fail = false;
-        const requests: URLSearchParams[] = [];
-        await open(page, {
-            [`GET ${PATH}`]: (request: Request) => {
-                const params = new URL(request.url()).searchParams;
-                requests.push(params);
-                if (fail) return { __status: 503, body: { error: 'Messages unavailable' } };
-                return { list: { message: Array.from({ length: 21 }, (_, i) => message(1000 - Number(params.get('offset')) - i)) } };
-            },
-            [`GET ${PATH}/count`]: { long: 100 },
-            [`GET ${PATH}/980`]: message(980),
-            [`DELETE ${PATH}/980`]: () => { fail = true; return ''; },
-        });
-        await expect(feedback(page)).toHaveText('Search complete.');
-        await page.getByRole('button', { name: 'Count', exact: true }).click();
-        await expect(page.locator('.counts')).toHaveText('1–20 of 100');
-        await page.getByRole('button', { name: 'Next ›', exact: true }).click();
-        await expect(page.locator('.counts')).toHaveText('21–40 of 100');
-        const summary = await page.getByText(/^Current Search:/).textContent();
-        // Staged criteria differ from the committed result used by paging and
-        // post-write refreshes. Search would start a different query at page 1.
-        await page.getByPlaceholder('Search message content…').fill('staged criteria');
-        if (action === 'Remove Message') {
-            await page.getByRole('cell', { name: '980', exact: true }).click();
-            await page.getByRole('button', { name: action, exact: true }).click();
-            await page.getByRole('dialog', { name: 'Remove message', exact: true }).getByRole('button', { name: 'Remove', exact: true }).click();
-        } else {
-            fail = true;
-            await page.getByRole('button', { name: action, exact: true }).click();
-        }
-        await closeError(page);
-        await expect(feedback(page)).toHaveText('Search failed.');
-        await expect(page.locator('.counts')).toHaveText('21–40 of 100');
-        await expect(page.getByText(/^Current Search:/)).toHaveText(summary!);
-        expect(requests.at(-1)!.get('textSearch')).toBeNull();
-        expect(requests.at(-1)!.get('offset')).toBe(action === 'Next ›' ? '40' : '20');
-        await page.getByRole('button', { name: 'Search', exact: true }).click();
-        await closeError(page);
-        await expect(feedback(page)).toHaveText('Search failed. Try Search again.');
-        expect(requests.at(-1)!.get('textSearch')).toBe('staged criteria');
-        expect(requests.at(-1)!.get('offset')).toBe('0');
     });
 }

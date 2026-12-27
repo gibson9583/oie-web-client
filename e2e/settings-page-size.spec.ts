@@ -81,41 +81,6 @@ for (const [messageSize, eventSize] of [['1', '37'], ['37', '999'], ['999', '001
     });
 }
 
-test('a previously saved event size of 20 survives the new default', async ({ page }) => {
-    await openSettings(page, { messagePageSize: 37, eventPageSize: 20 });
-    await expect(field(page, 'Message')).toHaveValue('37');
-    await expect(field(page, 'Event')).toHaveValue('20');
-    await save(page);
-    expect(await saved(page)).toMatchObject({ messagePageSize: 37, eventPageSize: 20 });
-    await browserDefaults(page, 37, 20);
-});
-
-for (const kind of ['Message', 'Event'] as const) {
-    test(`invalid ${kind.toLowerCase()} defaults retain the draft without saving any settings`, async ({ page }) => {
-        const writes = await openSettings(page, { messagePageSize: 37, eventPageSize: 55 });
-        const before = await saved(page);
-        const themeBefore = await page.locator('html').getAttribute('data-theme');
-        await field(page, kind === 'Message' ? 'Event' : 'Message').fill('88');
-        await page.locator('select').filter({ has: page.locator('option[value="dark"]') }).selectOption(themeBefore === 'dark' ? 'light' : 'dark');
-        for (const value of ['', '0', '-1', '1.5', '1000', '1e2']) {
-            await field(page, kind).fill(value);
-            await page.getByRole('button', { name: 'Save', exact: true }).click();
-            await closeError(page, `${kind} browser page size must be a whole number from 1 to 999.`);
-            expect(await saved(page)).toEqual(before);
-            expect(writes).toHaveLength(0);
-            expect(await dirty(page)).toBe(true);
-            await expect(field(page, kind)).toHaveValue(value);
-            await expect(page.locator('html')).toHaveAttribute('data-theme', themeBefore!);
-            await expect(page.locator('.toast-msg', { hasText: 'Preferences saved' })).toHaveCount(0);
-        }
-        await field(page, kind).fill('1');
-        await save(page);
-        expect(await saved(page)).toMatchObject(kind === 'Message'
-            ? { messagePageSize: 1, eventPageSize: 88 } : { messagePageSize: 88, eventPageSize: 1 });
-        expect(writes).toHaveLength(1);
-    });
-}
-
 test('Save Changes keeps invalid page-size settings open until corrected', async ({ page }) => {
     const writes = await openSettings(page);
     await field(page, 'Message').fill('1');
@@ -135,23 +100,5 @@ test('Save Changes keeps invalid page-size settings open until corrected', async
     await expect(field(page, 'Event')).toHaveCount(0);
     await expect.poll(() => dirty(page)).toBe(false);
     expect(writes).toHaveLength(1);
-    expect(await saved(page)).toMatchObject({ messagePageSize: 1, eventPageSize: 37 });
-});
-
-test('custom page-size drafts remain retryable after a background-color save failure', async ({ page }) => {
-    let fail = true;
-    const writes = await openSettings(page, undefined, {
-        'PUT /users/1/preferences/backgroundColor': () => fail ? { __status: 503, body: { error: 'color unavailable' } } : '',
-    });
-    await field(page, 'Message').fill('1');
-    await field(page, 'Event').fill('37');
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
-    await closeError(page, 'Could not save background color:');
-    await expect(field(page, 'Message')).toHaveValue('1');
-    await expect(field(page, 'Event')).toHaveValue('37');
-    expect(await dirty(page)).toBe(true);
-    fail = false;
-    await save(page);
-    expect(writes).toHaveLength(2);
     expect(await saved(page)).toMatchObject({ messagePageSize: 1, eventPageSize: 37 });
 });

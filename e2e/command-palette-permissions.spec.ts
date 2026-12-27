@@ -1,7 +1,6 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
-import { DEFAULT_FIXTURES } from './fixtures.js';
 
 // Exercise both command contracts through the public plugin API: the legacy
 // task, additional route prerequisites, and runtime availability must all pass.
@@ -43,9 +42,6 @@ async function open(page: Page, query = '') {
     await page.locator('.cmdk-field input').fill(query);
 }
 
-const transformer = (page: Page) => page.locator('.cmdk-opt').filter({ hasText: 'Open channel transformer' });
-const prerequisites = ['channel/doEditChannel', 'view/doShowChannel', 'channelEdit/doEditTransformer'];
-
 test('permission removal requires reselection instead of running the next Settings command', async ({ page }) => {
     await authorization(page);
     await mockEngine(page);
@@ -64,79 +60,4 @@ test('permission removal requires reselection instead of running the next Settin
     await expect(selected).toContainText('Settings: Server');
     await page.keyboard.press('Enter');
     await expect(page).toHaveURL(/\/settings\?tab=server$/);
-});
-
-test('command visibility composes with its legacy task and every additional prerequisite', async ({ page }) => {
-    await authorization(page);
-    await mockEngine(page);
-    await page.goto('/events');
-    await open(page, '>Open channel transformer');
-    await expect(transformer(page)).toHaveCount(1);
-    for (const prerequisite of prerequisites) {
-        await update(page, [prerequisite]);
-        await expect(transformer(page)).toHaveCount(0);
-        await update(page, []);
-        await expect(transformer(page)).toHaveCount(1);
-    }
-    await update(page, [], false);
-    await expect(transformer(page)).toHaveCount(0);
-    await update(page, []);
-    await expect(transformer(page)).toHaveCount(1);
-    await transformer(page).click();
-    await expect(page).toHaveURL(/\/channels\/c-started\/transformer\/0$/);
-    expect(await page.evaluate(() => (window as any).palettePermissions.runs)).toBe(1);
-});
-
-for (const revoked of [...prerequisites, 'availability', 'logout']) {
-    test(`queued command rechecks ${revoked} after closing the palette`, async ({ page }) => {
-        await authorization(page);
-        await mockEngine(page);
-        await page.goto('/events');
-        await open(page, '>Open channel transformer');
-        await expect(transformer(page)).toHaveCount(1);
-        await transformer(page).evaluate(async (element, revoked) => {
-            // Capture the public platform before clicking, then change access in
-            // the same browser task, before the deferred invocation can run.
-            const { platform } = await import(String('@oie/web-shell'));
-            (element as HTMLElement).click();
-            const state = (window as any).palettePermissions;
-            if (revoked === 'availability') state.available = false;
-            else if (revoked === 'logout') platform.store.setState('user', null);
-            else state.denied = [revoked];
-        }, revoked);
-        await expect(page.locator('.cmdk')).toHaveCount(0);
-        // This later timer settles the palette's already-queued zero-delay work.
-        await page.evaluate(() => new Promise<void>(resolve => setTimeout(resolve, 0)));
-        expect(await page.evaluate(() => (window as any).palettePermissions.runs)).toBe(0);
-        await expect(page).toHaveURL(/\/events$/);
-        if (revoked === 'logout') await expect(page.locator('.shell')).toHaveCount(0);
-    });
-}
-
-test('an open contextual palette recovers template permissions and removes revoked suggestions', async ({ page }) => {
-    let libraryReads = 0;
-    const denied = ['channel/doEditCodeTemplates', 'codeTemplate/doRefreshCodeTemplates'];
-    await authorization(page, denied);
-    await mockEngine(page, {
-        'GET /codeTemplateLibraries': () => {
-            libraryReads++;
-            return { list: { codeTemplateLibrary: DEFAULT_FIXTURES['GET /codeTemplateLibraries'].list.codeTemplateLibrary
-                .map(library => ({ ...library, enabledChannelIds: { string: 'c-started' } })) } };
-        },
-    });
-    await page.goto('/messages/c-started');
-    await open(page);
-    const suggested = page.locator('.cmdk-opt[data-group="Suggested"]');
-    const library = suggested.filter({ has: page.locator('.cmdk-hint', { hasText: /^code template library$/ }) });
-    await expect(suggested).toHaveCount(1);
-    expect(libraryReads).toBe(0);
-    await update(page, []);
-    await expect.poll(() => libraryReads).toBe(1);
-    await expect(library).toHaveCount(1);
-    await update(page, [...denied, 'channel/doEditChannel']);
-    await expect(suggested).toHaveCount(0);
-    expect(libraryReads).toBe(1);
-    await update(page, []);
-    await expect.poll(() => libraryReads).toBe(2);
-    await expect(library).toHaveCount(1);
 });

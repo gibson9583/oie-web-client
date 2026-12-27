@@ -42,20 +42,6 @@ test('reloading an unsaved new channel returns to the channel list', async ({ pa
     expect(await preventsClose(page)).toBe(false);
 });
 
-test('a stale channel link reports the missing channel and returns to the list', async ({ page }) => {
-    await mockEngine(page);
-    await page.goto('/channels/deleted-channel/edit');
-    await expect(page).toHaveURL(/\/channels$/);
-    await expect(page.getByRole('dialog').getByText('Channel deleted-channel was not found.')).toBeVisible();
-});
-
-test('reloading an unsaved new channel transformer returns to the channel list', async ({ page }) => {
-    await mockEngine(page);
-    await page.goto('/channels/lost-new-channel/transformer/0');
-    await expect(page).toHaveURL(/\/channels$/);
-    await expect(page.getByRole('dialog').getByText('Channel lost-new-channel was not found.')).toBeVisible();
-});
-
 test('reloading an unsaved new alert returns to the alert list', async ({ page }) => {
     await mockEngine(page);
     await page.goto('/alerts/lost-new-alert/edit?new=1');

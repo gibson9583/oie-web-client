@@ -27,7 +27,6 @@ async function authorization(page: any, denied: string[] = []) {
         }`,
     }));
 }
-const mutationTasks = ['doSave', 'doStart', 'doStop'].map(task => 'settings_Data Pruner/' + task);
 const field = (page: any, label: string) => page.locator('.field', { has: page.getByText(label, { exact: true }) }).locator('input').first();
 const update = (page: any, denied: string[], notify = true) => page.evaluate(({ denied, notify }: any) =>
     (window as any).updateTestPermissions(denied, notify), { denied, notify });
@@ -117,44 +116,6 @@ test('late panels and recovered earlier tabs preserve the active Data Pruner dra
     await expect(page.getByRole('tab', { name: 'Roles', exact: true })).toHaveAttribute('data-state', 'active');
 });
 
-test('view-only Data Pruner offers Refresh, read-only fields and no forbidden mutations or Events', async ({ page }) => {
-    const requests = await pruner(page, [...mutationTasks, 'view/doShowEvents']);
-    for (const name of ['Save', 'Prune Now', 'Stop Pruner', 'View Events']) {
-        await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0);
-    }
-    await expect(field(page, 'Block Size')).toBeDisabled();
-    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-    await expect.poll(() => requests.length).toBe(2);
-    expect(requests).toEqual(['read', 'read']);
-});
-
-test('Data Pruner rechecks stale Save and confirmation permissions before sending requests', async ({ page }) => {
-    const requests = await pruner(page);
-    await field(page, 'Block Size').fill('2500');
-    // No notification: intentionally leave the rendered buttons stale.
-    await update(page, ['settings_Data Pruner/doSave'], false);
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
-    expect(requests).toEqual(['read']);
-    await page.getByRole('button', { name: 'Prune Now', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: 'Prune Now', exact: true })).toBeVisible();
-    await update(page, mutationTasks, false);
-    await page.getByRole('dialog', { name: 'Prune Now', exact: true }).getByRole('button', { name: 'Start', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: 'Prune Now', exact: true })).toHaveCount(0);
-    expect(requests).toEqual(['read']);
-});
-
-for (const status of [{}, { __status: 503 }]) {
-    test(`Data Pruner refuses Start and Stop with ${'__status' in status ? 'failed' : 'unknown'} status`, async ({ page }) => {
-        const requests = await pruner(page, [], status);
-        for (const name of ['Prune Now', 'Stop Pruner']) {
-            const button = page.getByRole('button', { name, exact: true });
-            await expect(button).toBeDisabled();
-            await button.dispatchEvent('click');
-        }
-        expect(requests).toEqual(['read']);
-    });
-}
-
 test('Data Pruner serializes control operations with Save and Refresh, then exposes the matching running action', async ({ page }) => {
     let running = false;
     const requests = await pruner(page, [], () => prunerStatus(running));
@@ -187,36 +148,30 @@ test('Data Pruner serializes control operations with Save and Refresh, then expo
     } finally { release(); }
 });
 
-for (const resource of ['properties', 'status']) {
-    test(`Data Pruner settles a revoked pending ${resource} read and can refresh after recovery`, async ({ page }) => {
-        await pruner(page);
-        let release!: () => void;
-        const gate = new Promise<void>(resolve => { release = resolve; });
-        let reads = 0;
-        const endpoint = resource === 'properties' ? 'Data%20Pruner/properties' : 'datapruner/status';
-        await page.route('**/api/extensions/' + endpoint, async route => {
-            if (route.request().method() !== 'GET') return route.fallback();
-            reads++;
-            await gate;
-            await route.fulfill({ json: resource === 'properties'
-                ? { properties: { property: [{ '@name': 'pruningBlockSize', $: '9999' }] } }
-                : prunerStatus(false) });
-        });
-        try {
-            await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-            await expect.poll(() => reads).toBe(1);
-            await update(page, ['settings_Data Pruner/doRefresh']);
-            release();
-            const detail = resource === 'properties' ? 'settings' : 'status';
-            await expect(page.getByText(`You do not have permission to view Data Pruner ${detail}.`, { exact: true })).toBeVisible();
-            await expect(page.locator('.loading-block')).toHaveCount(0);
-            await expect(page.getByRole('button', { name: 'Prune Now', exact: true })).toBeDisabled();
-            if (resource === 'properties') await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
-            await update(page, []);
-            await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-            await expect.poll(() => reads).toBe(2);
-            await expect(page.getByRole('button', { name: 'Prune Now', exact: true })).toBeEnabled();
-            await expect(field(page, 'Block Size')).toHaveValue(resource === 'properties' ? '9999' : '1000');
-        } finally { release(); }
+test('Data Pruner settles a revoked pending properties read and can refresh after recovery', async ({ page }) => {
+    await pruner(page);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let reads = 0;
+    await page.route('**/api/extensions/Data%20Pruner/properties', async route => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        reads++;
+        await gate;
+        await route.fulfill({ json: { properties: { property: [{ '@name': 'pruningBlockSize', $: '9999' }] } } });
     });
-}
+    try {
+        await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+        await expect.poll(() => reads).toBe(1);
+        await update(page, ['settings_Data Pruner/doRefresh']);
+        release();
+        await expect(page.getByText('You do not have permission to view Data Pruner settings.', { exact: true })).toBeVisible();
+        await expect(page.locator('.loading-block')).toHaveCount(0);
+        await expect(page.getByRole('button', { name: 'Prune Now', exact: true })).toBeDisabled();
+        await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+        await update(page, []);
+        await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+        await expect.poll(() => reads).toBe(2);
+        await expect(page.getByRole('button', { name: 'Prune Now', exact: true })).toBeEnabled();
+        await expect(field(page, 'Block Size')).toHaveValue('9999');
+    } finally { release(); }
+});

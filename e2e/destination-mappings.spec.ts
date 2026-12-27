@@ -1,40 +1,7 @@
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
-import { makeChannel, CASES } from './connector-fixtures.js';
+import { fixture } from './destination-mappings-fixtures.js';
 import type { Locator, Page } from '@playwright/test';
-
-const JS = 'com.mirth.connect.plugins.javascriptstep.JavaScriptStep';
-const RULE = 'com.mirth.connect.plugins.javascriptrule.JavaScriptRule';
-const MAPPER = 'com.mirth.connect.plugins.mapper.MapperStep';
-const scriptStage = (script: string, type = JS) => ({ [type]: { '@version': '4.6.0', enabled: true, name: 'Mappings script', sequenceNumber: 0, operator: 'NONE', script } });
-
-function fixture(mode: string) {
-    const spec = CASES.find((entry: any) => entry.name === (mode === 'js' ? 'JavaScript Writer' : 'File Writer'))!;
-    const channel = makeChannel('destination-mappings', { destination: { transportName: spec.name, properties: spec.properties() } });
-    channel.sourceConnector.filter.elements = scriptStage("$c('sourceRule', 1); $co('sourceLocal', 1);", RULE);
-    channel.sourceConnector.transformer.elements = { [MAPPER]: { '@version': '4.6.0', name: 'Now', sequenceNumber: 0, enabled: true, variable: 'nowstr', mapping: "'now'", defaultValue: '', replacements: '', scope: 'CHANNEL' } };
-    const earlier = channel.destinationConnectors.connector[0];
-    earlier.metaDataId = 4;
-    earlier.name = 'Get data from database';
-    earlier.enabled = false;
-    earlier.filter.elements = scriptStage("$g('earlierRule', 1); $co('earlierRuleLocal', 1);", RULE);
-    earlier.transformer.elements = scriptStage("$c('patID', 1); $co('earlierLocal', 1); // $c('commented', 1);");
-    earlier.responseTransformer.elements = scriptStage("$r('previousResponse', 1); $co('previousResponseLocal', 1);");
-    const selected = structuredClone(earlier);
-    selected.metaDataId = 9;
-    selected.name = 'Send';
-    selected.enabled = true;
-    selected.filter.elements = scriptStage("$c('selectedRule', 1); $co('selectedRuleLocal', 1);", RULE);
-    selected.transformer.elements = scriptStage("$co('selectedLocal', 1); $c('d4', 1);");
-    selected.responseTransformer.elements = scriptStage("$c('selectedResponse', 1);");
-    const later = structuredClone(selected);
-    later.metaDataId = 12;
-    later.name = 'Later';
-    later.transformer.elements = scriptStage("$c('later', 1);");
-    channel.destinationConnectors.connector = [earlier, selected, later];
-    channel.nextMetaDataId = 13;
-    return channel;
-}
 
 async function open(page: Page, surface: string, mode = 'js', fallback = true) {
     if (fallback) await page.route('**/vendor/monaco/**', route => route.abort());
@@ -147,64 +114,6 @@ for (const surface of ['classic', 'wizard']) {
             expect(writes[0].destinationConnectors.connector[1].properties[mode === 'js' ? 'script' : 'template']).toBe(savedValue);
         });
     }
-
-    test(`${surface}: unsaved source and destination filter and transformer changes refresh mappings`, async ({ page }) => {
-        const writes = await open(page, surface);
-        for (const kind of ['Filter', 'Transformer']) {
-            if (surface === 'wizard') {
-                await page.locator('.wiz-step', { hasText: 'Source' }).click();
-                await page.getByRole('tab', { name: new RegExp(`^${kind}(?: \\(\\d+\\))?$`) }).click();
-            } else {
-                await page.getByRole('tab', { name: 'Source', exact: true }).click();
-                await page.getByRole('button', { name: new RegExp(`^Edit ${kind}`) }).click();
-            }
-            await page.locator('table.dt tbody tr').first().locator('td.num').click();
-            if (kind === 'Filter') {
-                await page.locator('.step-editor-fill textarea.ce-area').fill("$c('updatedRule', 1); return true;");
-            } else {
-                await page.locator('.step-editor-fill .field').filter({ has: page.locator('label').filter({ hasText: /^Variable$/ }) }).locator('input').fill('updatedStep');
-            }
-            if (surface === 'classic') {
-                await page.getByRole('button', { name: 'Back to Channel', exact: true }).click();
-                await expect(page.getByRole('tab', { name: 'Source', selected: true })).toBeVisible();
-            }
-            await destinations(page, surface);
-            await selectDestination(page, surface, 1);
-            const refs = rail(page, surface);
-            await expect(mapping(refs, kind === 'Filter' ? 'updatedRule' : 'updatedStep')).toHaveCount(1);
-            await expect(mapping(refs, kind === 'Filter' ? 'sourceRule' : 'nowstr')).toHaveCount(0);
-            const editor = await codeField(page, 'js', true);
-            await editor.getByRole('button', { name: 'Open code view', exact: true }).click();
-            const overlay = page.locator('.ce-popout-overlay');
-            await expect(overlay.locator('.ce-popout-var').filter({ hasText: new RegExp(`^${kind === 'Filter' ? 'updatedRule' : 'updatedStep'}$`) })).toHaveCount(1);
-            await overlay.getByRole('button', { name: 'Back', exact: true }).click();
-        }
-        for (const kind of ['Filter', 'Transformer']) {
-            if (surface === 'wizard') {
-                await page.getByRole('tab', { name: new RegExp(`^${kind}(?: \\(\\d+\\))?$`) }).click();
-            } else {
-                await page.getByRole('button', { name: new RegExp(`^Edit ${kind}`) }).click();
-            }
-            await page.locator('table.dt tbody tr').first().locator('td.num').click();
-            const key = kind === 'Filter' ? 'updatedDestinationRule' : 'updatedDestinationStep';
-            await page.locator('.step-editor-fill textarea.ce-area').fill(`$co('${key}', 1);${kind === 'Filter' ? ' return true;' : ''}`);
-            if (surface === 'wizard') await page.getByRole('tab', { name: 'Settings', exact: true }).click();
-            else {
-                await page.getByRole('button', { name: 'Back to Channel', exact: true }).click();
-                await expect(page.getByRole('tab', { name: 'Destinations', selected: true })).toBeVisible();
-                await expect(page.locator('.dest-grid tr.selected td.num')).toHaveText('9');
-            }
-            const refs = rail(page, surface);
-            await expect(mapping(refs, key)).toHaveAttribute('title', `$('${key}')`);
-            await expect(mapping(refs, kind === 'Filter' ? 'selectedRule' : 'selectedLocal')).toHaveCount(0);
-            const editor = await codeField(page, 'js', true);
-            await editor.getByRole('button', { name: 'Open code view', exact: true }).click();
-            const overlay = page.locator('.ce-popout-overlay');
-            await expect(overlay.locator('.ce-popout-var').filter({ hasText: new RegExp(`^${key}$`) })).toHaveCount(1);
-            await overlay.getByRole('button', { name: 'Back', exact: true }).click();
-        }
-        expect(writes).toHaveLength(0);
-    });
 }
 
 test('Back to Channel after correcting a response transformer restores its destination and unsaved edits', async ({ page }) => {
