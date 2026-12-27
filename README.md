@@ -150,11 +150,9 @@ available at `/oie-webadmin/`.
 
 ## Run with Docker
 
-Prebuilt images are published to Docker Hub as
-[`gibson9583/oie-web-client`](https://hub.docker.com/r/gibson9583/oie-web-client):
-`latest` is the latest release, `X.Y.Z` / `X.Y` pin specific releases, `main`
-is a rolling build of the `main` branch tip, and `pr-N` previews open pull
-requests (removed when the PR closes).
+Docker Hub hosts [`gibson9583/oie-web-client`](https://hub.docker.com/r/gibson9583/oie-web-client).
+`latest` tracks the latest release. Use `X.Y.Z` or `X.Y` for a specific release
+or release series. The `main` tag tracks the `main` branch.
 
 ```bash
 docker run --rm -p 127.0.0.1:3030:3030 \
@@ -190,6 +188,18 @@ publishing a non-loopback host address. When enabling built-in TLS in Docker,
 replace the image's default plain-HTTP healthcheck with an HTTPS-aware probe.
 Build the image yourself with `docker build -t oie-web-client .` from the repo
 root.
+
+### Docker previews
+
+Maintainers publish `pr-N` previews for open pull requests from this repository.
+
+1. Review the PR and copy its full 40-character head SHA.
+2. Open **Actions → CI → Run workflow** and select `main`.
+3. Enter the PR number in `pr` and the reviewed SHA in `head`. Select **Run workflow**.
+
+CI validates that commit and publishes `pr-N` only if the PR stays open and
+its head still matches. Pushes do not update the tag. Repeat these steps to
+refresh it. Closing the PR removes the tag.
 
 ## Node/Docker configuration
 
