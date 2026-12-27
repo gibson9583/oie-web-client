@@ -43,14 +43,14 @@ The tests use that copy so a file in the source tree cannot hide a missing asset
 
 | Suite | Tests | Files |
 |---|---:|---:|
-| Vitest | 1,367 | 126 |
-| Playwright Chromium (`ui`) | 973 | 142 |
-| Playwright Firefox (`firefox`) | 708 | 82 |
-| Playwright WebKit (`webkit`) | 708 | 82 |
+| Vitest | 1,368 | 126 |
+| Playwright Chromium (`ui`) | 974 | 142 |
+| Playwright Firefox (`firefox`) | 709 | 82 |
+| Playwright WebKit (`webkit`) | 709 | 82 |
 
 Chromium runs all mocked browser tests. Firefox and WebKit run the same
 [subset of files](../playwright.config.ts). The three projects schedule
-2,389 test runs. This count excludes retries and live engine tests.
+2,392 test runs. This count excludes retries and live engine tests.
 
 ## Find related tests
 

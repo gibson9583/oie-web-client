@@ -1,5 +1,5 @@
 import { test, expect } from './base.js';
-import type { Request } from '@playwright/test';
+import type { Page, Request } from '@playwright/test';
 import { mockEngine } from './mock.js';
 import { channelStatus } from './dialog-actions-fixtures.js';
 
@@ -16,7 +16,7 @@ test('channel context-menu deletion lists its captured selection', async ({ page
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
 });
 
-test('clear statistics scopes the connector task and context menu to a single connector', async ({ page }) => {
+async function connectorStatistics(page: Page) {
     const writes: Request[] = [];
     await mockEngine(page, {
         'GET /channels/statuses': { list: { dashboardStatus: [
@@ -24,13 +24,8 @@ test('clear statistics scopes the connector task and context menu to a single co
         ] } },
         'POST /channels/_clearStatistics': (request: Request) => { writes.push(request); return ''; }
     });
-    await page.setViewportSize({ width: 1800, height: 900 }); // Keep the statistics range toggle inline.
     await page.goto('/dashboard');
     await page.getByRole('row').filter({ has: page.getByText('First channel', { exact: true }) }).locator('.twisty').click();
-    const source = page.getByText('Source', { exact: true });
-    const archive = page.getByText('Archive', { exact: true });
-    const task = page.getByRole('button', { name: 'Clear Statistics', exact: true });
-    const item = page.getByRole('menuitem', { name: 'Clear Statistics', exact: true });
     const clearErrors = async (connector: string) => {
         const dialog = page.getByRole('dialog', { name: 'Clear Statistics', exact: true });
         await expect(dialog).toContainText(connector);
@@ -39,45 +34,29 @@ test('clear statistics scopes the connector task and context menu to a single co
         await dialog.getByRole('checkbox', { name: 'Errored', exact: true }).check();
         await dialog.getByRole('button', { name: 'Clear', exact: true }).click();
         await expect(dialog).toHaveCount(0);
-    };
-    await source.click();
-    await task.click();
-    await clearErrors('Source');
-
-    await page.getByText('Second channel', { exact: true }).click();
-    await archive.click({ button: 'right' });
-    await item.click();
-    await clearErrors('Archive');
-    await expect(page.getByRole('row', { selected: true })).toContainText('Archive');
-    expect(writes.map(r => r.postData())).toEqual([
-        '<map><entry><string>first</string><list><int>0</int></list></entry></map>',
-        '<map><entry><string>first</string><list><int>12</int></list></entry></map>'
-    ]);
-    for (const write of writes) {
-        expect(Object.fromEntries(new URL(write.url()).searchParams)).toEqual({
+        expect(writes).toHaveLength(1);
+        expect(Object.fromEntries(new URL(writes[0].url()).searchParams)).toEqual({
             received: 'false', filtered: 'false', sent: 'false', error: 'true'
         });
-    }
+        return writes[0].postData();
+    };
+    return clearErrors;
+}
 
-    await source.click();
-    await page.getByRole('radio', { name: 'Lifetime' }).click();
-    await expect(task).toHaveCount(0);
-    await archive.click({ button: 'right' });
-    await expect(page.getByRole('menuitem', { name: 'Refresh', exact: true })).toBeVisible();
-    await expect(item).toHaveCount(0);
-    await page.keyboard.press('Escape');
-    await page.getByRole('radio', { name: 'Current' }).click();
-    await expect(task).toBeVisible();
-    await page.evaluate(async () => {
-        const { platform } = await import(String('@oie/web-shell'));
-        platform.setAuthorizationController({ checkTask: (group: string, action: string) =>
-            group !== 'dashboard' || action !== 'doClearStats' });
-    });
-    await page.getByText('First channel destination', { exact: true }).click();
-    await expect(task).toHaveCount(0);
-    await archive.click({ button: 'right' });
-    await expect(page.getByRole('menuitem', { name: 'Refresh', exact: true })).toBeVisible();
-    await expect(item).toHaveCount(0);
+test('clear statistics scopes the connector task to the selected connector', async ({ page }) => {
+    const clearErrors = await connectorStatistics(page);
+    await page.getByText('Source', { exact: true }).click();
+    await page.getByRole('button', { name: 'Clear Statistics', exact: true }).click();
+    expect(await clearErrors('Source')).toBe('<map><entry><string>first</string><list><int>0</int></list></entry></map>');
+});
+
+test('clear statistics scopes the connector context menu to the clicked connector', async ({ page }) => {
+    const clearErrors = await connectorStatistics(page);
+    await page.getByText('Second channel', { exact: true }).click();
+    await page.getByText('Archive', { exact: true }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Clear Statistics', exact: true }).click();
+    expect(await clearErrors('Archive')).toBe('<map><entry><string>first</string><list><int>12</int></list></entry></map>');
+    await expect(page.getByRole('row', { selected: true })).toContainText('Archive');
 });
 
 test('clear statistics keeps the choices and original targets for retry after an engine failure', async ({ page }) => {

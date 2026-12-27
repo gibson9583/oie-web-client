@@ -4,6 +4,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { channelStatus } from '../../e2e/dialog-actions-fixtures.js';
 import type { EngineRequest } from '../engine.js';
 import { mountApp } from './app.jsx';
+import { press } from './editor-controls.js';
 import { click, dialog, dismiss, fill, visible } from './message-actions.js';
 
 async function select(first: string, second?: string) {
@@ -55,7 +56,7 @@ async function dashboard(statuses: (writes: EngineRequest[]) => unknown, fixture
         'POST /channels/_clearStatistics': (request: EngineRequest) => { writes.push(request); return ''; },
         ...fixtures,
     } });
-    return { writes, store: app.store };
+    return { writes, store: app.store, platform: app.platform };
 }
 
 async function picker() {
@@ -225,6 +226,34 @@ test('clear statistics resolves a connector menu by its current channel and meta
     expect(screen.queryByRole('menuitem', { name: clearStats })).toBeNull();
     expect(screen.queryByRole('dialog', { name: clearStats })).toBeNull();
     expect(writes).toHaveLength(0);
+});
+
+test('connector clear statistics follows the statistics range and the clear permission', async () => {
+    const { platform } = await dashboard(() => [channelStatus('first', 'First channel', 7)]);
+    await visible('First channel');
+    fireEvent.click(row('First channel').querySelector('.twisty')!);
+    const task = () => screen.queryByRole('button', { name: clearStats });
+    const menuItem = async () => {
+        fireEvent.contextMenu(byName('Archive'));
+        await screen.findByRole('menuitem', { name: 'Refresh' });
+        const found = screen.queryByRole('menuitem', { name: clearStats });
+        fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+        await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+        return found;
+    };
+    await press(byName('Source'));
+    expect(task()).not.toBeNull();
+    expect(await menuItem()).not.toBeNull();
+    await press(screen.getByRole('radio', { name: 'Lifetime' }));
+    expect(task()).toBeNull();
+    expect(await menuItem()).toBeNull();
+    await press(screen.getByRole('radio', { name: 'Current' }));
+    expect(task()).not.toBeNull();
+    platform.setAuthorizationController({ checkTask: (group: string, action: string) =>
+        group !== 'dashboard' || action !== 'doClearStats' });
+    await press(byName('First channel destination'));
+    expect(task()).toBeNull();
+    expect(await menuItem()).toBeNull();
 });
 
 test('remove-all confirmation names only the channels included by the running-channel option', async () => {
