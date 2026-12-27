@@ -1,5 +1,4 @@
 import { defineConfig, devices } from '@playwright/test';
-import { browserFilter } from './tools/browser-catalog.mjs';
 import { randomUUID } from 'node:crypto';
 
 /*
@@ -12,8 +11,15 @@ const BASE_URL = process.env.E2E_BASE_URL || 'http://localhost:3030';
 // Shared with retry workers, unique across independent invocations. Cleanup
 // must never remove another run's channel just because its worker index matches.
 const RUN_ID = process.env.E2E_RUN_ID ||= randomUUID();
-// Exact case selection and weighted shards. Unspecified contexts use full.
-const mocked = { testIgnore: /(?:^|[./\\])live\.spec\.ts$/ };
+// Run the failure-sensitive flows in every supported browser engine.
+// The full UI catalog remains in Chromium; these cover saves, dialogs,
+// downloads, Monaco/fallback, authentication and plugin recovery across engines.
+const CRITICAL = /(?:rbac-permission-surfaces|authorization-bootstrap|settings-plugin-lifecycle|settings-rbac-integration|task-button-permissions|command-palette(?:-fallback|-suggestions|-associations|-permissions)?|login|sso|rbac|dashboard|channels-cache|channel-load-errors|list-scroll-memory|server-log|global-scripts|generated-script|step-replacements|iterator-substitutions|send-message|message-import|message-content|message-removal|message-source-navigation|metadata-search|message-result-lifecycle|keyboard|editor-handoff|alert-save-lifecycle|save-lifecycle|code-template-library-import|code-template-links|code-template-types|channel-import-parity|datatype-channel-actions|datatype-delimited-typing|database-driver-validation|editor-import-parity|settings-import-parity|alert-import-parity|datapruner-save|settings-save|wizard-recovery|channel-tags|nav-customize|background-color|monaco-fonts|monaco-plugin-languages|monaco-context-views|message-templates|message-trees|connector-type-switch|tcp-transmission-mode|channel-dependencies|dependency-handoff|dialog-actions|export|monaco-intellisense|completion-scope|reference-list|destination-mappings|jms-templates|connector-code-field|connector-velocity|http-request-header-size|sanitizer|resilience|viewer-lifecycle|dicom-viewer|engine-plugins)\.spec\.ts$/;
+
+const ACCOUNT_SETUP = /(?:users|welcome(?:-retry)?)\.spec\.ts$/;
+const SEARCH_FEEDBACK = /message-search-(?:feedback|warning)\.spec\.ts$/;
+const ACCESSIBILITY_AND_LAYOUT = /(?:a11y-semantics|destination-grid-scroll|responsive)\.spec\.ts$/;
+const CROSS_BROWSER = [CRITICAL, ACCOUNT_SETUP, SEARCH_FEEDBACK, ACCESSIBILITY_AND_LAYOUT];
 
 export default defineConfig({
     metadata: { runId: RUN_ID },
@@ -49,11 +55,11 @@ export default defineConfig({
     projects: [
         {
             name: 'ui',
-            ...mocked, ...browserFilter('ui'),
+            testIgnore: /live\.spec\.ts/,
             use: { ...devices['Desktop Chrome'] },
         },
-        { name: 'firefox', ...mocked, ...browserFilter('firefox'), use: { ...devices['Desktop Firefox'] } },
-        { name: 'webkit', ...mocked, ...browserFilter('webkit'), use: { ...devices['Desktop Safari'] } },
+        { name: 'firefox', testMatch: CROSS_BROWSER, use: { ...devices['Desktop Firefox'] } },
+        { name: 'webkit', testMatch: CROSS_BROWSER, use: { ...devices['Desktop Safari'] } },
         // Only registered when E2E_LIVE=1, so the default run never needs an engine.
         ...(LIVE ? [{
             name: 'live',

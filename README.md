@@ -32,6 +32,7 @@ oie-web-client/
 ├── README.md                 ← you are here
 ├── package.json              workspaces + lint / typecheck / e2e scripts
 ├── e2e/                       Playwright end-to-end tests (mock-by-default; `npm run e2e`)
+├── tests/                     Vitest unit and component tests (`npm run test:fast`)
 ├── type-tests/                TypeScript checks for the @oie/* public types (`npm run typecheck`)
 ├── packages/                 @oie/* framework libs (for plugin authors)
 │   ├── web-api/              engine REST client + model helpers
@@ -153,12 +154,8 @@ available at `/oie-webadmin/`.
 Prebuilt images are published to Docker Hub as
 [`gibson9583/oie-web-client`](https://hub.docker.com/r/gibson9583/oie-web-client):
 `latest` is the latest release, `X.Y.Z` / `X.Y` pin specific releases, `main`
-is a rolling build of the `main` branch tip, and `pr-N` is an explicitly requested
-preview of an open same-repository pull request. PR pushes no longer publish.
-A maintainer runs **Actions → CI → Run workflow** on **main**, entering the PR
-number and reviewed 40-character PR head SHA. CI verifies the open PR and head,
-runs full validation at that commit and promotes only the two images from that
-run. A new push needs a new request to refresh the tag. Closing the PR removes it.
+is a rolling build of the `main` branch tip, and `pr-N` previews open pull
+requests (removed when the PR closes).
 
 ```bash
 docker run --rm -p 127.0.0.1:3030:3030 \
@@ -399,21 +396,20 @@ from an extension zip. Plugins may also import the framework by absolute URL
 
 ## Development
 
-Run from the repo root. See the [test workflow](e2e/TESTING.md) for focused
-runs, risk selection, updating the case catalog, shard audits and promotion gates.
+Run these commands from the repository root. See the [test guide](e2e/TESTING.md)
+to choose a test suite or run a single case.
 
 | Command | What it does |
 |---|---|
 | `npm run lint` | ESLint across the repo, including the `@oie/*` import-boundary rules |
-| `npm run typecheck` | `tsc` over seven projects — the `@oie/*` public type surface (`type-tests/`), the client, server, plugins, views, e2e and fast tests |
-| `npm test` | Existing standalone core and server checks followed by Node tooling tests |
-| `npm run test:fast` | Run the isolated Vitest suite without building the app |
-| `npm run test:watch -- tests/save.test.ts` | Watch a focused Vitest file |
-| `npm run test:http` | Test production headers, cache and font assets after the Node build |
-| `npm run test:manifest -- --shards` | List and verify both mocked selections and every CI shard |
+| `npm run typecheck` | Check public types, the client, server, plugins, views, Playwright tests and Vitest tests |
+| `npm test` | Run core, server and Node tooling tests |
+| `npm run test:fast` | Run Vitest unit and component tests without a build |
+| `npm run test:watch -- tests/save.test.ts` | Run Vitest again when the file or its dependencies change |
+| `npm run test:http` | Check HTTP headers, cache rules and fonts after the Node build |
 | `npm run build:war` | Build the optimized client and package `web-administrator/dist/oie-webadmin.war` for OIE's `webapps/` directory |
-| `npm run e2e` | Playwright suite; `/api/*` is mocked in-browser, so it runs with no engine |
-| `npm run e2e:live` | Separate live-engine contracts in the `live` project (sets `E2E_LIVE=1`) |
+| `npm run e2e` | Build the app and run [Playwright tests](e2e/README.md) with a mock engine |
+| `npm run e2e:live` | Run the `live` project against a running engine |
 | `npm run wiki:screenshots` | Regenerate the Wiki's first-party UI screenshots from deterministic mocked engine data |
 | `npm run gen:userapi` | Regenerate `web-administrator/client/core/userapi.generated.js` from the engine `userutil` Java sources/Javadocs (`../oie` by default or `OIE_SRC`) |
 | `npm run vendor:zip` | Rebuild the vendored `client/vendor/zipjs.min.js` bundle from `@zip.js/zip.js` |

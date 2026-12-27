@@ -35,6 +35,7 @@ export default defineConfig({
     test: {
         include: ['tests/**/*.test.{ts,tsx}'],
         environment: 'node',
+        execArgv: ['--no-experimental-webstorage'],
         setupFiles: ['./tests/setup.ts'],
         isolate: true,
         maxWorkers: 2,

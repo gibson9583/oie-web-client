@@ -148,8 +148,3 @@ vite.config.ts.timestamp-*
 /blob-report/
 /playwright/.cache/
 /release-artifacts/
-
-# Test mapping receipts
-/.node-cases.jsonl
-/.http-cases.jsonl
-/.fast-cases.json

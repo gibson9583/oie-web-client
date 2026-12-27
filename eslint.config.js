@@ -161,7 +161,7 @@ export default [
     {
         files: [
             'web-administrator/server/**/*.js',
-            'eslint.config.js', 'vitest.config.mjs', 'tools/browser*.mjs', 'tools/case-reporter.mjs', 'tools/packaged/*.mjs',
+            'eslint.config.js', 'vitest.config.mjs', 'tools/packaged/*.mjs',
             '**/*.test.js',
         ],
         languageOptions: {

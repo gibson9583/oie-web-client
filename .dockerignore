@@ -9,7 +9,6 @@ e2e
 type-tests
 tests
 vitest.config.mjs
-.*-cases.json*
 release-artifacts
 test-results
 playwright.config.ts

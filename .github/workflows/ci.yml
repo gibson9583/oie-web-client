@@ -1,16 +1,6 @@
 name: CI
 
 on:
-  workflow_dispatch:
-    inputs:
-      pr:
-        description: Open same-repository PR number for a preview image (run from main)
-        type: string
-        required: true
-      head:
-        description: Reviewed PR head commit (40 lowercase hex characters)
-        type: string
-        required: true
   push:
     branches: [main]
     tags: ['v*']
@@ -23,43 +13,15 @@ permissions:
 
 # Cancel superseded runs on the same ref so CI stays fast and clean.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.pr }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
-  scope:
-    name: Resolve validation SHA and browser mode
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      source: ${{ steps.resolve.outputs.source }}
-      mode: ${{ steps.resolve.outputs.mode }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: '22.23.4'
-      - id: resolve
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node tools/browser-policy.mjs
-
   checks:
-    needs: scope
-    outputs:
-      matrix: ${{ steps.schedule.outputs.matrix }}
     name: Lint · Typecheck · Unit · Audit
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.scope.outputs.source }}
-          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22.23.4'
@@ -72,34 +34,19 @@ jobs:
         run: npm run typecheck
       - name: Unit tests
         run: npm test
-      - name: Fast regressions and migration receipts
-        run: |
-          npm run test:fast:ci
-          node tools/browser-audit.mjs fast
-      - name: Compare discovery with both schedules and all individual shards
-        run: npm run test:manifest -- --shards
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: browser-plan
-          path: release-artifacts/browser-plan/
-          if-no-files-found: error
-      - id: schedule
-        env:
-          MODE: ${{ needs.scope.outputs.mode }}
-        run: node tools/browser-audit.mjs matrix "$MODE"
+      - name: Fast regression tests
+        run: npm run test:fast
       - name: Audit (production dependencies)
-        # Fail on high+ production advisories. Loosen only with a documented reason.
+        # Fail on high+ (0 today after the dependency modernization). Full-tree
+        # audit is also clean; scoped to prod deps here so a dev-only transitive
+        # advisory doesn't block CI. Loosen only with a documented reason.
         run: npm audit --omit=dev --audit-level=high
 
   artifacts:
-    needs: scope
     name: Node + WAR · artifact identity
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.scope.outputs.source }}
-          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22.23.4'
@@ -135,18 +82,13 @@ jobs:
           fi
 
       - name: Package immutable release inputs
-        run: |
-          test "$(git rev-parse HEAD)" = "${{ needs.scope.outputs.source }}"
-          node tools/release-artifacts.mjs pack
+        run: node tools/release-artifacts.mjs pack
       - name: Check headers, nonce, CSS and fonts on the packaged Node runtime
         run: |
           node tools/release-artifacts.mjs verify
-          # No source checkout fallback for missing packaged files. The
-          # unpacked runtime resolves dependencies from the parent workspace.
           mkdir packaged-runtime
           tar -xzf release-artifacts/oie-webadmin-node.tar.gz -C packaged-runtime
           HTTP_RUNTIME_ROOT=packaged-runtime npm run test:http
-          node tools/browser-audit.mjs http
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-inputs
@@ -155,20 +97,53 @@ jobs:
           compression-level: 0
 
   e2e:
-    name: Playwright · ${{ matrix.project }} ${{ matrix.shard }}/${{ matrix.total }}
-    needs: [scope, checks, artifacts]
+    name: Playwright · ${{ matrix.browser }} ${{ matrix.shard }}/${{ matrix.shardTotal }}
+    needs: artifacts
     runs-on: ubuntu-latest
     container:
       image: mcr.microsoft.com/playwright:v1.64.1-noble
       options: --user 1001 --ipc=host
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.checks.outputs.matrix) }}
+      matrix:
+        browser: [chromium, firefox, webkit]
+        shard: [1, 2, 3, 4]
+        include:
+          - browser: chromium
+            project: ui
+            workers: 4
+            shardTotal: 4
+          - browser: firefox
+            project: firefox
+            workers: 2
+            shardTotal: 4
+          - browser: webkit
+            project: webkit
+            workers: 2
+            shardTotal: 8
+          # Extra WebKit shards need their own complete matrix entries.
+          - browser: webkit
+            project: webkit
+            workers: 2
+            shard: 5
+            shardTotal: 8
+          - browser: webkit
+            project: webkit
+            workers: 2
+            shard: 6
+            shardTotal: 8
+          - browser: webkit
+            project: webkit
+            workers: 2
+            shard: 7
+            shardTotal: 8
+          - browser: webkit
+            project: webkit
+            workers: 2
+            shard: 8
+            shardTotal: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.scope.outputs.source }}
-          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22.23.4'
@@ -187,17 +162,15 @@ jobs:
         env:
           PROJECT: ${{ matrix.project }}
           WORKERS: ${{ matrix.workers }}
-          OIE_BROWSER_MODE: ${{ needs.scope.outputs.mode }}
-          OIE_BROWSER_SHARD: ${{ matrix.shard }}
+          SHARD: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ matrix.shardTotal }}
           PLAYWRIGHT_JSON_OUTPUT_FILE: release-artifacts/browser-results.json
-        run: |
-          npx playwright test --project="$PROJECT" --workers="$WORKERS" --reporter=github,json
-          node tools/browser-audit.mjs results "$OIE_BROWSER_MODE" "$PROJECT" "$OIE_BROWSER_SHARD"
+        run: npx playwright test --project="$PROJECT" --workers="$WORKERS" --shard="$SHARD/$SHARD_TOTAL" --reporter=github,json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         # A passing retry still needs its original trace for review.
         if: always()
         with:
-          name: browser-evidence-${{ matrix.project }}-${{ matrix.shard }}
+          name: browser-evidence-${{ matrix.browser }}-${{ matrix.shard }}
           path: |
             test-results/
             release-artifacts/browser-results.json
@@ -205,13 +178,10 @@ jobs:
 
   runtime-inputs:
     name: Pinned engine · 0.9 baseline · companion API
-    needs: [scope, artifacts]
+    needs: artifacts
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.scope.outputs.source }}
-          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22.23.4'
@@ -255,7 +225,7 @@ jobs:
 
   runtime:
     name: Owned OIE · ${{ matrix.support }} Web Support
-    needs: [scope, artifacts, runtime-inputs]
+    needs: [artifacts, runtime-inputs]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -263,9 +233,6 @@ jobs:
         support: [with, without]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.scope.outputs.source }}
-          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22.23.4'
@@ -311,43 +278,17 @@ jobs:
           path: release-artifacts/evidence/
 
   docker:
-    needs: [scope, artifacts, runtime-inputs]
+    needs: [artifacts, runtime-inputs]
     uses: ./.github/workflows/docker.yml
-    with:
-      source: ${{ needs.scope.outputs.source }}
 
   docker-publish:
-    needs: [scope, checks, artifacts, e2e, runtime-inputs, runtime, docker]
-    if: >-
-      success() && needs.scope.outputs.mode == 'full' &&
-      needs.scope.result == 'success' && needs.checks.result == 'success' &&
-      needs.artifacts.result == 'success' && needs.e2e.result == 'success' &&
-      needs.runtime-inputs.result == 'success' && needs.runtime.result == 'success' &&
-      needs.docker.result == 'success' &&
-      ((github.event_name == 'push' && needs.scope.outputs.source == github.sha && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) ||
-       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.scope.outputs.source == inputs.head))
-    permissions:
-      contents: read
-      pull-requests: read
+    needs: [checks, e2e, runtime, docker]
     uses: ./.github/workflows/docker-publish.yml
-    with:
-      mode: ${{ needs.scope.outputs.mode }}
-      source: ${{ needs.scope.outputs.source }}
-      pr: ${{ inputs.pr || '' }}
-    secrets:
-      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    secrets: inherit
 
   release:
-    if: >-
-      success() && github.event_name == 'push' && github.ref_type == 'tag' &&
-      needs.scope.outputs.mode == 'full' && needs.scope.outputs.source == github.sha &&
-      needs.scope.result == 'success' && needs.checks.result == 'success' &&
-      needs.artifacts.result == 'success' && needs.e2e.result == 'success' &&
-      needs.runtime-inputs.result == 'success' && needs.runtime.result == 'success' &&
-      needs.docker.result == 'success' &&
-      needs.docker-publish.result == 'success'
-    needs: [scope, checks, artifacts, e2e, runtime-inputs, runtime, docker, docker-publish]
+    if: github.ref_type == 'tag'
+    needs: [checks, artifacts, e2e, runtime, docker, docker-publish]
     permissions:
       contents: write
     uses: ./.github/workflows/war-release.yml

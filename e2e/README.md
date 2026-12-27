@@ -1,55 +1,54 @@
 # End-to-end tests
 
-Start with the [test workflow and coverage audit](TESTING.md). It covers Node,
-Vitest, post-build HTTP checks, the mocked PR budget and the publication gates.
-Playwright has two kinds of projects.
+Use Playwright for browser behavior. See the [test guide](TESTING.md)
+for Vitest, Node and HTTP checks.
 
-- **`ui` (default, mocked)** — `/api/*` is intercepted in the browser
-  (`mock.ts` + `fixtures.ts`), so the suite runs deterministically with **no
-  engine**, no credentials, and no cleanup. It exercises everything we own
-  end-to-end (real browser + real SPA + real Node server); only the external
-  engine is faked. This is the regression guard.
-- **`live` (opt-in)** — drives a **real** engine through the proxy. Registered
-  only when `E2E_LIVE=1`, so the default run never needs an engine.
+By default, Playwright runs the app and the Node server with a mock engine.
+The browser intercepts `/api/*` requests. You need no engine or credentials.
+
+- `ui` runs every mocked test in Chromium.
+- `firefox` and `webkit` run every case in the files that match
+  [`CROSS_BROWSER`](../playwright.config.ts). These include accessibility,
+  layout, sign-in, downloads, Monaco, saves and plugin recovery.
+- `live` and `live-webkit` use a real engine. Set `E2E_LIVE=1` to enable them.
 
 ## Run
+
+Install the browsers with `npx playwright install chromium firefox webkit`.
+Follow the workspace resource checks and watchdog rules for discovery and test runs.
+Use one worker locally. Start with Chromium. Run one project at a time.
+Wait for builds and other test suites to finish.
 
 ```bash
 npm run e2e -- --project=ui --workers=1 e2e/login.spec.ts
 # After a production build, for test-only edits
 npx playwright test --project=ui --workers=1 e2e/login.spec.ts
-OIE_BROWSER_MODE=ordinary npx playwright test --project=firefox --workers=1 e2e/login.spec.ts
+npx playwright test --project=firefox --workers=1 e2e/login.spec.ts
+npx playwright test --project=webkit --workers=1 e2e/login.spec.ts
 ```
 
-First time only, install the selected engines with
-`npx playwright install chromium firefox webkit`. Apply workspace preflight
-and watchdog requirements to discovery and test runs. Run one project at
-a time locally, starting with Chromium, with no concurrent builds or suites.
+Use `npx playwright test --list --project=ui --workers=1` to list cases
+without starting a browser. Change the project name to check another browser.
 
-By default, `ui` runs every mocked case in Chromium. The `firefox` and `webkit`
-projects use the full retained cross-browser catalog unless ordinary mode is
-explicit. Native interactions, downloads, Monaco and textarea fallback,
-authentication and plugin recovery are represented in both modes.
-Playwright WebKit coverage does not substitute for a release check in Safari.
+Each worker starts its own server on a free port with a [fixed configuration](base.ts).
+It ignores your `config.json` and does not contact your engine.
+Import `test` from `./base.js` to route `page.goto('/…')` to this server.
+
+Check Safari separately before a release.
 On macOS, the step-control test uses Safari's
 [Option-Tab keyboard navigation](https://support.apple.com/en-ae/guide/safari/cpsh003/mac).
-SSO tests use an owned loopback identity-provider stub with actual HTTP redirects;
-engine authentication endpoints remain mocked. Multipart tests inspect the
-submitted FormData because WebKit's interception data omits Blob part contents;
-live engine contracts are the check for actual multipart delivery.
-
-CI runs mocked cases in parallel. Locally the default is one worker. In both settings, every worker starts its own web-administrator
-on a free port with a **fixed config** (`e2e/base.ts`), so a run is hermetic —
-it neither reads your `config.json` nor probes whatever engine you have running,
-and it never collides with a dev server on `:3030`. Specs import `test` from
-`./base.js`, not from `@playwright/test`; that is what routes `page.goto('/…')`
-to the worker's server.
+SSO tests use a local identity provider with real HTTP redirects and mock engine endpoints.
+Multipart tests inspect `FormData` because WebKit omits blob contents from intercepted requests.
+Live tests check multipart delivery.
 
 ### Live mode
 
-Start OIE and the deployment under test, then:
+Start OIE and the web administrator. Set the expected version for the deployed client.
+The examples use the version from this checkout.
 
 ```bash
+export E2E_EXPECT_CLIENT_VERSION="$(node -p 'require("./package.json").version')"
+
 # web admin already running on :3030, proxying to your engine
 E2E_USER=admin E2E_PASS=admin npm run e2e:live -- --workers=1
 
@@ -61,12 +60,10 @@ E2E_BASE_URL=https://localhost:8443/oie-webadmin E2E_EXPECT_DEPLOYMENT=war \
   E2E_USER=admin E2E_PASS=admin npm run e2e:live -- --workers=1
 ```
 
-The live projects use an already running deployment and its real engine. They
-discover ten separate cases per enabled project in four files. Some require
-disposable infrastructure and state from the owned contract runner. The basic
-smoke test creates, reads and deletes an undeployed channel. Override `E2E_EXPECT_ENGINE_VERSION` or
-`E2E_EXPECT_CLIENT_VERSION` only when deliberately validating another release.
-Set `E2E_EXPECT_DEPLOYMENT=war` to require the WAR deployment marker.
+The smoke test creates, reads and deletes an undeployed channel.
+It expects OIE 4.6.0. Set `E2E_EXPECT_ENGINE_VERSION` to check another version.
+Set `E2E_WEB_SUPPORT=0` if the deployment has no Web Support plugin.
+The other live tests require the disposable engine or upgrade state from the contract runner.
 
 ## Layout
 
