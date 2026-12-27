@@ -104,5 +104,5 @@ Use a [live engine](README.md#live-mode) to check server compatibility.
 
 In [CI](../.github/workflows/ci.yml), `checks` runs `npm run test:fast`.
 Each browser job uses the verified Node archive and Playwright's `--shard` option.
-Chromium uses four shards with four workers each.
-Firefox uses four shards and WebKit uses eight. Both use two workers per shard.
+Chromium uses three shards with four workers each.
+Firefox uses three shards and WebKit uses six. Both use two workers per shard.
