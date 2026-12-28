@@ -26,7 +26,9 @@ async function destinations(page: Page, surface: string) {
 }
 
 async function selectDestination(page: Page, surface: string, index: number) {
-    const row = surface === 'wizard' ? page.locator('.step-list > .step-item').nth(index) : page.locator('.dest-grid tbody tr').nth(index).locator('td.num');
+    // The ID cell also contains the row actions button.
+    const row = surface === 'wizard' ? page.locator('.step-list > .step-item').nth(index)
+        : page.locator('.dest-grid tbody tr').nth(index).locator('.status-cell');
     await row.click();
 }
 
@@ -125,7 +127,8 @@ test('Back to Channel after correcting a response transformer restores its desti
     const selectedRow = page.locator('.dest-grid tr.selected');
     await selectedRow.locator('input.grid-name').fill('Renamed sink');
     await selectDestination(page, 'classic', 0);
-    await page.locator('.dest-grid').getByRole('cell', { name: '12', exact: true }).click({ button: 'right' });
+    const destination = page.locator('.dest-grid tbody tr').filter({ has: page.getByRole('cell', { name: '12', exact: true }) });
+    await destination.locator('.status-cell').click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Edit Response', exact: true }).click();
     const script = page.locator('.step-editor-fill textarea.ce-area');
     await script.fill('var broken = ;');

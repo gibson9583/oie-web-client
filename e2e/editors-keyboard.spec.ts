@@ -211,6 +211,12 @@ for (const action of ['Monaco typing', 'Monaco Tab', 'Monaco new line', 'textare
         let template = '';
         if (action === 'Monaco typing') {
             await page.keyboard.type('x');
+            // Make completion deterministic so Tab cannot accept XML while leaving the editor.
+            await page.keyboard.press('Control+Space');
+            await expect(page.locator('.suggest-widget.visible')).toBeVisible();
+            await page.keyboard.press('Escape');
+            await expect(page.locator('.suggest-widget.visible')).toHaveCount(0);
+            await expect(input).toBeFocused();
             template = 'x' + token;
         } else if (action === 'Monaco Tab') {
             await page.keyboard.press('Tab');
