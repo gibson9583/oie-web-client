@@ -100,7 +100,7 @@ export function insertionTarget(labelFor, initial = '', fieldFor = (target) => t
 /** Connector code fields are mounted independently and Monaco may replace its
  * inner elements. Remember the editor container and let Monaco own its range. */
 export function connectorMappingTarget(resolve) {
-    return insertionTarget(field => {
+    const tracker = insertionTarget(field => {
         if (!field.getClientRects().length || field.closest('[inert]'))
             return null;
         const target = resolve(field);
@@ -112,4 +112,33 @@ export function connectorMappingTarget(resolve) {
         return options?.ariaLabel || field.getAttribute('aria-label')
             || field.closest('.field')?.querySelector('label')?.textContent || 'selected field';
     }, '', field => field.closest('.monaco-editor') ?? field);
+    function bind(root) {
+        const unbind = tracker.bind(root);
+        const expanded = new Map();
+        // Code view moves the editor out of its form. Follow only that editor,
+        // so Tab through the overlay controls leaves the chosen field alone.
+        const onCodeView = (event) => {
+            const { open, origin, editorEl } = event.detail ?? {};
+            if (!(editorEl instanceof HTMLElement))
+                return;
+            if (open && origin && root.contains(origin)) {
+                expanded.set(editorEl, tracker.bind(editorEl));
+            }
+            else if (!open && expanded.has(editorEl)) {
+                // Escape can reparent a focused textarea without firing blur.
+                if (editorEl.contains(document.activeElement))
+                    tracker.events.onBlurCapture({ target: document.activeElement });
+                expanded.get(editorEl)();
+                expanded.delete(editorEl);
+            }
+        };
+        document.addEventListener('oie:code-view', onCodeView);
+        return () => {
+            document.removeEventListener('oie:code-view', onCodeView);
+            for (const detach of expanded.values())
+                detach();
+            unbind();
+        };
+    }
+    return { ...tracker, bind };
 }

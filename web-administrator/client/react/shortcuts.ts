@@ -237,10 +237,17 @@ export function guardActivation(e: KeyboardEvent) {
     }
 }
 
+// Plugin dialogs can omit Radix's data-state and leave focus on the opener.
+function pluginDialogOpen() {
+    const dialogs = document.querySelectorAll<HTMLElement>('[role=dialog]:not([data-state]):not([aria-hidden=true])');
+    return [...dialogs].some(visible);
+}
+
 // The dependency dialog has an existing navigation workflow during the
 // confirmed library write. Its progress layer can open a destination picker.
 // No editor, task, search, or other command is admitted through that layer.
 export function paletteAccess(): 'normal' | 'destinations' | 'blocked' {
+    if (pluginDialogOpen()) return 'blocked';
     const dialogs = document.querySelectorAll('[role=dialog][data-state=open]:not(.cmdk),.compare-overlay,[role=menu][data-state=open]');
     if (!dialogs.length) return 'normal';
     return dialogs.length === 1 && dialogs[0].matches('.modal-deps[aria-busy=true]')
@@ -283,10 +290,7 @@ export function useShellKeys(togglePalette: () => void, cancelPending: () => voi
             }
             if (e.ctrlKey || e.metaKey || target.closest(editor)) return;
             if (e.key === bindings.regions.key) {
-                // Plugin dialogs can omit Radix's data-state and leave focus on the opener.
-                const dialogs = document.querySelectorAll<HTMLElement>('[role=dialog]:not([data-state]):not([aria-hidden=true])');
-                if ([...dialogs].some(visible)) return;
-                if (cycle(target, e.shiftKey)) e.preventDefault();
+                if (!pluginDialogOpen() && cycle(target, e.shiftKey)) e.preventDefault();
             } else if (e.key === bindings.help.key && !target.closest(typing) && helpEnabled()) {
                 e.preventDefault();
                 if (!e.repeat) showShortcuts();

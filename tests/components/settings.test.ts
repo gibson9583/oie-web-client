@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import { expect, test } from 'vitest';
-import { fireEvent, screen, within } from '@testing-library/react';
+import { expect, test, vi } from 'vitest';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import type { Platform } from '@oie/web-shell';
 import { mountApp } from './app.jsx';
+import { labels, open, search } from './palette-actions.js';
 import { press, tab, visibleField } from './editor-controls.js';
 import { action, button, bundled, path, show } from './admin-actions.js';
 import { FIXTURES } from '../../e2e/settings-view-fixtures.js';
@@ -51,6 +53,52 @@ test('Configuration Map accepts held Space in editable cells and guards repeated
         expect(fireEvent.keyDown(target, { key: 'Enter', repeat: true })).toBe(false);
     }
     expect(fireEvent.keyDown(comment, { key: 'Enter', repeat: true, isComposing: true })).toBe(true);
+});
+
+test('Focus navigation respects a plugin dialog even if it opens after Enter', async () => {
+    const entry = '/plugins/roles/entry.js';
+    vi.doMock(entry, () => ({ register(p: Platform) {
+        p.registerSettingsPanel({ label: 'Roles', component() {
+            const h = p.React.createElement;
+            return h('div', { role: 'dialog', 'aria-label': 'Add role' }, h('input', { 'aria-label': 'Role name' }));
+        } });
+    } }));
+    await mountApp('/settings?tab=Roles', { plugins: [{ id: 'roles', entry }] });
+    const name = await screen.findByRole('textbox', { name: 'Role name' });
+    const dialog = screen.getByRole('dialog', { name: 'Add role' });
+    const opener = screen.getByRole('tab', { name: 'Roles' });
+    const dashboard = await button('Dashboard');
+    // jsdom has no layout. Supply boxes only for the dialog and remembered navigation target.
+    for (const el of [dialog, dashboard, dashboard.closest('[data-region]')!]) {
+        Object.defineProperty(el, 'getClientRects', { value: () => [new DOMRect(0, 0, 100, 20)] });
+    }
+    act(() => dashboard.focus());
+    act(() => opener.focus());
+    expect(fireEvent.keyDown(opener, { key: 'k', metaKey: true })).toBe(true);
+    act(() => name.focus());
+    expect(fireEvent.keyDown(name, { key: 'k', ctrlKey: true })).toBe(true);
+    expect(document.querySelector('.cmdk')).toBeNull();
+    expect(document.activeElement).toBe(name);
+
+    async function chooseNavigation() {
+        dialog.hidden = true;
+        act(() => opener.focus());
+        await open();
+        search('>Focus navigation');
+        expect(labels()).toEqual(['Focus navigation']);
+        fireEvent.keyDown(document.activeElement!, { key: 'Enter' });
+        expect(document.querySelector('.cmdk')).toBeNull();
+    }
+
+    await chooseNavigation();
+    // A plugin can finish an async read between palette dismissal and dispatch.
+    dialog.hidden = false;
+    act(() => name.focus());
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(document.activeElement).toBe(name);
+
+    await chooseNavigation();
+    await waitFor(() => expect(document.activeElement).toBe(dashboard));
 });
 
 test('Tags tab gates the Remove Tag task on selection', async () => {

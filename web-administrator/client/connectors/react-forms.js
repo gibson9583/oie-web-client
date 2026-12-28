@@ -218,8 +218,12 @@ function CodeField({ value, language, minHeight, placeholder, onChange, disabled
                 // Monaco commands and auto-indent can edit the model without
                 // a DOM input event. A programmatic refresh isn't a choice.
                 const active = document.activeElement;
-                if (v !== latestRef.current && active && host.contains(active)) {
-                    active.dispatchEvent(new Event('oie:connector-code-edit', { bubbles: true }));
+                const ed = edRef.current;
+                const popout = ed?.el.closest('.ce-popout-overlay');
+                if (v !== latestRef.current && active && (popout ?? host).contains(active)) {
+                    // A code-view variable can edit Monaco while its button still has focus.
+                    const control = popout ? ed?.monaco?.getDomNode() ?? ed?.area : active;
+                    control?.dispatchEvent(new Event('oie:connector-code-edit', { bubbles: true }));
                 }
                 latestRef.current = v;
                 onChangeRef.current?.(v);

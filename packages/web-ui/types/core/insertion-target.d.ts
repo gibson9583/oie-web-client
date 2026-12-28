@@ -45,7 +45,7 @@ export declare function connectorMappingTarget(resolve: (field: HTMLElement) => 
     };
     chooseInitial(target: EventTarget | null): void;
     statusRef(node: HTMLElement | null): void;
-    bind(root: HTMLElement): () => void;
     resolve(): HTMLElement | null;
+    bind: (root: HTMLElement) => () => void;
 };
 export {};
