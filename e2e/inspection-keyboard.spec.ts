@@ -3,6 +3,7 @@ import { test, expect } from './base.js';
 import { fixtureXml, mockEngine } from './mock.js';
 import { SAMPLE_EVENTS } from './fixtures.js';
 import { command, tabTo } from './keyboard-helpers.js';
+import { statusXml } from './deployment-status.js';
 
 const path = '/channels/c-started/messages';
 const connectors = [{ int: 0, string: 'Source' }, { int: 7, string: 'Archive' }, { int: 2, string: 'Notify' }];
@@ -112,6 +113,53 @@ async function focusMessageAction(page: Page, name: string) {
     }
     await expect(target).toBeFocused();
 }
+
+test('Edit and Send deletes the selected middle source map variable by keyboard', async ({ page }) => {
+    const detail = message(40, true, true);
+    const first = { string: 'first', int: 17 };
+    const last = { string: 'last', boolean: false };
+    Object.assign(detail.connectorMessages.entry[0].connectorMessage, {
+        sourceMapContent: { content: { '@class': 'map', entry: [
+            first, { string: ['middle', 'remove'] }, last, { string: 'destinationSet', set: { int: [3] } }
+        ] } }
+    });
+    const sent: Request[] = [];
+    await mockEngine(page, {
+        [`GET ${path}`]: { list: { message: [message(40, false, true)] } },
+        [`GET ${path}/40`]: detail,
+        'GET /channels/c-started/status': statusXml(),
+        [`POST ${path}WithObj`]: (request: Request) => { sent.push(request); return { long: 1 }; },
+    });
+    await page.goto('/messages/c-started');
+    await expect(row(page, 40)).toBeVisible();
+    await command(page, 'Focus results');
+    await expect(row(page, 40)).toBeFocused();
+    await focusMessageAction(page, 'Edit and Send Message…');
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Message', exact: true });
+    const fields = dialog.getByLabel('Source map variable', { exact: true });
+    const remove = dialog.getByRole('button', { name: 'Delete', exact: true });
+    await expect(fields).toHaveCount(3);
+    await expect(remove).toBeDisabled();
+    await expect(dialog.locator('.monaco-editor [role=textbox][tabindex="0"]').first()).toBeFocused();
+    const mac = await page.evaluate(() => navigator.userAgent.includes('Macintosh'));
+    await page.keyboard.press(mac ? 'Control+Shift+m' : 'Control+m');
+    await tabTo(page, fields.nth(1));
+    await tabTo(page, remove);
+    await expect(dialog.locator('tr.selected').getByLabel('Source map variable')).toHaveValue('middle');
+    await page.keyboard.press('Enter');
+    await expect(fields).toHaveCount(2);
+    await expect(fields.nth(1)).toBeFocused();
+    await expect(fields.nth(1)).toHaveValue('last');
+    await tabTo(page, dialog.getByRole('button', { name: 'Process Message' }));
+    await page.keyboard.press('Enter');
+    await expect(dialog).toHaveCount(0);
+    expect(sent).toHaveLength(1);
+    const raw = sent[0].postDataJSON()['com.mirth.connect.donkey.model.message.RawMessage'];
+    expect(raw.rawData).toBe('Payload 40/0');
+    expect(raw.sourceMap.entry).toEqual([first, last]);
+    expect(raw).not.toHaveProperty('destinationMetaDataIds');
+});
 
 test('a late stage lookup cannot replace a newer comparison on another connector', async ({ page }) => {
     const oldStage = hold();

@@ -510,19 +510,27 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
     let selectedMapRow: any = null;
     const mapTbody = h('tbody');
 
-    const deleteMapButton = h('button.btn', { disabled: true, onClick: () => {
-        if (!selectedMapRow) return;
+    const newMapButton = h('button.btn', { type: 'button', onClick: () => addMapRow(newMapKey()).key.focus() }, 'New');
+    const deleteMapButton = h('button.btn.btn-sm', { type: 'button', disabled: true, onClick: () => {
         const i = mapRows.indexOf(selectedMapRow);
+        if (i < 0) return;
+        const restore = selectedMapRow.tr.contains(document.activeElement);
         selectedMapRow.tr.remove();
         mapRows.splice(i, 1);
         selectMapRow(mapRows[Math.min(i, mapRows.length - 1)] ?? null);
+        if (restore) (selectedMapRow?.key ?? newMapButton).focus();
     } }, 'Delete') as HTMLButtonElement;
+    const mapButtons = h('div', { class: 'flex gap-2 mt-1.5' }, newMapButton, deleteMapButton);
 
+    // Keep Delete next in tab order after the selected variable's value.
     function selectMapRow(row: any) {
-        deleteMapButton.disabled = !row;
+        if (row === selectedMapRow) return;
+        selectedMapRow?.tr.classList.remove('selected');
         selectedMapRow = row;
-        mapTbody.querySelectorAll('tr').forEach(tr => tr.classList.remove('selected'));
-        if (row) row.tr.classList.add('selected');
+        row?.tr.classList.add('selected');
+        deleteMapButton.disabled = !row;
+        deleteMapButton.setAttribute('aria-description', row ? `Delete source map variable ${mapRows.indexOf(row) + 1}` : 'No variable selected');
+        (row?.action ?? mapButtons).appendChild(deleteMapButton);
     }
 
     function newMapKey() {
@@ -534,6 +542,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
     function addMapRow(key: string | null = '', value = '', original?: OieObject) {
         const row = {
             original, originalKey: key, originalValue: value,
+            action: h('td'),
             key: key !== null && /[\r\n]/.test(key)
                 ? h('textarea', { value: key, rows: 2, class: 'w-full' })
                 : h('input', { type: 'text', value: key ?? '', placeholder: key === null ? 'Java null' : undefined, class: 'w-full' }),
@@ -544,7 +553,7 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
         row.key.setAttribute('aria-label', 'Source map variable');
         row.value.setAttribute('aria-label', 'Source map value');
         (row as any).tr = h('tr', { onMousedown: () => selectMapRow(row), onFocusin: () => selectMapRow(row) },
-            h('td', row.key), h('td', row.value));
+            h('td', row.key), h('td', row.value), row.action);
         mapRows.push(row);
         mapTbody.appendChild((row as any).tr);
         return row;
@@ -562,11 +571,8 @@ async function discoverSendMessage(platform: any, channelId: any, onSent: any, a
 
     const mapTable = h('div.dt-wrap', { class: 'max-h-[126px] overflow-auto' },
         h('table.dt',
-            h('thead', h('tr', h('th', { class: 'w-[40%]' }, 'Variable'), h('th', 'Value'))),
+            h('thead', h('tr', h('th', { class: 'w-[40%]' }, 'Variable'), h('th', 'Value'), h('th', { class: 'w-[81px]' }, 'Action'))),
             mapTbody));
-    const mapButtons = h('div', { class: 'flex gap-2 mt-1.5' },
-        h('button.btn', { onClick: () => { addMapRow(newMapKey()).key.focus(); } }, 'New'),
-        deleteMapButton);
 
     /* ---- dialog -------------------------------------------------------------- */
 

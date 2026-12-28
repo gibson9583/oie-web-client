@@ -342,7 +342,7 @@ export function CodeTemplatesView({ query = {} }: { query?: Record<string, strin
         e.preventDefault();
         const found = resolve(selected);
         contextMenu(e.clientX, e.clientY, [
-            { label: 'Refresh', icon: 'refresh', task: 'doRefreshCodeTemplates', group: 'codeTemplate', onClick: () => load() },
+            { label: 'Refresh', icon: 'refresh', task: 'doRefreshCodeTemplates', group: 'codeTemplate', onClick: refreshTask },
             '-',
             { label: 'New Code Template', icon: 'plus', task: 'doNewCodeTemplate', group: 'codeTemplate', disabled: !loaded, onClick: () => newTemplate(found && found.entry) },
             { label: 'New Library', icon: 'folder', task: 'doNewLibrary', group: 'codeTemplate', disabled: !loaded, onClick: () => newLibrary() },
@@ -373,7 +373,7 @@ export function CodeTemplatesView({ query = {} }: { query?: Record<string, strin
                 onClick: () => a.onInvoke((resolved as any).template, actionCtx)
             }));
         contextMenu(e.clientX, e.clientY, [
-            { label: 'Refresh', icon: 'refresh', task: 'doRefreshCodeTemplates', group: 'codeTemplate', onClick: () => load() },
+            { label: 'Refresh', icon: 'refresh', task: 'doRefreshCodeTemplates', group: 'codeTemplate', onClick: refreshTask },
             '-',
             { label: 'New Code Template', icon: 'plus', task: 'doNewCodeTemplate', group: 'codeTemplate', disabled: !loaded, onClick: () => newTemplate((resolved as any).entry) },
             { label: 'New Library', icon: 'folder', task: 'doNewLibrary', group: 'codeTemplate', disabled: !loaded, onClick: () => newLibrary() },
@@ -847,7 +847,7 @@ export function CodeTemplatesView({ query = {} }: { query?: Record<string, strin
 
     async function refreshTask() {
         if (dirtyRef.current && !await confirmDialog('Refresh', 'Discard unsaved changes and refresh?', { okLabel: 'Refresh' })) return;
-        load();
+        await withEditorSave(load, 'Loading code template libraries…');
     }
 
     /* Move a template between libraries (the Library dropdown on the template

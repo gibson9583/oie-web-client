@@ -316,7 +316,7 @@ export function AlertEditor({ params, query = {} }: any) {
 
     async function saveUnlocked() {
         const model = modelRef.current;
-        if (!model) return;
+        if (!model || !ready) return;
         const wasNew = isNewAlertDraft(model);
         try {
             saveModelRef.current();
@@ -759,7 +759,7 @@ export function AlertEditor({ params, query = {} }: any) {
             <ViewTasks>
                 <RailPane title="Alert Edit Tasks" paneKey="tasks:Alert Edit Tasks" group="alertEdit">
                     <div className="taskbar" data-pane-title="Alert Edit Tasks">
-                        <TaskButton label="Save Alert" icon="save" primary task="doSaveAlerts" onClick={save} />
+                        <TaskButton label="Save Alert" icon="save" primary task="doSaveAlerts" disabled={!ready} onClick={save} />
                         <TaskButton label="Export Alert" icon="export" task="doExportAlert" onClick={exportTask} />
                         <span className="sep" />
                         <TaskButton label="Back to Alerts" icon="logout" onClick={() => router.navigate('/alerts')} />

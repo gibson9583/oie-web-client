@@ -75,6 +75,51 @@ test('Users, Alerts and Extensions keep operation targets separate from focus', 
     expect(mutations).toEqual([]);
 });
 
+test('classic alert Save waits for the form, including fallback after an options failure', async ({ page }) => {
+    const alertModel = {
+        '@version': '4.6.0', id: 'locked', name: 'Original', enabled: true,
+        trigger: { '@class': 'defaultTrigger', regex: '', errorEventTypes: { errorEventType: ['ANY'] },
+            alertChannels: { newChannelSource: false, newChannelDestination: false } },
+        actionGroups: { alertActionGroup: [{ actions: null, subject: '', template: '' }] }, properties: null,
+    };
+    let reads = 0;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const writes: Request[] = [];
+    await mockEngine(page, {
+        'GET /alerts/locked': () => ++reads === 1 ? { __status: 500 } : { alertModel },
+        'GET /alerts/options': async () => { await pending; return { __status: 500 }; },
+        'PUT /alerts/locked': (request: Request) => { writes.push(request); return ''; },
+    });
+    const save = page.getByRole('button', { name: 'Save Alert', exact: true });
+    try {
+        await page.goto('/alerts/locked/edit');
+        await expect(page.getByText(/Could not load alert/)).toBeVisible();
+        await expect(save).toBeDisabled();
+        const options = page.waitForRequest('**/api/alerts/options');
+        await page.reload();
+        await options;
+        await expect(page.getByText('Loading alert…')).toBeVisible();
+        await expect(save).toBeDisabled();
+        await page.keyboard.press('Control+s');
+        await page.keyboard.press('Control+k');
+        await expect(page.locator('.cmdk-field input')).toBeFocused();
+        await page.keyboard.type('Save changes');
+        await expect(page.locator('.cmdk-label').filter({ hasText: /^Save changes$/ })).toHaveCount(0);
+        await page.keyboard.press('Escape');
+        expect(reads).toBe(2);
+        expect(writes).toEqual([]);
+    } finally { release(); }
+
+    await expect(save).toBeEnabled();
+    await page.getByRole('textbox', { name: 'Alert Name' }).fill('Submitted');
+    await page.keyboard.press('Control+s');
+    await expect(page).toHaveURL(/\/alerts$/);
+    expect(reads).toBe(3); // One conflict check for the accepted save.
+    expect(writes).toHaveLength(1);
+    expect(writes[0].postDataJSON().alertModel).toMatchObject({ id: 'locked', name: 'Submitted', enabled: true });
+});
+
 test('configuration map uses row actions and saves the active tab once', async ({ page }) => {
     const saves: Request[] = [];
     await mockEngine(page, {

@@ -1039,6 +1039,7 @@ function TagsTab({ ctx }: any) {
     const [tags, setTags] = useState<any>(null);          // null = loading
     const tagsNowRef = useRef(tags);
     tagsNowRef.current = tags;
+    const loadGenRef = useRef(0);
     const [allChannels, setAllChannels] = useState([] as any[]);
     const [selectedId, setSelectedId] = useState<any>(null);
     const [chFilter, setChFilter] = useState('');
@@ -1051,24 +1052,29 @@ function TagsTab({ ctx }: any) {
     const touch = () => setTags((prev: any) => (prev ? prev.slice() : prev));
 
     const currentTag = (tags || []).find((t: any) => t.id === selectedId) || null;
+    const canEdit = (tag?: any) => current() && !getState('editorSave') && !!tagsNowRef.current
+        && (!tag || tagsNowRef.current.includes(tag));
 
     async function load() {
         if (!current()) return;
+        // A manual Refresh can supersede the initial read. Only the latest
+        // complete pair may authorize a full-set replacement.
+        const gen = ++loadGenRef.current;
         setLoadError(null);
         try {
             const [tagList, idsAndNames] = await Promise.all([
                 api.server.channelTags(),
                 api.channels.idsAndNames()
             ]);
-            if (!current()) return;
-            setTags(tagList);
+            if (!current() || gen !== loadGenRef.current) return;
             setAllChannels(channelIdNamePairs(idsAndNames));
+            setTags(tagList);
             setSelectedId(null);
             tableRef.current?.clearSelection();
         } catch (e: any) {
-            if (!current()) return;
+            if (!current() || gen !== loadGenRef.current) return;
             toast(`Failed to load tags: ${e.message}`, 'error');
-            setLoadError(String(e.message || e));
+            if (!tagsNowRef.current) setLoadError(String(e.message || e));
         }
     }
 
@@ -1078,6 +1084,7 @@ function TagsTab({ ctx }: any) {
     }
 
     function toggleChannel(tag: any, id: any, on: any) {
+        if (!canEdit(tag)) return;
         const cur = new Set(tagChannelIds(tag));
         if (on) cur.add(id); else cur.delete(id);
         setTagChannelIds(tag, [...cur]);
@@ -1085,6 +1092,7 @@ function TagsTab({ ctx }: any) {
     }
 
     function bulkSelect(checked: any) {
+        if (!canEdit()) return;
         const tag = tagsNowRef.current?.find((t: any) => t.id === selectedId) || null;
         if (!tag) { toast('Select a tag first', 'warn'); return; }
         const cur = new Set(tagChannelIds(tag));
@@ -1097,10 +1105,11 @@ function TagsTab({ ctx }: any) {
     }
 
     async function addTag() {
-        if (!current()) return;
+        if (!canEdit()) return;
+        const list = tagsNowRef.current;
         const name = await promptDialog('New Tag', 'Tag name');
-        if (!current() || name === null || name.trim() === '') return;
-        setTags((prev: any) => [...(prev || []), {
+        if (!canEdit() || tagsNowRef.current !== list || name === null || name.trim() === '') return;
+        setTags([...list, {
             id: crypto.randomUUID(),
             name: fixTagName(name),
             channelIds: '',
@@ -1110,6 +1119,7 @@ function TagsTab({ ctx }: any) {
     }
 
     function editTag(tag: any) {
+        if (!canEdit(tag)) return;
         const nameInput = textInput(tag.name || '', { maxlength: 24, title: 'Letters, numbers, spaces, - and _ only (max 24 chars)' });
         const colorInput = h('input', { type: 'color', value: colorToHex(tag.backgroundColor), class: 'w-[60px] p-0.5' });
         modal({
@@ -1122,6 +1132,7 @@ function TagsTab({ ctx }: any) {
                 {
                     label: 'OK', primary: true,
                     onClick: () => {
+                        if (!canEdit(tag)) return;
                         tag.name = fixTagName(nameInput.value);
                         const alpha = tag.backgroundColor && tag.backgroundColor.alpha !== undefined
                             ? tag.backgroundColor.alpha : 255;
@@ -1135,11 +1146,11 @@ function TagsTab({ ctx }: any) {
     }
 
     async function removeTag(tagArg: any) {
-        if (!current()) return;
+        if (!canEdit(tagArg)) return;
         const tag = tagArg || tagsNowRef.current?.find((t: any) => t.id === selectedId) || null;
         if (!tag) { toast('Select a tag first', 'warn'); return; }
         if (await confirmDialog('Remove Tag', `Remove tag "${tag.name}"? Save to apply.`, { danger: true, okLabel: 'Remove' })) {
-            if (!current()) return;
+            if (!canEdit(tag)) return;
             setTags((prev: any) => prev.filter((t: any) => t !== tag));
             setSelectedId((prev: any) => (prev === tag.id ? null : prev));
             ctx.markDirty();
@@ -1149,9 +1160,9 @@ function TagsTab({ ctx }: any) {
     function save() { return withEditorSave(saveUnlocked); }
 
     async function saveUnlocked() {
-        if (!current()) return false;
+        if (!current() || !tagsNowRef.current) return false;
         try {
-            await api.server.setChannelTags(tagsNowRef.current || []);
+            await api.server.setChannelTags(tagsNowRef.current);
             if (!current()) return false;
             ctx.markClean();
             toast('Tags saved');
@@ -1211,15 +1222,16 @@ function TagsTab({ ctx }: any) {
     }, []);
 
     // Selection-dependent tasks only show when a tag is selected.
+    const ready = tags !== null;
     useEffect(() => {
         ctx.setTasks('Tag Tasks', [
-            taskButton('Refresh', 'refresh', () => loadRef.current(), { task: 'doRefresh', group: 'settings_Tags' }),
-            taskButton('Save', 'save', () => saveRef.current(), { primary: true, task: 'doSave', group: 'settings_Tags' }),
-            taskButton('Add Tag', 'plus', () => addRef.current(), { task: 'doSave', group: 'settings_Tags' }),
+            taskButton('Refresh', 'refresh', () => withEditorSave(loadRef.current, 'Loading tags…'), { task: 'doRefresh', group: 'settings_Tags' }),
+            taskButton('Save', 'save', () => saveRef.current(), { primary: true, disabled: !ready, task: 'doSave', group: 'settings_Tags' }),
+            taskButton('Add Tag', 'plus', () => addRef.current(), { disabled: !ready, task: 'doSave', group: 'settings_Tags' }),
             selectedId ? taskButton('Remove Tag', 'trash', () => removeRef.current(), { danger: true, task: 'doSave', group: 'settings_Tags' }) : null
         ]);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [selectedId]);
+    }, [selectedId, ready]);
 
     if (loadError) return <TabLoadFailed error={loadError} />;
     if (!tags) return <div className="loading-block"><div className="spinner" />Loading…</div>;
@@ -1976,6 +1988,7 @@ function ResourcesTab({ ctx }: any) {
     const [entries, setEntries] = useState<any>(null);        // null = loading
     const entriesNowRef = useRef(entries);
     entriesNowRef.current = entries;
+    const loadGenRef = useRef(0);
     const containerIsArrayRef = useRef(false);           // round-trip the fetched container shape
     const [selectedId, setSelectedId] = useState<any>(null);
     const [loadError, setLoadError] = useState<any>(null);
@@ -2002,8 +2015,7 @@ function ResourcesTab({ ctx }: any) {
         return next;
     }
 
-    function container() {
-        const list = entriesNowRef.current || [];
+    function container(list: any[]) {
         if (containerIsArrayRef.current) return list.map((e: any) => e.obj);
         const out: any = {};
         for (const e of list) {
@@ -2047,10 +2059,11 @@ function ResourcesTab({ ctx }: any) {
 
     async function load(refreshTable = false) {
         if (!current()) return false;
+        const gen = ++loadGenRef.current;
         setLoadError(null);
         try {
             const resources = await api.server.resources();
-            if (!current()) return false;
+            if (!current() || gen !== loadGenRef.current) return false;
             const next = normalize(resources);
             const table = tableRef.current;
             setEntries(next);
@@ -2071,7 +2084,7 @@ function ResourcesTab({ ctx }: any) {
             }
             return true;
         } catch (e: any) {
-            if (!current()) return false;
+            if (!current() || gen !== loadGenRef.current) return false;
             toast(`Error loading resources: ${e.message}`, 'error');
             if (!entriesNowRef.current) setLoadError(String(e.message || e));
             return false;
@@ -2081,13 +2094,14 @@ function ResourcesTab({ ctx }: any) {
     // Create a new resource of the (only, for now) registered type, then edit it
     // in the detail panel below — the type plugin supplies the factory + editor.
     function addResource() {
+        const list = entriesNowRef.current;
+        if (!current() || !list || getState('editorSave')) return;
         const def = platform.resourceTypes()[0];
         if (!def || !def.create) { toast('No resource types are registered', 'warn'); return; }
-        const list = entriesNowRef.current || [];
         const template = list.find((e: any) => e.obj && e.obj['@version']);
         const obj = def.create({ version: template ? template.obj['@version'] : undefined, containerIsArray: containerIsArrayRef.current });
         const entry = { className: def.propertiesClass || DIRECTORY_RESOURCE_CLASS, obj };
-        setEntries((prev: any) => [...(prev || []), entry]);
+        setEntries((prev: any) => [...prev, entry]);
         // Adding SELECTS the new resource everywhere — table highlight, detail
         // pane, and the selection-gated tasks (the legacy opened the detail
         // without selecting the row, leaving the task pane out of sync).
@@ -2148,9 +2162,9 @@ function ResourcesTab({ ctx }: any) {
     function save() { return withEditorSave(saveUnlocked); }
 
     async function saveUnlocked() {
-        if (!current()) return false;
+        if (!current() || !entriesNowRef.current) return false;
         try {
-            await api.server.setResources(container());
+            await api.server.setResources(container(entriesNowRef.current));
             if (!current()) return false;
             ctx.markClean();
             toast('Resources saved');
@@ -2227,8 +2241,8 @@ function ResourcesTab({ ctx }: any) {
     useEffect(() => {
         ctx.setTasks('Resource Tasks', [
             taskButton('Refresh', 'refresh', () => refresh(), { task: 'doRefresh', group: 'settings_Resources' }),
-            taskButton('Save', 'save', () => saveRef.current(), { primary: true, task: 'doSave', group: 'settings_Resources' }),
-            taskButton('Add Resource', 'plus', () => addRef.current(), { task: 'doAddResource', group: 'settings_Resources' }),
+            taskButton('Save', 'save', () => saveRef.current(), { primary: true, disabled: !entries, task: 'doSave', group: 'settings_Resources' }),
+            taskButton('Add Resource', 'plus', () => addRef.current(), { disabled: !entries, task: 'doAddResource', group: 'settings_Resources' }),
             selected && !isDefault(selected) ? taskButton('Remove Resource', 'trash', () => removeRef.current(selected), { danger: true, task: 'doRemoveResource', group: 'settings_Resources' }) : null,
             selected ? taskButton('Reload Resource', 'refresh', () => reloadRef.current(selected), { task: 'doReloadResource', group: 'settings_Resources' }) : null
         ]);

@@ -18,6 +18,10 @@ async function openPanel(tab: string, overrides: Record<string, unknown> = {}) {
     await waitFor(() => {
         expect(section.getAttribute('data-state')).toBe('active');
         expect(document.querySelector('.tab-body .loading-block')).toBeNull();
+        // The task pane replaces its disabled buttons after the tab body renders.
+        if (tab === 'Tags' || tab === 'Resources') {
+            expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(false);
+        }
     });
     return app;
 }
