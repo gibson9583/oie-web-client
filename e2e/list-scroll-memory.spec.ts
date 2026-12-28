@@ -1,15 +1,12 @@
 import { test, expect } from './base.js';
 import { login, mockEngine } from './mock.js';
+import { COUNT, ids, CHANNELS, STATUSES } from './list-scroll-memory-fixtures.js';
 
 /*
  * Swing parity: the Dashboard and Channels lists keep their selection, filters and scroll position
  * when you leave them and come back.
  */
 
-const COUNT = 80;
-const ids = Array.from({ length: COUNT }, (_, i) => `c-${String(i).padStart(2, '0')}`);
-const CHANNELS = ids.map((id) => ({ '@version': '4.6.0', id, name: `Channel ${id}`, revision: 1 }));
-const STATUSES = ids.map((id) => ({ channelId: id, name: `Channel ${id}`, state: 'STARTED', statistics: {} }));
 const GROUPS = Array.from({ length: 16 }, (_, i) => ({
     id: `g-${i}`, name: `Group ${String(i).padStart(2, '0')}`,
     channels: { channel: ids.slice(i * 5, i * 5 + 5).map(id => ({ id })) },
@@ -461,63 +458,4 @@ test('text filters restore independently and hidden selections stay cleared', as
     await go('Dashboard');
     await expect(filter).toHaveValue('');
     await expect(page.locator(dashWrap).getByText('Channel c-00', { exact: true })).toBeAttached();
-});
-
-test('Dashboard restores tag and channel chips together with text, and remembers chip removal', async ({ page }) => {
-    await mockEngine(page, {
-        'GET /channels/statuses': { list: { dashboardStatus: STATUSES } },
-        'GET /channels': { list: { channel: CHANNELS } },
-        'GET /server/channelTags': { set: { channelTag: [{
-            id: 'production', name: 'Production', channelIds: { string: ids.slice(0, 2) },
-        }] } },
-    });
-    const go = (name: string) => page.getByRole('button', { name, exact: true }).click();
-    const filter = page.getByPlaceholder('Enter channel tag or name');
-    const chips = page.locator('.filter-chip-host .tag');
-    await page.goto('/dashboard');
-    await filter.fill('Prod');
-    await page.getByRole('option').filter({ hasText: 'Production' }).click();
-    await filter.fill('Channel c-02');
-    await page.getByRole('option').filter({ hasText: 'Channel c-02' }).click();
-    await filter.fill('c-09');
-    await go('Channels');
-    await go('Dashboard');
-    await expect(filter).toHaveValue('c-09');
-    await expect(chips).toHaveCount(2);
-    await expect(chips.filter({ hasText: 'Production' })).toHaveCount(1);
-    await expect(chips.filter({ hasText: 'Channel c-02' })).toHaveCount(1);
-    for (const id of ['c-00', 'c-01', 'c-02']) await expect(page.locator(dashWrap).getByText(`Channel ${id}`, { exact: true })).toBeVisible();
-    await expect(page.locator(dashWrap).getByText('Channel c-03', { exact: true })).toHaveCount(0);
-    await chips.filter({ hasText: 'Production' }).getByTitle('Remove', { exact: true }).click();
-    await chips.filter({ hasText: 'Channel c-02' }).getByTitle('Remove', { exact: true }).click();
-    await go('Channels');
-    await go('Dashboard');
-    await expect(chips).toHaveCount(0);
-    await expect(filter).toHaveValue('c-09');
-    await expect(page.locator(dashWrap).getByText('Channel c-09', { exact: true })).toBeVisible();
-});
-
-
-test('Dashboard card view remembers text and state filters', async ({ page }) => {
-    await mockEngine(page);
-    const go = (name: string) => page.getByRole('button', { name, exact: true }).click();
-    await page.goto('/dashboard');
-    await go('Card view');
-    const filter = page.getByPlaceholder('Filter channels & tags…');
-    await filter.fill('Demo');
-    await page.getByText('Stopped', { exact: true }).first().click();
-    await expect(page.getByText('Demo Started', { exact: true })).toHaveCount(0);
-    await expect(page.getByText('Demo Stopped', { exact: true })).toBeVisible();
-    await go('Channels');
-    await go('Dashboard');
-    await expect(filter).toHaveValue('Demo');
-    await expect(page.getByText('Demo Started', { exact: true })).toHaveCount(0);
-    await expect(page.getByText('Demo Stopped', { exact: true })).toBeVisible();
-    await page.getByRole('button', { name: 'Stopped', exact: true }).click();
-    await filter.fill('');
-    await go('Channels');
-    await go('Dashboard');
-    await expect(filter).toHaveValue('');
-    await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
-    await expect(page.getByText('Demo Stopped', { exact: true })).toBeVisible();
 });

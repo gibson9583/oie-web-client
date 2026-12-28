@@ -1,32 +1,14 @@
 import type { Page, Request } from '@playwright/test';
 import { test, expect } from './base.js';
 import { fixtureXml, login, mockEngine } from './mock.js';
-import { SAMPLE_CHANNELS, SAMPLE_STATUSES } from './fixtures.js';
-import { CASES, makeChannel } from './connector-fixtures.js';
+import { SAMPLE_CHANNELS } from './fixtures.js';
+import { makeChannel } from './connector-fixtures.js';
+import { fixtures, channelList, GROUPS, TAGS } from './channels-cache-fixtures.js';
 
 // These exercise a client lifecycle bug: an engine request can take arbitrarily
 // long, while route changes destroy and recreate the Channels component. Gates
 // hold ordinary engine-shaped responses without wall-clock sleeps. Cache-lifetime
 // cases advance the browser clock explicitly to exercise real Query GC timers.
-const channelList = (channels = SAMPLE_CHANNELS) => ({ list: { channel: channels } });
-const GROUPS = { list: { channelGroup: [{
-    '@version': '4.6.0', id: 'g-cache', name: 'Cached group', revision: 1,
-    channels: { channel: [{ id: 'c-started' }] },
-}] } };
-const TAGS = { set: { channelTag: [{
-    id: 'tag-cache', name: 'Cached tag', channelIds: { string: ['c-started'] },
-    backgroundColor: { red: 100, green: 150, blue: 200, alpha: 255 },
-}] } };
-const STATUSES = { list: { dashboardStatus: SAMPLE_STATUSES.map(status => ({
-    ...status, deployedRevisionDelta: status.channelId === 'c-started' ? 2 : 0,
-})) } };
-const fixtures = {
-    'GET /channels': channelList(),
-    'GET /channelgroups': GROUPS,
-    'GET /server/channelTags': TAGS,
-    'GET /channels/statuses': STATUSES,
-};
-
 function gate() {
     let release!: () => void;
     const promise = new Promise<void>(resolve => { release = resolve; });
@@ -88,22 +70,6 @@ async function selectRow(page: Page, text: string) {
     await row.focus();
     await row.press('Space');
 }
-
-test('first visit shows loading until the channel request completes', async ({ page }) => {
-    const held = gate();
-    await mockEngine(page, { ...fixtures, 'GET /channels': async () => {
-        await held.promise;
-        return channelList();
-    } });
-    try {
-        await page.goto('/channels');
-        await expect(status(page)).toContainText('Loading channels');
-        await expect(name(page, 'No channels')).toHaveCount(0);
-        await expect(refresh(page)).toBeEnabled();
-        await finishChannels(page, held);
-        await loaded(page);
-    } finally { held.release(); }
-});
 
 test('returning from Dashboard displays the snapshot but gates actions that need channel models', async ({ page }) => {
     const heldChannels = gate(), heldTags = gate();
@@ -283,117 +249,6 @@ test('keyboard Clone opens one prompt and preserves selection on cancel', async 
     } finally { held.release(); }
 });
 
-test('a filter with no matches stays distinct from loading during a live refresh', async ({ page }) => {
-    const held = gate();
-    let refreshing = false, waiting = false;
-    await mockEngine(page, { ...fixtures, 'GET /channels': async () => {
-        if (refreshing) { waiting = true; await held.promise; }
-        return channelList();
-    } });
-    try {
-        await page.goto('/channels');
-        await loaded(page);
-        await page.getByRole('radiogroup', { name: 'Row grouping' }).getByRole('radio', { name: 'Channel view' }).click();
-        const filter = page.getByPlaceholder('Enter channel tag or name');
-        await filter.fill('No such channel');
-        await expect(name(page, 'No matching channels')).toBeVisible();
-        await expect(name(page, 'No channels')).toHaveCount(0);
-        refreshing = true;
-        await refresh(page).click();
-        await expect.poll(() => waiting).toBe(true);
-        await expect(name(page, 'No matching channels')).toBeVisible();
-        await expect(status(page).filter({ hasText: /Loading channels/ })).toHaveCount(0);
-        await finishChannels(page, held);
-        await expect(name(page, 'No matching channels')).toBeVisible();
-        await filter.clear();
-        await expect(name(page, 'Demo Started')).toBeVisible();
-        await expect(name(page, 'Demo Stopped')).toBeVisible();
-    } finally { held.release(); }
-});
-
-test('a hidden tag still reports stale filtering after its refresh fails', async ({ page }) => {
-    let failing = false;
-    await mockEngine(page, { ...fixtures,
-        'GET /server/channelTags': () => failing
-            ? { __status: 503, body: { error: 'Tag refresh unavailable' } } : TAGS,
-    });
-    await page.goto('/channels');
-    await loaded(page);
-    await page.getByRole('radiogroup', { name: 'Tag display' }).getByRole('radio', { name: 'Off', exact: true }).click();
-    const filter = page.getByPlaceholder('Enter channel tag or name');
-    await filter.fill('Cached tag');
-    await expect(name(page, 'Demo Started')).toBeVisible();
-    await expect(name(page, 'Demo Stopped')).toHaveCount(0);
-    await expect(page.locator('.view-body .tag')).toHaveCount(0);
-    failing = true;
-    await refresh(page).click();
-    const alert = page.locator('.view-body [role="alert"]');
-    await expect(alert).toContainText('Tag refresh unavailable');
-    await expect(alert).toContainText(/stale/i);
-    await dismissError(page);
-    await expect(page.getByRole('dialog')).toHaveCount(0);
-    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))));
-    // Clearing the tag filter removes the only displayed effect of the old
-    // tags; the error remains, but the freshly loaded rows are not stale.
-    await filter.clear();
-    await expect(name(page, 'Demo Stopped')).toBeVisible();
-    await expect(alert).not.toContainText(/stale/i);
-});
-
-for (const endpoint of ['GET /channels', 'GET /channels/statuses']) {
-    test(`a first-visit ${endpoint} failure does not claim that fresh data is stale`, async ({ page }) => {
-        await mockEngine(page, { ...fixtures, [endpoint]: { __status: 503, body: { error: 'Initial read unavailable' } } });
-        await page.goto('/channels');
-        const alert = page.locator('.view-body [role="alert"]');
-        await expect(alert).toContainText('Initial read unavailable');
-        await expect(alert).not.toContainText(/stale/i);
-        if (endpoint === 'GET /channels/statuses') await expect(name(page, 'Demo Started')).toBeVisible();
-        else await expect(name(page, 'Demo Started')).toHaveCount(0);
-    });
-}
-
-test('an active Channels snapshot survives five minutes and a recent refresh', async ({ page }) => {
-    const returning = gate();
-    let reads = 0;
-    await page.clock.install();
-    await mockEngine(page, { ...fixtures, 'GET /channels': async (request: Request) => {
-        if (fromChannels(request)) {
-            const read = ++reads;
-            if (read >= 3) await returning.promise;
-        }
-        return channelList();
-    } });
-    try {
-        await page.goto('/channels');
-        await loaded(page);
-        expect(reads).toBe(1);
-        await page.clock.fastForward(290_000);
-        // Retaining the snapshot must not turn the explicit refresh into a
-        // polling query or introduce an extra automatic request.
-        expect(reads).toBe(1);
-        const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/channels'
-            && fromChannels(response.request()));
-        await refresh(page).click();
-        await (await refreshed).finished();
-        await settle(page);
-        await expect.poll(() => reads).toBe(2);
-        await loaded(page);
-        await page.clock.fastForward(11_000);
-        expect(reads).toBe(2);
-        await dashboard(page);
-        await channels(page);
-        await expect.poll(() => reads).toBe(3);
-        // This returning read is held. The continuously active snapshot was
-        // refreshed eleven seconds ago and must not have expired at 300s.
-        await expect(name(page, 'Demo Started')).toBeVisible();
-        await expect(name(page, 'Demo Stopped')).toBeVisible();
-        await expect(status(page)).toHaveCount(0);
-        await finishChannels(page, returning);
-        await loaded(page);
-        expect(reads).toBe(3);
-    } finally { returning.release(); }
-});
-
 test('a departed Channels snapshot expires after five inactive minutes', async ({ page }) => {
     const returning = gate();
     let reads = 0;
@@ -420,45 +275,6 @@ test('a departed Channels snapshot expires after five inactive minutes', async (
         await loaded(page);
         expect(reads).toBe(2);
     } finally { returning.release(); }
-});
-
-test('revisiting Channels starts a new inactive cache lifetime on the next departure', async ({ page }) => {
-    const firstReturn = gate(), secondReturn = gate();
-    let reads = 0;
-    await page.clock.install();
-    await mockEngine(page, { ...fixtures, 'GET /channels': async (request: Request) => {
-        if (fromChannels(request)) {
-            const read = ++reads;
-            if (read === 2) await firstReturn.promise;
-            if (read >= 3) await secondReturn.promise;
-        }
-        return channelList();
-    } });
-    try {
-        await page.goto('/channels');
-        await loaded(page);
-        await dashboard(page);
-        await page.clock.fastForward(240_000);
-        await channels(page);
-        await expect.poll(() => reads).toBe(2);
-        await expect(name(page, 'Demo Started')).toBeVisible();
-        await expect(status(page)).toHaveCount(0);
-        await finishChannels(page, firstReturn);
-        await loaded(page);
-        await dashboard(page);
-        // Six total minutes have elapsed, but only two since the latest
-        // departure. The first departure's GC deadline must be canceled.
-        await page.clock.fastForward(120_000);
-        expect(reads).toBe(2);
-        await channels(page);
-        await expect.poll(() => reads).toBe(3);
-        await expect(name(page, 'Demo Started')).toBeVisible();
-        await expect(name(page, 'Demo Stopped')).toBeVisible();
-        await expect(status(page)).toHaveCount(0);
-        await finishChannels(page, secondReturn);
-        await loaded(page);
-        expect(reads).toBe(3);
-    } finally { firstReturn.release(); secondReturn.release(); }
 });
 
 for (const empty of [false, true]) {
@@ -535,33 +351,6 @@ for (const endpoint of ['GET /channels', 'GET /channelgroups', 'GET /server/chan
             await expect(page).toHaveURL(/\/channels$/);
             await expect(page.getByRole('button', { name: 'Clone Channel', exact: true })).toBeVisible();
         } finally { held.release(); }
-    });
-}
-
-for (const endpoint of ['GET /channels', 'GET /channelgroups', 'GET /server/channelTags', 'GET /channels/statuses'] as const) {
-    test(`a forbidden ${endpoint} response removes that cached data`, async ({ page }) => {
-        let denied = false;
-        await mockEngine(page, { ...fixtures, [endpoint]: (request: Request) => denied && fromChannels(request)
-            ? { __status: 403, body: { error: 'Access no longer permitted' } } : fixtures[endpoint] });
-        await page.goto('/channels');
-        await loaded(page);
-        await dashboard(page);
-        denied = true;
-        await channels(page);
-        const alert = page.locator('.view-body [role="alert"]');
-        await expect(alert).toContainText('Access no longer permitted');
-        await expect(alert).not.toContainText(/stale/i);
-        await dismissError(page);
-        if (endpoint === 'GET /channels') {
-            await expect(name(page, 'Demo Started')).toHaveCount(0);
-            await expect(name(page, 'Demo Stopped')).toHaveCount(0);
-            await expect(name(page, 'No channels')).toHaveCount(0);
-        } else {
-            await expect(name(page, 'Demo Started')).toBeVisible();
-            if (endpoint === 'GET /channelgroups') await expect(name(page, '[Cached group]')).toHaveCount(0);
-            if (endpoint === 'GET /server/channelTags') await expect(name(page, 'Cached tag')).toHaveCount(0);
-            if (endpoint === 'GET /channels/statuses') await expect(page.locator('.view-body .cell-flag')).toHaveCount(0);
-        }
     });
 }
 
@@ -686,65 +475,6 @@ test('a group remains selected during refresh and actions use its refreshed memb
     } finally { held.release(); }
 });
 
-test('a superseded refresh cannot overwrite newer rows or the next navigation snapshot', async ({ page }) => {
-    const older = gate(), returning = gate();
-    let reads = 0;
-    const latest = [{ ...SAMPLE_CHANNELS[0], name: 'Newest channel', revision: 3 }];
-    await mockEngine(page, { ...fixtures, 'GET /channels': async (request: Request) => {
-        if (!fromChannels(request)) return channelList();
-        const read = ++reads;
-        if (read === 2) { await older.promise; return channelList([{ ...SAMPLE_CHANNELS[0], name: 'Obsolete channel', revision: 2 }]); }
-        if (read >= 4) await returning.promise;
-        return read === 1 ? channelList() : channelList(latest);
-    } });
-    try {
-        await page.goto('/channels');
-        await loaded(page);
-        await refresh(page).click();
-        await expect.poll(() => reads).toBe(2);
-        await refresh(page).click();
-        await expect(name(page, 'Newest channel')).toBeVisible();
-        await finishChannels(page, older);
-        await expect(name(page, 'Newest channel')).toBeVisible();
-        await expect(name(page, 'Obsolete channel')).toHaveCount(0);
-        await dashboard(page);
-        await channels(page);
-        await expect.poll(() => reads).toBe(4);
-        await expect(page.locator('.view-body')).not.toContainText('Refreshing channels');
-        await expect(name(page, 'Newest channel')).toBeVisible();
-        await expect(name(page, 'Obsolete channel')).toHaveCount(0);
-        await finishChannels(page, returning);
-    } finally { older.release(); returning.release(); }
-});
-
-test('a response from an unmounted Channels view cannot replace its last completed snapshot', async ({ page }) => {
-    const abandoned = gate(), returning = gate();
-    let reads = 0;
-    await mockEngine(page, { ...fixtures, 'GET /channels': async (request: Request) => {
-        if (!fromChannels(request)) return channelList();
-        const read = ++reads;
-        if (read === 2) { await abandoned.promise; return channelList([{ ...SAMPLE_CHANNELS[0], name: 'Abandoned response' }]); }
-        if (read === 3) await returning.promise;
-        return channelList();
-    } });
-    try {
-        await page.goto('/channels');
-        await loaded(page);
-        await refresh(page).click();
-        await expect.poll(() => reads).toBe(2);
-        await dashboard(page);
-        await finishChannels(page, abandoned);
-        await channels(page);
-        await expect.poll(() => reads).toBe(3);
-        await expect(page.locator('.view-body')).not.toContainText('Refreshing channels');
-        await expect(name(page, 'Demo Started')).toBeVisible();
-        await expect(name(page, 'Demo Stopped')).toBeVisible();
-        await expect(name(page, 'Abandoned response')).toHaveCount(0);
-        await finishChannels(page, returning);
-        await loaded(page);
-    } finally { abandoned.release(); returning.release(); }
-});
-
 test('logout clears cached channels and late reads cannot expose them to the next user', async ({ page }) => {
     const oldRead = gate(), nextRead = gate();
     let authenticated = true, userId = 1, reads = 0;
@@ -806,55 +536,6 @@ test('a full page reload does not restore the in-memory channel snapshot', async
         await finishChannels(page, held);
         await loaded(page);
     } finally { held.release(); }
-});
-
-test('filtered channel lists and current definitions use one XML read each and preserve exact text through save', async ({ page }) => {
-    const ids = ['c024448d-2534-4d50-90c4-9b58ed9a815b', '8ba5cd50-2812-4337-a82e-2e7ad8c4a30e'];
-    const reader = CASES.find(connector => connector.name === 'File Reader')!;
-    const channels = ids.map((id, index) => {
-        const source = { transportName: reader.name, properties: { ...reader.properties(), fileFilter: index ? '1.0' : '1.00' } };
-        const channel = makeChannel(id, { source });
-        channel.description = 'first\r\nsecond\x1fthird';
-        return channel;
-    });
-    const requests: Array<[string, string]> = [];
-    let savedXml: string | null = null;
-    await mockEngine(page, {
-        'GET /channels': () => ({ list: { channel: [channels[1], channels[0]] } }),
-        [`GET /channels/${ids[0]}`]: () => ({ channel: { ...channels[0], name: 'null', revision: 4 } }),
-        [`PUT /channels/${ids[0]}`]: (request: Request) => {
-            expect(request.headers()['content-type']).toBe('application/xml');
-            savedXml = request.postData();
-            return true;
-        }
-    });
-    await page.goto('/events');
-    page.on('request', request => {
-        const { pathname, search } = new URL(request.url());
-        if (request.method() === 'GET' && (pathname === '/api/channels' || ids.some(id => pathname === `/api/channels/${id}`))) {
-            requests.push([pathname + search, request.headers().accept]);
-        }
-    });
-    const { list, current } = await page.evaluate(async ids => {
-        const { channels } = await import(String('/core/api.js'));
-        const list = await channels.list(ids, true);
-        const current = await channels.get(ids[0]);
-        await channels.update(ids[0], { ...current, name: 'Edited file reader' });
-        return { list, current };
-    }, ids);
-    expect(requests).toEqual([
-        [`/api/channels?channelId=${ids[0]}&channelId=${ids[1]}&pollingOnly=true`, 'application/xml'],
-        [`/api/channels/${ids[0]}`, 'application/xml']
-    ]);
-    expect(list.map((channel: any) => [channel.id, channel.revision, channel.sourceConnector.properties.fileFilter]))
-        .toEqual([[ids[1], 3, '1.0'], [ids[0], 3, '1.00']]);
-    expect(current).toMatchObject({
-        id: ids[0], name: 'null', revision: 4, description: channels[0].description,
-        sourceConnector: { enabled: true, properties: { fileFilter: '1.00', anonymous: true } }
-    });
-    expect(list[1].description).toBe(channels[0].description);
-    expect(savedXml).toContain('<name>Edited file reader</name>');
-    expect(savedXml).toContain('<description>first&#13;&#10;second&#31;third</description>');
 });
 
 test('large channel lists decode off the UI thread and match the native XML reader', async ({ page }) => {
@@ -974,47 +655,9 @@ test('a failed or signed-out channel list worker never publishes a partial inven
     await expect(read()).resolves.toHaveLength(64);
 });
 
-test('Clone reads the current source and opens an independent draft until Save', async ({ page }) => {
-    const held = gate();
-    const source = makeChannel('c-started');
-    Object.assign(source, { name: 'Renamed by another administrator', description: 'Current engine description', revision: 9 });
-    const writes: any[] = [];
-    let reads = 0;
-    await mockEngine(page, {
-        ...fixtures,
-        'GET /channels/c-started': async () => { reads++; await held.promise; return { channel: source }; },
-        'POST /channels': (request: Request) => { writes.push(request.postDataJSON().channel); return true; },
-    });
-    try {
-        await page.goto('/channels');
-        await loaded(page);
-        await name(page, 'Demo Started').click();
-        await page.getByRole('button', { name: 'Clone Channel', exact: true }).click();
-        await expect.poll(() => reads).toBe(1);
-        expect(writes).toHaveLength(0);
-        held.release();
-        const prompt = page.getByRole('dialog', { name: 'Clone Channel' });
-        await expect(prompt.getByRole('textbox')).toHaveValue(source.name);
-        await prompt.getByRole('textbox').fill('Reviewed channel');
-        await prompt.getByRole('button', { name: 'OK' }).click();
-        await expect(page).toHaveURL(/\/channels\/[\da-f-]{36}\/edit\?new=1$/);
-        const id = new URL(page.url()).pathname.split('/')[2];
-        const save = page.getByRole('button', { name: 'Save Changes', exact: true });
-        await expect(save).toBeEnabled();
-        await expect(page.locator('.view-body input').first()).toHaveValue('Reviewed channel');
-        expect(writes).toHaveLength(0);
-        await save.click();
-        await expect(page.getByText('Saved Reviewed channel', { exact: true })).toBeVisible();
-        expect(writes).toHaveLength(1);
-        expect(writes[0]).toMatchObject({
-            id, name: 'Reviewed channel', description: 'Current engine description', revision: 0,
-            preprocessingScript: source.preprocessingScript,
-        });
-        await expect(page).toHaveURL(`/channels/${id}/edit?new=1`);
-    } finally { held.release(); }
-});
-
-test('Clone rejects invalid and duplicate names, then allows cancel or discard without writing', async ({ page }) => {
+test('Clone rejects invalid and duplicate names, then allows cancel or discard without writing', async ({ page, browserName }) => {
+    // On WebKit CI, the five warning dialogs consume most of the default timeout before discard.
+    if (browserName === 'webkit') test.setTimeout(60_000);
     const writes: string[] = [];
     await mockEngine(page, {
         ...fixtures,
@@ -1075,100 +718,4 @@ test('Clone rechecks a concurrent name collision on Save and keeps the same draf
     await save.click();
     await expect(page.getByText('Saved Available', { exact: true })).toBeVisible();
     expect(writes).toMatchObject([{ id, name: 'Available', exportData: { metadata: { enabled: false } } }]);
-});
-
-test('Clone keeps shared XML references in the draft through Save', async ({ page }) => {
-    const source = makeChannel('c-started');
-    source.destinationConnectors.connector[0].filter = { '@reference': '../../../sourceConnector/filter' };
-    const writes: string[] = [];
-    await mockEngine(page, {
-        ...fixtures,
-        'GET /channels/c-started': fixtureXml('channel', source),
-        'POST /channels': (req: Request) => { writes.push(req.postData()!); return true; },
-    });
-    await page.goto('/channels');
-    await loaded(page);
-    await name(page, 'Demo Started').click();
-    await page.getByRole('button', { name: 'Clone Channel', exact: true }).click();
-    const prompt = page.getByRole('dialog', { name: 'Clone Channel' });
-    await prompt.getByRole('textbox').fill('Shared filter');
-    await prompt.getByRole('button', { name: 'OK' }).click();
-    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
-    await expect(page.getByText('Saved Shared filter', { exact: true })).toBeVisible();
-    expect(writes).toHaveLength(1);
-    expect(writes[0]).toContain('<name>Shared filter</name>');
-    expect(writes[0]).toContain('reference="../../../sourceConnector/filter"');
-});
-
-test('Clone refuses the engine placeholder for an invalid channel', async ({ page }) => {
-    await mockEngine(page, {
-        ...fixtures,
-        'GET /channels/c-started': '<channel version="4.6.0"><id>c-started</id><name>Demo Started</name>'
-            + '<revision>1</revision><nextMetaDataId>1</nextMetaDataId>'
-            + '<description>This channel is invalid. Verify all required extensions are loaded correctly.</description>'
-            + '<sourceConnector><filter/><transformer/></sourceConnector><destinationConnectors/></channel>',
-    });
-    await page.goto('/channels');
-    await loaded(page);
-    await name(page, 'Demo Started').click();
-    await page.getByRole('button', { name: 'Clone Channel', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText('invalid and cannot be cloned');
-    await expect(page.getByRole('dialog', { name: 'Clone Channel' })).toHaveCount(0);
-});
-
-test('Clone performs no write when its source has been removed since the list loaded', async ({ page }) => {
-    const writes: string[] = [];
-    await mockEngine(page, {
-        ...fixtures,
-        'GET /channels/c-started': { __status: 404, body: { error: 'Channel no longer exists' } },
-        'POST /channels': (request: Request) => { writes.push(request.postData() || ''); return true; },
-    });
-    await page.goto('/channels');
-    await loaded(page);
-    await name(page, 'Demo Started').click();
-    await page.getByRole('button', { name: 'Clone Channel', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText('Channel no longer exists');
-    expect(writes).toHaveLength(0);
-});
-
-test('Clone performs no write when the engine returns no source channel', async ({ page }) => {
-    let writes = 0;
-    await mockEngine(page, { ...fixtures, 'POST /channels': () => { writes++; return true; } });
-    // ChannelServlet can return null for a missing or unauthorized channel;
-    // JAX-RS sends that successful null result as an empty 204 response.
-    await page.route('**/api/channels/c-started', route => route.fulfill({ status: 204, body: '' }));
-    await page.goto('/channels');
-    await loaded(page);
-    await name(page, 'Demo Started').click();
-    await page.getByRole('button', { name: 'Clone Channel', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: 'Error', exact: true })).toContainText('Channel is no longer available');
-    expect(writes).toBe(0);
-});
-
-test('Clone cannot write after logout while its fresh source request is pending', async ({ page }) => {
-    const held = gate();
-    let reads = 0, authenticated = true;
-    const writes: string[] = [];
-    await mockEngine(page, {
-        ...fixtures,
-        'GET /users/current': () => authenticated ? { user: { id: 1, username: 'admin' } } : { __status: 401 },
-        'POST /users/_logout': () => { authenticated = false; return ''; },
-        'GET /channels/c-started': async () => { reads++; await held.promise; return { channel: makeChannel('c-started') }; },
-        'POST /channels': (request: Request) => { writes.push(request.postData() || ''); return true; },
-    });
-    try {
-        await page.goto('/channels');
-        await loaded(page);
-        await name(page, 'Demo Started').click();
-        await page.getByRole('button', { name: 'Clone Channel', exact: true }).click();
-        await expect.poll(() => reads).toBe(1);
-        await signOut(page);
-        const response = page.waitForResponse(response => new URL(response.url()).pathname === '/api/channels/c-started');
-        held.release();
-        await (await response).finished();
-        await settle(page);
-        expect(writes).toHaveLength(0);
-        await expect(page.getByRole('dialog')).toHaveCount(0);
-        await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
-    } finally { held.release(); }
 });

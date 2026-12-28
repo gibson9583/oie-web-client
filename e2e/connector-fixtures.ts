@@ -273,3 +273,20 @@ export function makeChannel(id: any, { source, destination }: any = {}): any {
         }
     };
 }
+
+/* Deep-walk the parsed payload, collecting every path where a key ending in
+   "schemeProperties" (any case) is null — the exact poison shape. An empty array
+   means the payload is clean. */
+export function findNullSchemeProperties(value: any, path = '') {
+    const hits: string[] = [];
+    if (Array.isArray(value)) {
+        value.forEach((v: any, i: any) => hits.push(...findNullSchemeProperties(v, `${path}[${i}]`)));
+    } else if (value && typeof value === 'object') {
+        for (const [k, v] of Object.entries(value)) {
+            const p = path ? `${path}.${k}` : k;
+            if (/schemeProperties$/i.test(k) && v === null) hits.push(p);
+            hits.push(...findNullSchemeProperties(v, p));
+        }
+    }
+    return hits;
+}

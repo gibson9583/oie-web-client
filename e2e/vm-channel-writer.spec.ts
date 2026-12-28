@@ -45,14 +45,6 @@ async function openChannelWriter(page: any, channelId: any, catalog: any = IDS_A
     return page.locator('select[title*="Select the channel"]');
 }
 
-test('a known channel id selects its name; the dropdown lists only <None> + channels', async ({ page }) => {
-    const combo = await openChannelWriter(page, 'ch-alpha-2');
-    await expect(combo).toHaveValue('Alpha Channel');   // also waits for idsAndNames to load
-
-    // Every option is a real, pickable choice — no synthetic labels anywhere.
-    expect(await combo.locator('option').allTextContents()).toEqual(VISIBLE_OPTIONS);
-});
-
 test('a map-variable channel id shows <Map Variable> as a hidden, non-pickable selection', async ({ page }) => {
     const combo = await openChannelWriter(page, '${myChannel}');
     await expect(combo).toHaveValue('<Map Variable>');
@@ -70,27 +62,20 @@ test('an unknown channel id shows <Channel Not Found> the same way', async ({ pa
     expect(await combo.locator('option[hidden]').allTextContents()).toEqual(['<Channel Not Found>']);
 });
 
-test('F20: refreshing the catalog shows renamed and new channels without changing the stored ID', async ({ page }) => {
-    const combo = await openChannelWriter(page, 'ch-alpha-2');
-    await expect(combo).toHaveValue('Alpha Channel');
-    await page.route('**/api/channels/idsAndNames', route => route.fulfill({ json: { map: { entry: [
-        { string: ['ch-alpha-2', 'Renamed Channel'] }, { string: ['ch-new', 'New Channel'] }
-    ] } } }));
-    await page.getByRole('button', { name: 'Refresh channels', exact: true }).click();
-    await expect(combo).toHaveValue('Renamed Channel');
-    expect(await combo.locator('option:not([hidden])').allTextContents()).toEqual(['<None>', 'New Channel', 'Renamed Channel']);
-    await expect(page.locator('input[placeholder="<None>"]')).toHaveValue('ch-alpha-2');
-});
-
 test('F20: failed catalog requests can be retried without reloading the application', async ({ page }) => {
     let failed = true;
     const combo = await openChannelWriter(page, 'ch-alpha-2', () => failed
         ? { __status: 503, body: { message: 'catalog unavailable' } } : IDS_AND_NAMES);
-    await expect(page.getByRole('status')).toContainText('Could not load channels');
+    const picker = combo.locator('..');
+    const status = picker.getByRole('status');
+    const storedId = picker.getByPlaceholder('<None>', { exact: true });
+    await expect(status).toContainText('Could not load channels');
     await expect(combo).toBeDisabled();
-    await expect(page.locator('input[placeholder="<None>"]')).toHaveValue('ch-alpha-2');
+    await expect(storedId).toHaveValue('ch-alpha-2');
     failed = false;
-    await page.getByRole('button', { name: 'Refresh channels', exact: true }).click();
+    await picker.getByRole('button', { name: 'Refresh channels', exact: true }).click();
     await expect(combo).toBeEnabled();
     await expect(combo).toHaveValue('Alpha Channel');
+    await expect(storedId).toHaveValue('ch-alpha-2');
+    await expect(status).toHaveText('');
 });

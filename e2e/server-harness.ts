@@ -5,7 +5,9 @@
 
 import * as http from 'http';
 import * as net from 'net';
-import { spawn, type ChildProcess } from 'child_process';
+import childProcess, { type ChildProcess } from 'child_process';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import * as path from 'path';
 
 export function freePort(): Promise<number> {
@@ -31,30 +33,41 @@ export async function listen(handler: http.RequestListener): Promise<{ server: h
  * serves the pre-auth config document. Reports the child's stderr on failure —
  * without it a misconfiguration reads as a bare 20s timeout.
  */
-export async function startWebAdmin(config: unknown): Promise<{ process: ChildProcess; url: string; stop: () => void }> {
+export async function startWebAdmin(config: unknown, root = process.cwd(), timeoutMs = 20_000): Promise<{ process: ChildProcess; url: string; stop: () => void }> {
     const port = await freePort();
     const url = `http://localhost:${port}`;
     // Playwright runs from the repo root (the config's directory).
-    const serverDir = path.resolve(process.cwd(), 'web-administrator');
+    const serverDir = path.resolve(root, 'web-administrator');
     const stderr: string[] = [];
-    const child = spawn('node', ['server/index.js'], {
+    const signal = AbortSignal.timeout(timeoutMs);
+    const child = childProcess.spawn('node', ['server/index.js'], {
         cwd: serverDir,
         env: { ...process.env, WEBADMIN_PORT: String(port), WEBADMIN_CONFIG_JSON: JSON.stringify(config) },
         stdio: ['ignore', 'ignore', 'pipe']
     });
-    child.stderr!.on('data', (chunk) => stderr.push(String(chunk)));
+    const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+    child.stderr?.on('data', (chunk) => stderr.push(String(chunk)));
 
-    // Ready when the pre-auth config document answers (its first request also
-    // exercises the engine /public probe against the stub).
-    const deadline = Date.now() + 20_000;
-    for (;;) {
-        try {
-            const res = await fetch(`${url}/webadmin/config.json`);
-            if (res.ok) break;
-        } catch { /* not up yet */ }
-        if (child.exitCode != null) throw new Error(`web admin exited early:\n${stderr.join('')}`);
-        if (Date.now() > deadline) throw new Error(`web admin never became ready:\n${stderr.join('')}`);
-        await new Promise((r) => setTimeout(r, 200));
-    }
-    return { process: child, url, stop: () => child.kill() };
+    // One deadline covers every probe, including a server that accepts a
+    // connection but never sends headers.
+    let cause: unknown;
+    try {
+        await once(child, 'spawn');
+        while (!signal.aborted && child.exitCode === null && !child.signalCode) {
+            try {
+                const res = await fetch(`${url}/webadmin/config.json`, { signal });
+                await res.body?.cancel();
+                if (res.ok) return { process: child, url, stop: () => child.kill() };
+                cause = new Error(`HTTP ${res.status}`);
+            } catch (error) { cause = error; }
+            await delay(200, undefined, { signal });
+        }
+    } catch (error) { cause ??= error; }
+
+    // The caller has no process handle until startup succeeds. Reap our
+    // failed child here and drain stderr before reporting the failure.
+    const reason = signal.aborted ? 'never became ready' : 'exited early';
+    if (child.pid && child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
+    await closed;
+    throw new Error(`web admin ${reason} at ${url}:\n${stderr.join('')}`, { cause });
 }

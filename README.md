@@ -32,6 +32,7 @@ oie-web-client/
 ├── README.md                 ← you are here
 ├── package.json              workspaces + lint / typecheck / e2e scripts
 ├── e2e/                       Playwright end-to-end tests (mock-by-default; `npm run e2e`)
+├── tests/                     Vitest unit and component tests (`npm run test:fast`)
 ├── type-tests/                TypeScript checks for the @oie/* public types (`npm run typecheck`)
 ├── packages/                 @oie/* framework libs (for plugin authors)
 │   ├── web-api/              engine REST client + model helpers
@@ -395,15 +396,20 @@ from an extension zip. Plugins may also import the framework by absolute URL
 
 ## Development
 
-Run from the repo root:
+Run these commands from the repository root. See the [test guide](e2e/TESTING.md)
+to choose a test suite or run a single case.
 
 | Command | What it does |
 |---|---|
 | `npm run lint` | ESLint across the repo, including the `@oie/*` import-boundary rules |
-| `npm run typecheck` | `tsc` over six projects — the `@oie/*` public type surface (`type-tests/`), the client, server, plugins, views, and the e2e suite |
+| `npm run typecheck` | Check public types, the client, server, plugins, views, Playwright tests and Vitest tests |
+| `npm test` | Run core, server and Node tooling tests |
+| `npm run test:fast` | Run Vitest unit and component tests without a build |
+| `npm run test:watch -- tests/save.test.ts` | Run Vitest again when the file or its dependencies change |
+| `npm run test:http` | Check HTTP headers, cache rules and fonts after the Node build |
 | `npm run build:war` | Build the optimized client and package `web-administrator/dist/oie-webadmin.war` for OIE's `webapps/` directory |
-| `npm run e2e` | Playwright suite; `/api/*` is mocked in-browser, so it runs with no engine |
-| `npm run e2e:live` | The same specs against a real engine (opt-in via `E2E_LIVE=1`) |
+| `npm run e2e` | Build the app and run [Playwright tests](e2e/README.md) with a mock engine |
+| `npm run e2e:live` | Run the `live` project against a running engine |
 | `npm run wiki:screenshots` | Regenerate the Wiki's first-party UI screenshots from deterministic mocked engine data |
 | `npm run gen:userapi` | Regenerate `web-administrator/client/core/userapi.generated.js` from the engine `userutil` Java sources/Javadocs (`../oie` by default or `OIE_SRC`) |
 | `npm run vendor:zip` | Rebuild the vendored `client/vendor/zipjs.min.js` bundle from `@zip.js/zip.js` |

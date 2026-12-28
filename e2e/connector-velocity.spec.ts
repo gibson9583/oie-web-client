@@ -275,14 +275,9 @@ test('Document Writer keeps typing focus, presets and units synchronized through
     await expect(preset).toHaveValue('CUSTOM');
 });
 
-// Keep each save/reload sample independent so all six round trips do not share
-// a single test deadline on slower CI runners.
+// Keep a native reload per preset. Additional literals use the mounted panel in Vitest.
 for (const [w, h, u, name] of [
     ['8.5D', '11D', 'INCHES', 'Letter'],
-    ['8.5d', '11f', 'INCHES', 'Letter'],
-    ['+85e-1F', '1.1e+1d', 'INCHES', 'Letter'],
-    ['.85e1', '11.', 'INCHES', 'Letter'],
-    [' 8.5D ', ' 11D ', 'INCHES', 'Letter'],
     ['0210.0F', '0297D', 'MM', 'A4'],
 ]) {
     test(`Document Writer recognizes Java decimal dimensions without changing saved text: ${JSON.stringify(w)}`, async ({ page }) => {
@@ -306,38 +301,6 @@ for (const [w, h, u, name] of [
         await expect(preset).toHaveValue(name);
     });
 }
-
-test('Document Writer keeps JavaScript-only numbers and partial expressions Custom', async ({ page }) => {
-    const spec = fields.find(field => field.name === 'Document Writer' && field.key === 'pageWidth')!;
-    const { input: width } = await openField(page, spec);
-    const height = page.locator('[data-fkey="pageHeight"]');
-    const unit = width.locator('..').locator('select').nth(0);
-    const preset = width.locator('..').locator('select').nth(1);
-    // Reject JavaScript-only forms, non-Java whitespace and non-finite dimensions.
-    await unit.selectOption('MM');
-    for (const [w, h] of [
-        ['0xD2', '0x129'],
-        ['0b11010010', '0b100101001'],
-        ['0o322', '0o451'],
-        ['210\u00a0', '297'],
-        ['210\u2028', '297'],
-        ['NaN', '297'],
-        ['Infinity', '297'],
-        ['1e309', '297'],
-    ]) {
-        await width.fill(w);
-        await height.fill(h);
-        await expect(preset).toHaveValue('CUSTOM');
-        await expect(width).toHaveValue(w);
-        await expect(height).toHaveValue(h);
-    }
-    await unit.selectOption('INCHES');
-    for (const w of ['8.5${extra}', '8.5D${extra}', '8.5DD']) {
-        await width.fill(w);
-        await height.fill('11');
-        await expect(preset).toHaveValue('CUSTOM');
-    }
-});
 
 test('channel wizard keeps Document Writer dimensions editable through navigation and creation', async ({ page }) => {
     const writes: any[] = [];

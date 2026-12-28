@@ -1,0 +1,12 @@
+{
+  "extends": "../web-administrator/tsconfig.views.json",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "types": ["node"],
+    "paths": {
+      "/core/*": ["../web-administrator/client/core/*"],
+      "/connectors/*": ["../web-administrator/client/connectors/*"]
+    }
+  },
+  "include": ["./**/*.ts", "./**/*.tsx", "../e2e/global.d.ts", "../web-administrator/client/core/vendor-modules.d.ts"]
+}

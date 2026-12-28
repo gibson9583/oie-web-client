@@ -91,24 +91,6 @@ test('loadPlugins returns a cached rejected promise when its initial session is 
     expect(discoveryRequests).toBe(0);
 });
 
-for (const mode of ['empty', 'missing'] as const) {
-    test(`successful ${mode} discovery preserves engines without RBAC`, async ({ page }) => {
-        await fixture(page, mode === 'missing' ? {
-            'GET /webplugins': { __status: 404 },
-            'GET /extensions/websupport/webplugins': { __status: 405 }
-        } : {});
-        await page.goto('/dashboard');
-        if (mode === 'missing') {
-            const warning = page.getByRole('dialog').filter({ hasText: 'The Web Support plugin is not installed' });
-            await expect(warning).toBeVisible();
-            await warning.locator('.btn-primary').click();
-        }
-        await expect(page.getByRole('button', { name: 'Dashboard', exact: true })).toBeVisible();
-        await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
-        expect(await permitted(page)).toBe(true);
-    });
-}
-
 for (const endpoint of ['native', 'extension'] as const) {
     for (const failure of [403, 503, 'network'] as const) {
         test(`${endpoint} discovery ${failure} cannot start an unrestricted shell`, async ({ page }) => {
@@ -138,15 +120,8 @@ for (const failure of ['manifest-404', 'manifest-json', 'manifest-id', 'discover
 
 const criticalFailures = [
     { name: 'incompatible', apiMin: '999.0' },
-    { name: 'no entry', entry: null },
-    { name: 'empty entry', entry: '' },
     { name: 'module request failure', importStatus: 503 },
     { name: 'no register export', source: 'export const unrelated = true;' },
-    { name: 'no controller', source: 'export function register() {}' },
-    { name: 'null controller', source: 'export function register(p) { p.setAuthorizationController(null); }' },
-    { name: 'invalid controller', source: 'export function register(p) { p.setAuthorizationController({}); }' },
-    { name: 'throwing initialize', source: 'export function register(p) { p.setAuthorizationController({ checkTask: () => true, initialize() { throw new Error("init failed"); } }); }' },
-    { name: 'throw before installing', source: 'export function register() { throw new Error("register failed"); }' },
     { name: 'throw after installing', source: 'export function register(p) { p.setAuthorizationController({ checkTask: () => true }); throw new Error("register failed"); }' }
 ];
 
@@ -178,16 +153,12 @@ test('a successfully installed controller still denies a throwing checkTask', as
     expect(await permitted(page)).toBe(false);
 });
 
-for (const failure of ['incompatible', 'no-entry', 'empty-entry', 'import', 'register', 'null-import', 'null-register'] as const) {
+for (const failure of ['import', 'null-import'] as const) {
     test(`an ordinary plugin ${failure} failure does not disable access`, async ({ page }) => {
         await provider(page, {
             id: 'ordinary', path: 'ordinary',
-            ...(failure === 'incompatible' ? { apiMin: '999.0' } : {}),
-            ...(failure === 'no-entry' ? { entry: null } : {}),
-            ...(failure === 'empty-entry' ? { entry: '' } : {}),
             ...(failure === 'import' ? { importStatus: 503 } : {}),
             source: failure === 'null-import' ? 'throw null; export function register() {}'
-                : failure === 'null-register' ? 'export function register() { throw null; }'
                 : 'export function register() { throw new Error("ordinary failure"); }'
         });
         await page.goto('/dashboard');

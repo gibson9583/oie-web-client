@@ -264,72 +264,31 @@ for (const surface of ['classic', 'wizard']) {
     });
 }
 
-test('generic code views insert their supplied variables literally regardless of language', async ({ page }) => {
-    await page.route('**/vendor/monaco/**', route => route.abort());
-    await mockEngine(page);
-    await page.goto('/channels');
-    await expect(page.getByRole('button', { name: 'New Channel', exact: true }).first()).toBeVisible();
-    for (const language of ['default', 'javascript', 'js', 'rhino', 'custom']) {
-        const expected = await page.evaluate(async language => {
-            const editorPath = '/core/codeeditor.js';
-            const mappingsPath = '/core/mappings.js';
-            const { createCodeEditor } = await import(editorPath);
-            const { DESTINATION_MAPPINGS } = await import(mappingsPath);
-            const variables = language === 'custom' ? [['Channel ID', '${channelId}'], ['Count', '${COUNT}']] : DESTINATION_MAPPINGS;
-            const editor = createCodeEditor({
-                language: language === 'default' ? undefined : language === 'custom' ? 'javascript' : language,
-                maximizable: true,
-                popoutVars: variables,
-            });
-            editor.el.id = 'mapping-probe';
-            document.body.appendChild(editor.el);
-            (window as any).mappingProbe = editor;
-            return variables.find(([label]: [string, string]) => label === 'Channel ID')[1];
-        }, language);
-        await page.locator('#mapping-probe .ce-pop-btn').click({ force: true });
-        const overlay = page.locator('.ce-popout-overlay');
-        const channelId = overlay.locator('.ce-popout-var').filter({ hasText: /^Channel ID$/ });
-        await expect(channelId).toHaveAttribute('title', expected);
-        await expect(overlay.locator('.ce-popout-var').filter({ hasText: /^Count$/ })).toHaveCount(1);
-        await channelId.click();
-        await expect(overlay.locator('textarea.ce-area')).toHaveValue(expected);
-        await overlay.getByRole('button', { name: 'Back', exact: true }).click();
-        await page.evaluate(() => {
-            (window as any).mappingProbe.dispose();
-            (window as any).mappingProbe.el.remove();
-            delete (window as any).mappingProbe;
-        });
-    }
-});
-
 for (const name of ['JavaScript Reader', 'Database Reader', 'HTTP Listener']) {
-    for (const fallback of [false, true]) {
-        test(`${name} ${fallback ? 'textarea' : 'Monaco'}: source code views do not offer destination-only mappings`, async ({ page }) => {
-            if (fallback) await page.route('**/vendor/monaco/**', route => route.abort());
-            const id = 'source-mapping-context';
-            const source = connector(name, name === 'Database Reader' ? { useScript: true, updateMode: 3, select: 'return [];', update: 'return;' } : {});
-            if (name === 'HTTP Listener') source.properties.pluginProperties = {
-                'com.mirth.connect.plugins.httpauth.javascript.JavaScriptHttpAuthProperties': {
-                    '@version': '4.6.0', authType: 'JAVASCRIPT', script: 'return AUTHORIZED;',
-                },
-            };
-            await mockEngine(page, { [`GET /channels/${id}`]: { channel: makeChannel(id, { source }) } });
-            await page.goto(`/channels/${id}/edit`);
-            await page.getByRole('tab', { name: 'Source', exact: true }).click();
-            const editors = page.locator('.ce');
-            await expect(editors).toHaveCount(name === 'Database Reader' ? 2 : 1);
-            for (let index = 0; index < await editors.count(); index++) {
-                const editor = editors.nth(index);
-                await expect(editor.locator(fallback ? 'textarea.ce-area' : '.monaco-editor')).toBeVisible();
-                await editor.locator('.ce-pop-btn').click({ force: true });
-                const overlay = page.locator('.ce-popout-overlay');
-                await expect(overlay).toBeVisible();
-                await expect(overlay.locator('.ce-popout-vars')).toHaveCount(0);
-                if (!fallback) await expectCompletionScope(page, id, 'SOURCE_RECEIVER');
-                await overlay.getByRole('button', { name: 'Back', exact: true }).click();
-            }
-        });
-    }
+    test(`${name} Monaco: source code views do not offer destination-only mappings`, async ({ page }) => {
+        const id = 'source-mapping-context';
+        const source = connector(name, name === 'Database Reader' ? { useScript: true, updateMode: 3, select: 'return [];', update: 'return;' } : {});
+        if (name === 'HTTP Listener') source.properties.pluginProperties = {
+            'com.mirth.connect.plugins.httpauth.javascript.JavaScriptHttpAuthProperties': {
+                '@version': '4.6.0', authType: 'JAVASCRIPT', script: 'return AUTHORIZED;',
+            },
+        };
+        await mockEngine(page, { [`GET /channels/${id}`]: { channel: makeChannel(id, { source }) } });
+        await page.goto(`/channels/${id}/edit`);
+        await page.getByRole('tab', { name: 'Source', exact: true }).click();
+        const editors = page.locator('.ce');
+        await expect(editors).toHaveCount(name === 'Database Reader' ? 2 : 1);
+        for (let index = 0; index < await editors.count(); index++) {
+            const editor = editors.nth(index);
+            await expect(editor.locator('.monaco-editor')).toBeVisible();
+            await editor.locator('.ce-pop-btn').click({ force: true });
+            const overlay = page.locator('.ce-popout-overlay');
+            await expect(overlay).toBeVisible();
+            await expect(overlay.locator('.ce-popout-vars')).toHaveCount(0);
+            await expectCompletionScope(page, id, 'SOURCE_RECEIVER');
+            await overlay.getByRole('button', { name: 'Back', exact: true }).click();
+        }
+    });
 }
 
 test('HTTP authentication releases its completion scope when its script editor is removed', async ({ page }) => {

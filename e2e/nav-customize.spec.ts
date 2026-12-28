@@ -247,19 +247,6 @@ test('the rail is uncustomized by default and stores nothing', async ({ page }) 
     await expect(rail(page).locator('.rail-eye')).toHaveCount(0);
 });
 
-test('the Other actions are ordinary entries now, and still run', async ({ page }) => {
-    await page.goto('/dashboard');
-    const other = rail(page).locator('.rail-pane', { has: page.locator('.pane-title', { hasText: 'Other' }) });
-    // Four: Logout is chrome, not an entry (see the next test).
-    await expect(other.locator('[data-nav-item]')).toHaveCount(4);
-    // They act rather than navigate — no badge for it, they just look like the rest.
-    await expect(other.locator('.rail-action-mark')).toHaveCount(0);
-
-    // An action entry runs its action instead of navigating.
-    await other.locator('[data-nav-item="about"]').click();
-    await expect(page.getByRole('dialog')).toBeVisible({ timeout: 15_000 });
-});
-
 test('Logout and Customize are chrome: last, fixed, and out of the layout', async ({ page }) => {
     await page.goto('/dashboard');
 
@@ -373,26 +360,6 @@ test('the gear is chrome: outside every group, never hideable or draggable', asy
     await expect(page.locator('#rail-customize ~ .rail-eye')).toHaveCount(0);
 });
 
-test('hiding an item removes it from the rail but not its route', async ({ page }) => {
-    await page.goto('/dashboard');
-    await customize(page, true);
-    await rail(page).locator('.rail-row', { has: page.locator('[data-nav-item="events"]') })
-        .locator('.rail-eye').click();
-
-    // Still listed while customizing (so it can be brought back), struck through.
-    await expect(rail(page).locator('[data-nav-item="events"]')).toHaveClass(/rail-hidden/);
-    const pref = await layoutPref(page);
-    expect(pref.items.events.hidden).toBe(true);
-
-    await customize(page, false);
-    await expect(rail(page).locator('[data-nav-item="events"]')).toHaveCount(0);
-
-    // The route still resolves — hiding is a nav decision, not an authorization one.
-    await page.goto('/events');
-    await expect(page).toHaveURL(/\/events/);
-    await expect(page.locator('.view-title')).toHaveText(/Events/i);
-});
-
 test('a customized layout survives a reload', async ({ page }) => {
     await page.goto('/dashboard');
     await customize(page, true);
@@ -487,26 +454,4 @@ test('right-click is the other way in, and can hide from the menu', async ({ pag
     await page.getByRole('menu').getByRole('menuitem', { name: /Reset navigation/ }).click();
     await expect(rail(page).locator('[data-nav-item="alerts"]')).toHaveCount(1);
     expect(await layoutPref(page)).toBeNull();
-});
-
-test('RBAC still wins over the preference', async ({ page }) => {
-    // A layout that places and shows Users, against an engine that denies the view.
-    await page.addInitScript(() => {
-        const key = 'webadmin-prefs';
-        localStorage.setItem(key, JSON.stringify({
-            navLayout: { version: 1, groups: [], items: { users: { group: 'Monitor', order: 0 } } }
-        }));
-    });
-    await mockEngine(page, {
-        'GET /users/current': { user: { id: 1, username: 'op', firstName: 'Op', lastName: 'Erator' } },
-    });
-    await page.goto('/dashboard');
-    await expect(rail(page)).toBeVisible();
-
-    // Nothing here asserts Users is gone (the default fixtures permit it) — what
-    // matters is that a stored position cannot conjure an entry the registry and
-    // its RBAC filter did not produce.
-    const ids = await rail(page).locator('[data-nav-item]').evaluateAll((els: any) => els.map((e: any) => e.dataset.navItem));
-    expect(new Set(ids).size).toBe(ids.length);          // no duplicate rows
-    expect(ids).not.toContain('does-not-exist');
 });

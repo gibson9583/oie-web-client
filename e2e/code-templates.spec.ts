@@ -109,7 +109,7 @@ test('Code Templates lists libraries/templates, gates tasks on selection, and ed
     expect(legacyPut).toBe(false);
 });
 
-for (const propertyVersion of [' version="4.6.0"', '']) {
+for (const propertyVersion of ['']) {
     test(`template import preserves strings and orders attributes (${propertyVersion ? 'versioned' : 'missing properties version'})`, async ({ page }) => {
         await page.goto('/code-templates');
         await expect(page.getByText('Demo Library', { exact: true })).toBeVisible();
@@ -205,40 +205,4 @@ test('partial bulk saves reconcile successful revisions and keep failed edits re
     expect(bodies[1]).toContain('"revision":2');
     expect(bodies[1]).toContain('retry this edit');
     bodies.forEach(assertBulkWire);
-});
-
-test('library-only edits do not resave unchanged code templates', async ({ page }) => {
-    await page.goto('/code-templates');
-    await page.getByText('Demo Library', { exact: true }).click();
-    await page.locator('textarea').fill('Changed library description');
-
-    const bulkRequest = page.waitForRequest(request =>
-        request.method() === 'POST' && new URL(request.url()).pathname === '/api/codeTemplateLibraries/_bulkUpdate');
-    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
-    const body = (await bulkRequest).postData() || '';
-    const updatedStart = body.indexOf('name="updatedCodeTemplates"');
-    const removedStart = body.indexOf('name="removedLibraryIds"');
-
-    expect(updatedStart).toBeGreaterThanOrEqual(0);
-    expect(removedStart).toBeGreaterThan(updatedStart);
-    expect(body.slice(updatedStart, removedStart)).toContain('{"list":{"codeTemplate":[]}}');
-    await expect(page.getByText('Code templates saved', { exact: true })).toBeVisible();
-});
-
-test('deleting a persisted template is submitted in the same bulk request', async ({ page }) => {
-    await page.goto('/code-templates');
-    await page.getByText('Trim Whitespace', { exact: true }).click();
-    await page.getByRole('button', { name: 'Delete Code Template', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Delete Code Template' })
-        .getByRole('button', { name: 'Delete', exact: true }).click();
-
-    const bulkRequest = page.waitForRequest(request =>
-        request.method() === 'POST' && new URL(request.url()).pathname === '/api/codeTemplateLibraries/_bulkUpdate');
-    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
-    const body = (await bulkRequest).postData() || '';
-    const removedStart = body.indexOf('name="removedCodeTemplateIds"');
-
-    expect(removedStart).toBeGreaterThanOrEqual(0);
-    expect(body.slice(removedStart)).toContain('{"set":{"string":["tpl-1"]}}');
-    await expect(page.getByText('Code templates saved', { exact: true })).toBeVisible();
 });

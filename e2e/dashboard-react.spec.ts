@@ -2,6 +2,7 @@ import { test, expect } from './base.js';
 import type { Page } from '@playwright/test';
 import { mockEngine } from './mock.js';
 import { SAMPLE_CHANNELS } from './fixtures.js';
+import { STATUSES_WITH_CONNECTORS } from './dashboard-react-fixtures.js';
 
 /*
  * Focused coverage for the React dashboard port (react/views/dashboard.jsx):
@@ -15,42 +16,6 @@ import { SAMPLE_CHANNELS } from './fixtures.js';
  * childStatuses.dashboardStatus XStream shape the view's childrenOf() reads).
  * That same shape is reported as a needed fixture.
  */
-
-// A started channel with two connector child rows (source + a destination).
-const STATUSES_WITH_CONNECTORS = {
-    list: {
-        dashboardStatus: [
-            {
-                channelId: 'c-conn', name: 'Conn Channel', state: 'STARTED', statistics: {},
-                childStatuses: {
-                    dashboardStatus: [
-                        { channelId: 'c-conn', metaDataId: 0, name: 'Source', state: 'STARTED', statistics: {} },
-                        { channelId: 'c-conn', metaDataId: 1, name: 'Destination 1', state: 'STARTED', statistics: {} },
-                    ],
-                },
-            },
-            { channelId: 'c-stopped', name: 'Demo Stopped', state: 'STOPPED', statistics: {} },
-        ],
-    },
-};
-
-test('renders the status board with the Dashboard Tasks pane', async ({ page }) => {
-    await mockEngine(page);
-    await page.goto('/dashboard');
-    await expect(page.locator('.shell')).toBeVisible();
-
-    // Channel rows from SAMPLE_STATUSES.
-    await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
-    await expect(page.getByText('Demo Stopped', { exact: true })).toBeVisible();
-
-    // The Dashboard Tasks pane + its always-present Refresh task.
-    await expect(page.getByText('Dashboard Tasks', { exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
-
-    // No selection yet → the contextual channel-control tasks stay hidden.
-    await expect(page.getByRole('button', { name: 'Start', exact: true })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0);
-});
 
 async function toggleColumn(page: Page, name: string) {
     await page.locator('[role="treegrid"] th').first().click({ button: 'right' });
@@ -119,34 +84,6 @@ for (const column of ['Type', 'Port'] as const) {
     });
 }
 
-test('hiding Dashboard Type stops a failed lookup from retrying until the column is shown again', async ({ page }) => {
-    await page.clock.install({ time: new Date('2026-01-01T12:00:00Z') });
-    let reads = 0;
-    await mockEngine(page, {
-        'GET /channels': () => ++reads === 1 ? { __status: 503, body: 'Temporarily unavailable' }
-            : { list: { channel: { ...SAMPLE_CHANNELS[0], sourceConnector: { transportName: 'TCP Listener' } } } }
-    });
-    await page.goto('/dashboard');
-    await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
-    await page.clock.pauseAt(new Date('2026-01-01T12:01:00Z'));
-
-    const failed = page.waitForResponse(r => new URL(r.url()).pathname === '/api/channels' && r.status() === 503);
-    await toggleColumn(page, 'Type');
-    await (await failed).finished();
-    await toggleColumn(page, 'Type');
-    await expect(page.getByRole('columnheader', { name: 'Type' })).toHaveCount(0);
-    await Promise.all([
-        page.waitForResponse(r => new URL(r.url()).pathname === '/api/channels/statuses'),
-        page.clock.fastForward(61_000)
-    ]);
-    expect(reads).toBe(1);
-
-    await page.clock.resume();
-    await toggleColumn(page, 'Type');
-    await expect(page.getByRole('gridcell', { name: 'TCP Listener', exact: true })).toBeVisible();
-    expect(reads).toBe(2);
-});
-
 test('shows a persistent pip marker on each dashboard column resize handle', async ({ page }) => {
     await mockEngine(page);
     await page.goto('/dashboard');
@@ -167,83 +104,6 @@ test('shows a persistent pip marker on each dashboard column resize handle', asy
     expect(marker.height).toBe('12px');
     expect(Number(marker.opacity)).toBeGreaterThan(0);
     expect(marker.backgroundImage).toContain('radial-gradient');
-});
-
-test('selecting a stopped channel reveals Start and POSTs the bulk _start endpoint', async ({ page }) => {
-    await mockEngine(page);
-    await page.goto('/dashboard');
-    await expect(page.getByText('Demo Stopped', { exact: true })).toBeVisible();
-
-    await page.locator('tr', { hasText: 'Demo Stopped' }).first().click();
-
-    const started = page.waitForRequest(
-        (r) => new URL(r.url()).pathname === '/api/channels/_start' && r.method() === 'POST'
-    );
-    await page.getByRole('button', { name: 'Start', exact: true }).click();
-    expect((await started).postData()).toBe('channelId=c-stopped');
-});
-
-test('Start can include prerequisite channels and lets the engine order one bulk request', async ({ page }) => {
-    await mockEngine(page, {
-        'GET /channels/statuses': { list: { dashboardStatus: [
-            { channelId: 'dependent', name: 'Dependent', state: 'STOPPED', statistics: {} },
-            { channelId: 'middle', name: 'Middle', state: 'STOPPED', statistics: {} },
-            { channelId: 'prerequisite', name: 'Prerequisite', state: 'STOPPED', statistics: {} },
-        ] } },
-        'GET /server/channelDependencies': { set: { channelDependency: [
-            { dependentId: 'dependent', dependencyId: 'middle' },
-            { dependentId: 'middle', dependencyId: 'prerequisite' }
-        ] } },
-    });
-    await page.goto('/dashboard');
-    await page.locator('tr', { hasText: 'Dependent' }).first().click();
-    await page.getByRole('button', { name: 'Start', exact: true }).click();
-
-    const dialog = page.getByRole('dialog', { name: 'Channel dependencies' });
-    await expect(dialog.getByText('Middle', { exact: true })).toBeVisible();
-    await expect(dialog.getByText('Prerequisite', { exact: true })).toBeVisible();
-    const requestPromise = page.waitForRequest(request =>
-        request.method() === 'POST' && new URL(request.url()).pathname === '/api/channels/_start');
-    await dialog.getByRole('button', { name: 'Include and start', exact: true }).click();
-    const body = (await requestPromise).postData() || '';
-    expect(new URLSearchParams(body).getAll('channelId').sort()).toEqual(['dependent', 'middle', 'prerequisite']);
-});
-
-test('Stop warns about dependents and can act on only the original selection', async ({ page }) => {
-    await mockEngine(page, {
-        'GET /channels/statuses': { list: { dashboardStatus: [
-            { channelId: 'dependent', name: 'Dependent', state: 'STARTED', statistics: {} },
-            { channelId: 'prerequisite', name: 'Prerequisite', state: 'STARTED', statistics: {} },
-        ] } },
-        'GET /server/channelDependencies': { set: { channelDependency: [
-            { dependentId: 'dependent', dependencyId: 'prerequisite' }
-        ] } },
-    });
-    await page.goto('/dashboard');
-    await page.locator('tr', { hasText: 'Prerequisite' }).first().click();
-    await page.getByRole('button', { name: 'Stop', exact: true }).click();
-
-    const dialog = page.getByRole('dialog', { name: 'Channel dependencies' });
-    await expect(dialog.getByText('Dependent', { exact: true })).toBeVisible();
-    const requestPromise = page.waitForRequest(request =>
-        request.method() === 'POST' && new URL(request.url()).pathname === '/api/channels/_stop');
-    await dialog.getByRole('button', { name: 'Selected only', exact: true }).click();
-    expect((await requestPromise).postData()).toBe('channelId=prerequisite');
-});
-
-test('selecting a started channel reveals Pause and Stop (not Start)', async ({ page }) => {
-    await mockEngine(page);
-    await page.goto('/dashboard');
-    await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
-
-    await page.locator('tr', { hasText: 'Demo Started' }).first().click();
-
-    await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Start', exact: true })).toHaveCount(0);
-    // The selection-gated message/stats tasks appear too.
-    await expect(page.getByRole('button', { name: 'View Messages', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Clear Statistics', exact: true })).toBeVisible();
 });
 
 test('Remove All can include running channels from a dashboard selection', async ({ page }) => {
@@ -282,25 +142,6 @@ test('Remove All can include running channels from a dashboard selection', async
     await expect(page.getByText('Messages removed from 2 channels', { exact: true })).toBeVisible();
 });
 
-test('re-emits dashboard:selection on channel selection', async ({ page }) => {
-    await mockEngine(page);
-    await page.goto('/dashboard');
-    await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
-
-    // Subscribe to the shared store bus the way a dashboard tab/plugin would.
-    await page.evaluate(async () => {
-        const store = await import('/core/store.js' as any);
-        (window as any).__lastSelection = null;
-        store.on('dashboard:selection', (sel: any) => { (window as any).__lastSelection = sel; });
-    });
-
-    await page.locator('tr', { hasText: 'Demo Started' }).first().click();
-
-    await expect.poll(async () =>
-        page.evaluate(() => ((window as any).__lastSelection || []).map((s: any) => s.channelId))
-    ).toEqual(['c-started']);
-});
-
 test('expands connector child rows and double-click opens the filtered message browser', async ({ page }) => {
     await mockEngine(page, { 'GET /channels/statuses': STATUSES_WITH_CONNECTORS });
     await page.goto('/dashboard');
@@ -322,92 +163,6 @@ test('expands connector child rows and double-click opens the filtered message b
     await expect(page).toHaveURL(/\/messages\/c-conn\?metaDataId=1$/);
 });
 
-test('View Messages opens the first selected channel when selection order differs from the status response', async ({ page }) => {
-    await mockEngine(page);
-    await page.goto('/dashboard');
-    await page.getByText('Demo Stopped', { exact: true }).click();
-    await page.getByText('Demo Started', { exact: true }).click({ modifiers: ['ControlOrMeta'] });
-
-    await page.getByRole('button', { name: 'View Messages', exact: true }).click();
-    await expect(page).toHaveURL(/\/messages\/c-stopped$/);
-});
-
-test('View Messages task filters to the selected source and keeps channel actions hidden', async ({ page }) => {
-    await mockEngine(page, { 'GET /channels/statuses': STATUSES_WITH_CONNECTORS });
-    await page.goto('/dashboard');
-    await page.locator('tr', { hasText: 'Conn Channel' }).first().locator('.twisty').click();
-    await page.getByText('Source', { exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Remove All Messages', exact: true })).toHaveCount(0);
-    await page.getByRole('button', { name: 'View Messages', exact: true }).click();
-    await expect(page).toHaveURL(/\/messages\/c-conn\?metaDataId=0$/);
-});
-
-test('View Messages menu uses the right-clicked destination even when the source was selected', async ({ page }) => {
-    await mockEngine(page, { 'GET /channels/statuses': STATUSES_WITH_CONNECTORS });
-    await page.goto('/dashboard');
-    await page.locator('tr', { hasText: 'Conn Channel' }).first().locator('.twisty').click();
-    await page.getByText('Source', { exact: true }).click();
-    await page.getByText('Destination 1', { exact: true }).click({ button: 'right' });
-    await page.getByRole('menu').getByText('View Messages', { exact: true }).click();
-    await expect(page).toHaveURL(/\/messages\/c-conn\?metaDataId=1$/);
-});
-
-// A started channel whose destination has queueing toggled per-test.
-const channelWithDest = (queueEnabled: any) => ({
-    list: {
-        dashboardStatus: [
-            {
-                channelId: 'c-conn', name: 'Conn Channel', state: 'STARTED', statistics: {},
-                childStatuses: {
-                    dashboardStatus: [
-                        { channelId: 'c-conn', metaDataId: 0, name: 'Source', state: 'STARTED', statistics: {} },
-                        { channelId: 'c-conn', metaDataId: 1, name: 'Destination 1', state: 'STARTED', statistics: {}, queueEnabled },
-                    ],
-                },
-            },
-        ],
-    },
-});
-
-test('stopping a non-queued destination connector warns instead of silently doing nothing', async ({ page }) => {
-    await mockEngine(page, { 'GET /channels/statuses': channelWithDest(false) });
-
-    // Track whether the per-connector stop was POSTed — it must NOT be.
-    let stopCalled = false;
-    page.on('request', (r) => {
-        if (/\/api\/channels\/c-conn\/connector\/1\/_stop$/.test(r.url())) stopCalled = true;
-    });
-
-    await page.goto('/dashboard');
-    await page.locator('tr', { hasText: 'Conn Channel' }).first().locator('.twisty').click();
-    await expect(page.getByText('Destination 1', { exact: true })).toBeVisible();
-
-    // Right-click the destination connector row → Stop Connector.
-    await page.locator('tr', { hasText: 'Destination 1' }).first().click({ button: 'right' });
-    await page.getByRole('menu').getByText('Stop Connector', { exact: true }).click();
-
-    // Swing-parity warning; the connector is left running (no _stop POST).
-    await expect(page.getByText(/queueing is not enabled/i)).toBeVisible();
-    await expect(page.getByText(/Queueing must be enabled for a destination connector/i)).toBeVisible();
-    expect(stopCalled).toBe(false);
-});
-
-test('stopping a queued destination connector stops it with no warning', async ({ page }) => {
-    await mockEngine(page, { 'GET /channels/statuses': channelWithDest(true) });
-    await page.goto('/dashboard');
-    await page.locator('tr', { hasText: 'Conn Channel' }).first().locator('.twisty').click();
-    await expect(page.getByText('Destination 1', { exact: true })).toBeVisible();
-
-    const stopReq = page.waitForRequest(
-        (r) => /\/api\/channels\/c-conn\/connector\/1\/_stop$/.test(r.url()) && r.method() === 'POST'
-    );
-    await page.locator('tr', { hasText: 'Destination 1' }).first().click({ button: 'right' });
-    await page.getByRole('menu').getByText('Stop Connector', { exact: true }).click();
-
-    await stopReq;   // the connector WAS stopped
-    await expect(page.getByText(/queueing is not enabled/i)).toHaveCount(0);
-});
-
 test('double-clicking the channel name text opens the message browser', async ({ page }) => {
     await mockEngine(page, { 'GET /channels/statuses': STATUSES_WITH_CONNECTORS });
     await page.goto('/dashboard');
@@ -417,46 +172,6 @@ test('double-clicking the channel name text opens the message browser', async ({
     // the whole row (minus the twisty) must still activate on the first attempt.
     await page.getByText('Conn Channel', { exact: true }).dblclick();
     await expect(page).toHaveURL(/\/messages\/c-conn$/);
-});
-
-test('Server Log keeps its entries when the selection changes (no remount wipe)', async ({ page }) => {
-    // Regression: the dock tab was keyed on a selection signature, so any click
-    // remounted the Server Log tab and wiped its accumulated entries.
-    await mockEngine(page, {
-        'GET /extensions/serverlog': { serverLogItem: [
-            { id: '1', level: 'ERROR', category: 'test', lineNumber: '1',
-              message: 'boom log entry', date: { time: 1700000000000, timezone: 'UTC' } },
-        ] },
-    });
-    await page.goto('/dashboard');
-
-    // The Server Log is the default dock tab; its entry appears.
-    await expect(page.getByText('boom log entry').first()).toBeVisible();
-
-    // Selecting a channel used to remount the tab and clear the log.
-    await page.locator('tr', { hasText: 'Demo Stopped' }).first().click();
-
-    // The entry survives the selection change.
-    await expect(page.getByText('boom log entry').first()).toBeVisible();
-    await expect(page.getByText('No server log entries yet.')).toHaveCount(0);
-});
-
-test('Send Message opens the editor dialog from the dashboard task pane', async ({ page }) => {
-    // The dialog lives in the message browser, which the dashboard now loads on
-    // demand rather than importing statically — so this also pins that the
-    // deferred import actually resolves when the task is invoked.
-    await mockEngine(page);
-    await page.goto('/dashboard');
-    await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
-
-    await page.locator('tr', { hasText: 'Demo Started' }).first().click();
-    await page.getByRole('button', { name: 'Send Message', exact: true }).click();
-
-    // The dialog is titled "Message" and carries the Process Message action; the
-    // destination picker only appears for a channel that has destinations, which
-    // the dashboard fixtures deliberately do not give this one.
-    await expect(page.locator('.modal-overlay')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Process Message', exact: true })).toBeVisible();
 });
 
 // Stats: On/Off SLIDES the KPI strip (a 0fr↔1fr grid track) rather than mounting
@@ -563,101 +278,3 @@ test('highlights Queued, Errored and Rev Δ cells with Swing\'s solid fills on e
         expect(await cell('Busy Channel', '.cell-flag-rev')).toEqual(want.rev);
     }
 });
-
-for (const surface of ['table menu', 'cards task pane']) {
-    test(`${surface} stops only selected channels that still match the filter`, async ({ page }) => {
-        await mockEngine(page, {
-            'GET /channels/statuses': { list: { dashboardStatus: [
-                { channelId: 'visible', name: 'Visible Channel', state: 'STARTED', statistics: {} },
-                { channelId: 'hidden', name: 'Hidden Channel', state: 'STARTED', statistics: {} },
-            ] } },
-        });
-        await page.goto('/dashboard');
-        const cards = surface === 'cards task pane';
-        if (cards) await page.getByRole('button', { name: 'Card view', exact: true }).click();
-        const filter = page.getByPlaceholder(cards ? 'Filter channels & tags…' : 'Enter channel tag or name');
-        const hidden = page.locator('#app').getByText('Hidden Channel', { exact: true });
-        const visible = page.locator('#app').getByText('Visible Channel', { exact: true });
-        const stop = page.getByRole('button', { name: 'Stop', exact: true });
-
-        await hidden.click();
-        await expect(stop).toBeVisible();
-        await filter.fill('Visible Channel');
-        await expect(hidden).toHaveCount(0);
-        await expect(stop).toHaveCount(0);
-        await filter.fill('');
-        await expect(stop).toHaveCount(0);
-
-        await visible.click();
-        await hidden.click({ modifiers: ['ControlOrMeta'] });
-        const request = page.waitForRequest(req => req.method() === 'POST' && new URL(req.url()).pathname === '/api/channels/_stop');
-        if (cards) {
-            await filter.fill('Visible Channel');
-            await stop.click();
-        } else {
-            await visible.click({ button: 'right' });
-            // Apply a filter change while the retained menu is open.
-            await filter.evaluate((input: HTMLInputElement) => {
-                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Visible Channel');
-                input.dispatchEvent(new Event('input', { bubbles: true }));
-            });
-            await expect(hidden).toHaveCount(0);
-            await page.getByRole('menuitem', { name: 'Stop', exact: true }).click();
-        }
-        expect((await request).postData()).toBe('channelId=visible');
-    });
-}
-
-for (const mode of ['text', 'channel chip'] as const) {
-    test(`Dashboard keeps selections cleared by ${mode} filtering while tags load`, async ({ page }) => {
-        let releaseTags!: () => void;
-        const tagsReleased = new Promise<void>(resolve => { releaseTags = resolve; });
-        await mockEngine(page, {
-            'GET /channels/statuses': { list: { dashboardStatus: [
-                { channelId: 'hidden', name: 'Hidden Channel', state: 'STARTED', statistics: {} },
-                { channelId: 'visible', name: 'Visible Channel', state: 'STARTED', statistics: {} },
-            ] } },
-            'GET /server/channelTags': async () => {
-                await tagsReleased;
-                return { set: { channelTag: [] } };
-            },
-        });
-
-        try {
-            await Promise.all([
-                page.waitForRequest(req => new URL(req.url()).pathname === '/api/server/channelTags'),
-                page.goto('/dashboard', { waitUntil: 'domcontentloaded' }),
-            ]);
-            const board = page.locator('.dash-content');
-            const filter = page.getByPlaceholder('Enter channel tag or name');
-            const hidden = board.getByText('Hidden Channel', { exact: true });
-            const visible = board.getByText('Visible Channel', { exact: true });
-            await hidden.click();
-            await visible.click({ modifiers: ['ControlOrMeta'] });
-            await expect(board.getByRole('row', { selected: true })).toHaveCount(2);
-
-            if (mode === 'channel chip') {
-                await filter.fill('Channel');
-                await expect(hidden).toBeVisible();
-                await page.getByRole('option').filter({ hasText: 'Visible Channel' }).click();
-            } else {
-                await filter.fill('Visible Channel');
-            }
-            await expect(hidden).toHaveCount(0);
-
-            if (mode === 'channel chip') {
-                await page.locator('.filter-chip-host').getByTitle('Remove', { exact: true }).click();
-            } else {
-                await filter.fill('');
-            }
-            await expect(hidden).toBeVisible();
-
-            const request = page.waitForRequest(req =>
-                req.method() === 'POST' && new URL(req.url()).pathname === '/api/channels/_stop');
-            await page.getByRole('button', { name: 'Stop', exact: true }).click();
-            expect((await request).postData()).toBe('channelId=visible');
-        } finally {
-            releaseTags();
-        }
-    });
-}

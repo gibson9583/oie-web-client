@@ -11,52 +11,6 @@ const surfaces = [
 ];
 
 for (const type of ['mapper.MapperStep', 'messagebuilder.MessageBuilderStep']) {
-    test(`${type} singleton replacements survive a failed save and preview after retry`, async ({ page }) => {
-        const id = 'replacement-retry';
-        const className = `com.mirth.connect.plugins.${type}`;
-        let channel = makeChannel(id);
-        const singleton = { [PAIR]: pair('"^s3://"', '"/SharedData/"') };
-        channel.sourceConnector.transformer.elements = { [className]: {
-            '@version': '4.6.0', name: 'Singleton', sequenceNumber: 0, enabled: true,
-            ...(type.startsWith('mapper') ? { variable: 'folder', scope: 'CHANNEL' } : { messageSegment: "tmp['folder']" }),
-            mapping: "'s3://sample'", defaultValue: '', replacements: singleton
-        } };
-        const attempts: any[] = [];
-        await page.route('**/vendor/monaco/editor.main.js', route => route.abort());
-        await mockEngine(page, {
-            [`GET /channels/${id}`]: () => ({ channel }),
-            [`PUT /channels/${id}`]: (request: any) => {
-                attempts.push(request.postDataJSON().channel);
-                if (attempts.length === 1) return { __status: 500, body: { message: 'Save failed' } };
-                channel = request.postDataJSON().channel;
-                return true;
-            }
-        });
-        await page.goto(`/channels/${id}/transformer/0`);
-        const group = page.getByRole('group', { name: 'String Replacement', exact: true });
-        await expect(group.getByRole('textbox', { name: 'Regular Expression 1', exact: true })).toHaveValue('"^s3://"');
-        await expect(group.getByRole('textbox', { name: 'Regular Expression 2', exact: true })).toHaveCount(0);
-        await page.locator('tr[data-path]').first().getByRole('checkbox').uncheck();
-        const save = page.getByRole('button', { name: 'Save Channel', exact: true });
-        await save.click();
-        await expect.poll(() => attempts.length).toBe(1);
-        const error = page.getByRole('dialog', { name: 'Error', exact: true });
-        await expect(error).toContainText('Save failed');
-        await error.getByRole('button', { name: 'Close', exact: true }).last().click();
-        await expect(save).toBeEnabled();
-        await save.click();
-        await expect.poll(() => attempts.length).toBe(2);
-        for (const sent of attempts) expect(sent.sourceConnector.transformer.elements[className][0].replacements).toEqual(singleton);
-        await group.getByRole('textbox', { name: 'Replace With 1', exact: true }).fill('"/changed/"');
-        await page.getByRole('tab', { name: 'Generated Script', exact: true }).click();
-        const preview = page.getByRole('tabpanel', { name: 'Generated Script', exact: true }).locator('textarea.ce-area');
-        await expect(preview).toHaveValue(/new Array\(new Array\("\^s3:\/\/", "\/changed\/"\)\)/);
-        await page.getByRole('tab', { name: 'Step', exact: true }).click();
-        await save.click();
-        await expect.poll(() => attempts.length).toBe(3);
-        expect(attempts[2].sourceConnector.transformer.elements[className][0].replacements).toEqual({ [PAIR]: [pair('"^s3://"', '"/changed/"')] });
-    });
-
     for (const surface of surfaces) {
         test(`${type} replacements in ${surface.label} survive editing, save and reload`, async ({ page }, testInfo) => {
             const id = 'replacement-edit';

@@ -42,29 +42,6 @@ async function breakView(page: any, chunk: any, exportName: any) {
 /** Let the broken view render cleanly from the next mount onward. */
 const repairView = (page: any) => page.evaluate(() => { (window as any).__failView = false; });
 
-test.describe('an engine endpoint that fails', () => {
-    test('a 500 on a view load is reported, dismissible, and the shell survives', async ({ page }) => {
-        // The Events view searches on mount; the engine answers it with a 500.
-        await mockEngine(page, { 'GET /events': { __status: 500, body: { message: 'database gone' } } });
-        await page.goto('/events');
-        await expect(page.locator('.shell')).toBeVisible({ timeout: 15_000 });
-
-        // The failure lands in the acknowledge-to-dismiss error dialog (not a
-        // transient toast), naming the operation that failed.
-        const dialog = page.getByRole('dialog');
-        await expect(dialog).toContainText('Event search failed');
-        // The footer's primary Close (the header has an icon-button named Close too).
-        await dialog.locator('button.btn-primary', { hasText: 'Close' }).click();
-        await expect(page.getByRole('dialog')).toHaveCount(0);
-
-        // The view rendered its empty state rather than blanking, and the shell
-        // still navigates.
-        await expect(page.locator('.topbar')).toBeVisible();
-        await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
-        await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
-    });
-});
-
 test.describe('a view that throws', () => {
     test('reports the failure instead of blanking, and the shell survives', async ({ page }) => {
         await mockEngine(page);
@@ -127,22 +104,6 @@ test.describe('connection status in the status bar', () => {
        moves. */
     const barPip = (page: any) => page.locator('.statusbar .pip');
 
-    test('healthy: identity up top, an ok pip down below', async ({ page }) => {
-        await mockEngine(page);
-        await page.goto('/dashboard');
-        await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
-
-        await expect(page.locator('.server-chip')).toContainText('E2E Engine');
-        await expect(page.locator('.server-chip .pip')).toHaveCount(0);   // no status dot up top
-        await expect(barPip(page)).toHaveClass(/\bok\b/);
-        // The engine's own Environment - Server Name reaches the bar. Only the
-        // identity is asserted: the configured engine name beside it comes from
-        // the server's config.json, which differs per install (none in CI). The
-        // full "name | identity" join is pinned in engine-plugins.spec.ts with
-        // a routed config.
-        await expect(page.locator('.statusbar')).toContainText('test - E2E Engine as admin');
-    });
-
     test('the chip keeps showing which engine even while that engine is down', async ({ page, context }) => {
         await mockEngine(page);
         await page.goto('/dashboard');
@@ -188,27 +149,6 @@ test.describe('connection status in the status bar', () => {
 
         await context.setOffline(false);
         await expect(barPip(page)).toHaveClass(/\bok\b/, { timeout: 15_000 });
-    });
-
-    test('an engine that stops answering is reported while the browser stays online', async ({ page }) => {
-        await mockEngine(page);
-        await page.goto('/dashboard');
-        await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
-
-        // A stopped engine: the fetch is refused, which never reaches a status code.
-        await page.route('**/api/**', (route) => route.abort('connectionrefused'));
-
-        /* Discovery rides on requests the app already makes — there is no heartbeat
-           of ours. Refresh rather than waiting on the background poll: the poll is
-           the real-world path but fires on the user's dashboard interval (20s by
-           default, and configurable), which would make this a race against a
-           preference rather than a test of the behaviour. */
-        await page.getByRole('button', { name: 'Refresh' }).first().click();
-        await expect(page.locator('.statusbar')).toContainText('Engine unreachable', { timeout: 15_000 });
-        // warn, not err: the browser is fine, so this is not the same fault as offline.
-        await expect(barPip(page)).toHaveClass(/\bwarn\b/);
-        // Retrying by hand moved here from the chip; it must still be reachable.
-        await expect(page.locator('.status-retry')).toBeVisible();
     });
 
     test('it recovers on its own once the engine answers again', async ({ page }) => {

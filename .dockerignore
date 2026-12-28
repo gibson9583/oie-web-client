@@ -7,6 +7,9 @@ node_modules
 # Tests and tooling that never run inside the image.
 e2e
 type-tests
+tests
+vitest.config.mjs
+release-artifacts
 test-results
 playwright.config.ts
 

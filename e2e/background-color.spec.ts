@@ -11,30 +11,6 @@ import { mockEngine } from './mock.js';
  * so a single --rail-bg drives both — there is no separate --topbar-bg.
  */
 
-const AWT = '<awt-color>\n  <red>255</red>\n  <green>136</green>\n  <blue>0</blue>\n  <alpha>255</alpha>\n</awt-color>';
-
-const railVar = (page: Page) =>
-    page.evaluate(() => document.documentElement.style.getPropertyValue('--rail-bg').trim());
-
-test('a saved backgroundColor override is applied on login', async ({ page }) => {
-    await mockEngine(page, { 'GET /users/1/preferences/backgroundColor': AWT });
-    await page.goto('/');
-
-    // The server chip renders once useServerIdentity resolves (same .then that
-    // applies the color), so this also gates the color having been applied.
-    await expect(page.locator('.server-chip')).toContainText('v4.6.0');
-    expect(await railVar(page)).not.toBe('');
-});
-
-test('no override falls back to server default (chrome not user-tinted)', async ({ page }) => {
-    await mockEngine(page, { 'GET /users/1/preferences/backgroundColor': '' });
-    await page.goto('/');
-
-    await expect(page.locator('.server-chip')).toContainText('v4.6.0');
-    // No override and no server default color in the fixtures → env vars cleared.
-    expect(await railVar(page)).toBe('');
-});
-
 const factoryBlue = { red: 42, green: 117, blue: 178, alpha: 255 };
 
 async function openWithColor(page: Page, color: typeof factoryBlue, path = '/dashboard', overrides = {}) {

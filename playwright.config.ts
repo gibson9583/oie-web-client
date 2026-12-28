@@ -18,6 +18,8 @@ const CRITICAL = /(?:rbac-permission-surfaces|authorization-bootstrap|settings-p
 
 const ACCOUNT_SETUP = /(?:users|welcome(?:-retry)?)\.spec\.ts$/;
 const SEARCH_FEEDBACK = /message-search-(?:feedback|warning)\.spec\.ts$/;
+const ACCESSIBILITY_AND_LAYOUT = /(?:a11y-semantics|destination-grid-scroll|responsive)\.spec\.ts$/;
+const CROSS_BROWSER = [CRITICAL, ACCOUNT_SETUP, SEARCH_FEEDBACK, ACCESSIBILITY_AND_LAYOUT];
 
 export default defineConfig({
     metadata: { runId: RUN_ID },
@@ -28,11 +30,11 @@ export default defineConfig({
     // over a long run (passes in isolation). A real regression still fails
     // every attempt.
     retries: 1,
-    // Parallel by default (Playwright's default is half the cores). Each worker
+    // Serial locally. CI supplies an explicit worker count. Each worker
     // boots its OWN web-administrator server — see e2e/base.ts — so workers
     // never contend for one Node process, which is what used to force
     // workers: 1. E2E_WORKERS overrides, e.g. E2E_WORKERS=1 to bisect a flake.
-    workers: process.env.E2E_WORKERS ? Number(process.env.E2E_WORKERS) : undefined,
+    workers: process.env.E2E_WORKERS ? Number(process.env.E2E_WORKERS) : 1,
     reporter: process.env.CI ? 'github' : 'list',
     use: {
         baseURL: BASE_URL,
@@ -56,8 +58,8 @@ export default defineConfig({
             testIgnore: /live\.spec\.ts/,
             use: { ...devices['Desktop Chrome'] },
         },
-        { name: 'firefox', testMatch: [CRITICAL, ACCOUNT_SETUP, SEARCH_FEEDBACK], use: { ...devices['Desktop Firefox'] } },
-        { name: 'webkit', testMatch: [CRITICAL, ACCOUNT_SETUP, SEARCH_FEEDBACK], use: { ...devices['Desktop Safari'] } },
+        { name: 'firefox', testMatch: CROSS_BROWSER, use: { ...devices['Desktop Firefox'] } },
+        { name: 'webkit', testMatch: CROSS_BROWSER, use: { ...devices['Desktop Safari'] } },
         // Only registered when E2E_LIVE=1, so the default run never needs an engine.
         ...(LIVE ? [{
             name: 'live',

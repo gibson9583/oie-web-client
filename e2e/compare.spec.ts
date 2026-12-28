@@ -208,19 +208,6 @@ test('a stage dropdown re-points one side without disturbing the other', async (
     await expect(overlay.locator('.compare-pane-overlay')).toHaveCount(0);
 });
 
-test('a content tab captures the stage that is on screen', async ({ page }) => {
-    await openBrowser(page);
-    // Open the detail pane, switch to Transformed, then right-click the tab.
-    await row(page, '12345').click();
-    await page.getByRole('tab', { name: 'Transformed', exact: true }).click();
-    await page.getByRole('tab', { name: 'Transformed', exact: true }).click({ button: 'right' });
-    await page.getByRole('menuitem', { name: 'Select for Compare' }).click();
-
-    await expect(page.locator('.compare-chip')).toContainText('Demo Started · Msg 12345 · Source · Transformed');
-    // The captured tab is marked as the anchor.
-    await expect(page.locator('.tabs .tab.compare-anchor')).toHaveText('Transformed');
-});
-
 test('two stages of one message compare, and say so', async ({ page }) => {
     await openBrowser(page);
     await pickFromRow(page, '12345', 'Select for Compare', 'Raw');

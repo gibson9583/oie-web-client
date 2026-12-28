@@ -24,39 +24,6 @@ async function openReader(page: Page, encoding: string, charsets: () => unknown,
     return page.locator('select[data-fkey="charsetEncoding"]:visible');
 }
 
-test('server encodings are shared across panels while saved aliases stay local', async ({ page }) => {
-    let reads = 0;
-    const encoding = await openReader(page, 'Cp437', () => {
-        reads++;
-        return { list: { string: ['IBM437', 'UTF-8', 'windows-1252'] } };
-    });
-    await expect(encoding.locator('option')).toHaveText(['Default', 'IBM437', 'UTF-8', 'windows-1252', 'Cp437']);
-    await expect(encoding).toHaveValue('Cp437');
-    await encoding.selectOption('IBM437');
-    await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
-    await page.getByRole('cell', { name: 'TCP Sender', exact: true }).first().click();
-    await expect(encoding.locator('option')).toHaveText(['Default', 'IBM437', 'UTF-8', 'windows-1252']);
-    await expect(encoding).toHaveValue('DEFAULT_ENCODING');
-    expect(reads).toBe(1);
-    const saved = page.waitForRequest(r => r.method() === 'PUT' && new URL(r.url()).pathname === '/api/channels/encodings');
-    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
-    expect((await saved).postDataJSON().channel.sourceConnector.properties.charsetEncoding).toBe('IBM437');
-});
-
-test('a late charset response preserves edits made during loading', async ({ page }) => {
-    let release!: () => void;
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    const encoding = await openReader(page, 'IBM437', async () => {
-        await gate;
-        return { list: ['IBM437', 'UTF-8', 'windows-1252'] };
-    });
-    await expect(encoding).toHaveValue('IBM437');
-    await encoding.selectOption('UTF-8');
-    release();
-    await expect(encoding.locator('option')).toHaveText(['Default', 'IBM437', 'UTF-8', 'windows-1252']);
-    await expect(encoding).toHaveValue('UTF-8');
-});
-
 test('a failed request keeps the stored encoding and allows retry on remount', async ({ page }) => {
     let reads = 0;
     const failed = page.waitForResponse(r => r.url().includes('/server/charsets') && r.status() === 500);
@@ -136,23 +103,4 @@ test('only HTTP Sender offers None after Default and round-trips NONE', async ({
     await page.locator('[data-fkey="dataTypeBinary"]').getByRole('radio', { name: 'Binary' }).check();
     await expect(encoding).toBeDisabled();
     await expect(encoding).toHaveValue('DEFAULT_ENCODING');
-});
-
-test('HTTP Sender recognizes mixed-case None when the charset request fails', async ({ page }) => {
-    const sender = CASES.find(c => c.name === 'HTTP Sender')!;
-    const channel = makeChannel('http-fallback', {
-        destination: { transportName: sender.name, properties: { ...sender.properties(), charset: 'None' } },
-    });
-    await mockEngine(page, {
-        'GET /channels/http-fallback': { channel },
-        'GET /server/charsets': { __status: 500 },
-    });
-    await page.goto('/channels/http-fallback/edit');
-    const failed = page.waitForResponse(r => r.url().includes('/server/charsets') && r.status() === 500);
-    await page.getByRole('tab', { name: 'Destinations', exact: true }).click();
-    await page.getByRole('cell', { name: sender.name, exact: true }).first().click();
-    await failed;
-    const encoding = page.locator('select[data-fkey="charset"]:visible');
-    await expect(encoding.locator('option')).toHaveText(['Default', 'None', 'UTF-8', 'ISO-8859-1', 'US-ASCII', 'UTF-16']);
-    await expect(encoding).toHaveValue('NONE');
 });

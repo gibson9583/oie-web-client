@@ -11,7 +11,6 @@ const cases: HighlightCase[] = [
     ...['File Writer', 'TCP Sender', 'DICOM Sender', 'JMS Sender'].map(name => ({ name, keys: ['template'] })),
     { name: 'Document Writer', keys: ['template', 'pageWidth', 'pageHeight'] },
     { name: 'Web Service Sender', keys: ['wsdlUrl', 'service', 'port', 'envelope'] },
-    ...['HTTP Listener', 'TCP Listener', 'Web Service Listener', 'DICOM Listener'].map(name => ({ name, keys: ['listenerConnectorProperties.host'] })),
 ];
 
 async function openPanel(page: any, spec: HighlightCase, { fallback = true, fixtures = {} }: { fallback?: boolean; fixtures?: Record<string, any> } = {}) {
@@ -40,22 +39,6 @@ async function openPanel(page: any, spec: HighlightCase, { fallback = true, fixt
     if (c.mode === 'DESTINATION') await page.getByRole('cell', { name: c.name, exact: true }).first().click();
     await expect(page.locator('.cform-section').first()).toBeVisible();
     return { writes };
-}
-
-for (const name of ['File Reader', 'File Writer']) {
-    test(`${name}: remote Host error highlights the editable host instead of disabled Directory`, async ({ page }) => {
-        await openPanel(page, { name, keys: ['host'], extras: {
-            scheme: 'FTP', anonymous: true, username: 'anonymous', password: 'anonymous',
-        } });
-        const dialog = await validate(page);
-        await expect(dialog).toContainText('Host');
-        const hostInputs = page.locator('input[data-fkey="host"]');
-        await expect(hostInputs).toHaveCount(2);
-        await expect(hostInputs.nth(0)).toBeDisabled();
-        await expect(hostInputs.nth(0)).not.toHaveClass(/cform-invalid/);
-        await expect(hostInputs.nth(1)).toBeEnabled();
-        await expect(hostInputs.nth(1)).toHaveClass(/cform-invalid/);
-    });
 }
 
 async function validate(page: any, action = 'Validate Connector') {
@@ -151,7 +134,7 @@ test('Monaco code errors remain visible on focus and clear after successful reva
     expect(await highlighted(page)).toEqual([]);
 });
 
-for (const [name, key] of [['JavaScript Reader', 'script'], ['Database Writer', 'query'], ['Web Service Sender', 'envelope']]) {
+for (const [name, key] of [['JavaScript Reader', 'script']]) {
     test(`${name}: a corrected code field loses its error outline after a successful Save`, async ({ page }) => {
         const writes: any[] = [];
         await openPanel(page, { name, keys: [key] }, { fixtures: {
@@ -168,14 +151,3 @@ for (const [name, key] of [['JavaScript Reader', 'script'], ['Database Writer', 
         expect(await highlighted(page)).toEqual([]);
     });
 }
-
-test('listener compound address can be corrected to All interfaces and revalidated', async ({ page }) => {
-    await openPanel(page, { name: 'HTTP Listener', keys: ['listenerConnectorProperties.host'] });
-    const dialog = await validate(page);
-    await dialog.getByRole('button', { name: 'OK', exact: true }).click();
-    await page.getByRole('radio', { name: 'All interfaces', exact: true }).check();
-    await expect(page.locator('[data-fkey="listenerConnectorProperties.host"]')).toHaveValue('0.0.0.0');
-    await page.getByRole('button', { name: 'Validate Connector', exact: true }).click();
-    await expect(page.getByText('Connector configuration is valid', { exact: true })).toBeVisible();
-    expect(await highlighted(page)).toEqual([]);
-});

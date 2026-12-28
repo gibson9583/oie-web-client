@@ -2,46 +2,6 @@ import { test, expect } from './base.js';
 import { mockEngine, login } from './mock.js';
 
 test.describe('login', () => {
-    test('a grace-period login opens the change-password dialog with the engine message, like Swing', async ({ page }) => {
-        let authed = false;
-        await mockEngine(page, {
-            'GET /users/current': () => (authed ? { user: { id: 1, username: 'admin' } } : { __status: 401 }),
-            'POST /users/_login': () => { authed = true; return { status: 'SUCCESS_GRACE_PERIOD', message: 'Your password expires in 3 days.' }; },
-        });
-
-        await page.goto('/');
-        await login(page, 'admin', 'admin');
-
-        const dialog = page.getByRole('dialog', { name: 'Change Password — admin' });
-        await expect(dialog).toBeVisible({ timeout: 15_000 });
-        await expect(dialog.getByRole('alert')).toHaveText('Your password expires in 3 days.');
-        await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-        await expect(page.locator('.shell')).toBeVisible();
-    });
-
-    test('an MFA login with no matching web authenticator shows a clear message', async ({ page }) => {
-        // The engine returns an ExtendedLoginStatus: a non-success status naming a
-        // clientPluginClass (a Java MFA plugin). No web authenticator is bundled for
-        // it, so the web admin must say so clearly rather than "login failed".
-        await mockEngine(page, {
-            'GET /users/current': { __status: 401 },
-            'POST /users/_login': {
-                // XStream would key this under the ExtendedLoginStatus FQCN; the
-                // client unwraps the single root key, so the fields sit at top level.
-                status: 'FAIL',
-                message: 'Enter your authentication code.',
-                clientPluginClass: 'com.acme.mirth.totp.TotpAuthenticationClientPlugin'
-            }
-        });
-
-        await page.goto('/');
-        await login(page, 'admin', 'admin');
-
-        await expect(page.getByText(/multi-factor login method that is not available/i)).toBeVisible();
-        // Still on the login screen (no session established).
-        await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
-    });
-
     test('TOTP self-enrollment on first login, then reaches the dashboard', async ({ page }) => {
         // Leg 1 (no login-data header) returns an ExtendedLoginStatus in ENROLL mode;
         // leg 2 (the header present, carrying challenge+code) succeeds. The bundled
@@ -104,23 +64,6 @@ test.describe('login', () => {
         // be slow under parallel-worker contention on the shared dev server.
         await expect(page.locator('.shell')).toBeVisible({ timeout: 15_000 });
         await expect(page.getByText('Demo Started')).toBeVisible({ timeout: 15_000 });
-    });
-
-    test('shows an error on bad credentials', async ({ page }) => {
-        await mockEngine(page, {
-            'GET /users/current': { __status: 401 },
-            'POST /users/_login': { status: 'FAIL' },
-        });
-
-        await page.goto('/');
-        // Wait for the login form to render before interacting (the auth gate
-        // resolves api.auth.current() before showing it).
-        await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
-        await login(page, 'admin', 'wrong');
-
-        await expect(page.getByText('Invalid username or password.')).toBeVisible({ timeout: 15_000 });
-        // Still on the login screen.
-        await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
     });
 });
 

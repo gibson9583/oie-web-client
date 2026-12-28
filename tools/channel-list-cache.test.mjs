@@ -76,14 +76,18 @@ test('session cache clearing discards even a confirmed empty snapshot', t => {
 test('mounted snapshots survive their original deadline and expire only after departure', t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const cache = setup();
+    const fetch = t.mock.fn();
+    cache.queryClient.setDefaultOptions({ queries: { queryFn: fetch, gcTime: 300_000 } });
     const release = cache.retainChannelListDisplay();
-    const snapshot = { ...cache.emptyChannelList(), hasChannels: true };
+    const snapshot = { ...cache.emptyChannelList(), hasChannels: true, channels: [{ name: 'Before refresh' }] };
     try {
         cache.cacheChannelListDisplay(snapshot);
         t.mock.timers.tick(290_000);
-        cache.cacheChannelListDisplay(snapshot);
+        assert.equal(fetch.mock.callCount(), 0);
+        cache.cacheChannelListDisplay({ ...snapshot, channels: [{ name: 'Demo Started' }, { name: 'Demo Stopped' }] });
         t.mock.timers.tick(11_000);
-        assert.equal(cache.readChannelListDisplay().hasChannels, true);
+        assert.deepEqual(cache.readChannelListDisplay().channels.map(row => row.name), ['Demo Started', 'Demo Stopped']);
+        assert.equal(fetch.mock.callCount(), 0);
         release();
         t.mock.timers.tick(299_999);
         assert.equal(cache.readChannelListDisplay().hasChannels, true);
@@ -97,10 +101,17 @@ test('returning cancels pending expiry and starts a new period on the next depar
     const cache = setup();
     let release = cache.retainChannelListDisplay();
     try {
-        cache.cacheChannelListDisplay({ ...cache.emptyChannelList(), hasChannels: true });
+        const refreshed = { ...cache.emptyChannelList(), hasChannels: true, channels: [{ name: 'Demo Started' }] };
+        cache.cacheChannelListDisplay(refreshed);
         release();
-        t.mock.timers.tick(290_000);
+        t.mock.timers.tick(240_000);
         release = cache.retainChannelListDisplay();
+        assert.equal(cache.readChannelListDisplay().channels[0].name, 'Demo Started');
+        cache.cacheChannelListDisplay({ ...refreshed, channels: [...refreshed.channels, { name: 'Demo Stopped' }] });
+        release();
+        t.mock.timers.tick(120_000);
+        release = cache.retainChannelListDisplay();
+        assert.deepEqual(cache.readChannelListDisplay().channels.map(row => row.name), ['Demo Started', 'Demo Stopped']);
         t.mock.timers.tick(600_000);
         assert.equal(cache.readChannelListDisplay().hasChannels, true);
         release();

@@ -257,6 +257,7 @@ for (const cleared of [false, true]) {
         // The engine answers empty when a log write races its buffer copy.
         await h.resolve([]);
         await h.fullRead(rows(3));
+        assert.deepEqual(h.requests.map(request => request.since), [undefined, 2, undefined]);
         assert.deepEqual(h.ids(), cleared ? [] : [3, 2, 1]);
         await h.tick();
         assert.equal(h.requests.at(-1).since, 2, 'unverified suspicion is not retained');
@@ -313,6 +314,7 @@ for (const nextRead of ['success', 'empty', 'failed']) {
             await h.tick();
             await h.resolve(rows(252, 'original', 153));
             assert.deepEqual(h.state().items, newestRows(252));
+            assert.deepEqual(h.requests.map(request => request.since), [undefined, 99, 149, 248, 250]);
         } else {
             if (nextRead === 'empty') await h.resolve([]);
             else { await h.reject(); await h.tick(); }
@@ -331,6 +333,10 @@ for (const fallback of ['success', 'empty', 'failed']) {
             await h.fullRead(rows(250, 'restarted', 151));
             assert.deepEqual(h.state().items, newestRows(250, 'restarted', 150),
                 'received ID 150 survives the moving full-history window');
+            await h.tick();
+            assert.equal(h.requests.at(-1).since, 249);
+            await h.resolve(rows(251, 'restarted', 152));
+            assert.deepEqual(h.state().items, newestRows(251, 'restarted', 150));
         } else {
             if (fallback === 'empty') await h.fullRead([]);
             else await h.reject();
@@ -341,6 +347,11 @@ for (const fallback of ['success', 'empty', 'failed']) {
             assert.deepEqual(h.state().items,
                 newestRows(350, 'restarted', 251).concat(newestRows(249, 'restarted', 150)),
                 'retain received data as well as the restart proof across retries');
+            await h.tick();
+            assert.equal(h.requests.at(-1).since, 349);
+            await h.resolve(rows(351, 'restarted', 252));
+            assert.deepEqual(h.state().items,
+                newestRows(351, 'restarted', 251).concat(newestRows(249, 'restarted', 150)));
         }
     });
 }
@@ -371,12 +382,16 @@ for (const clearAt of ['failed-idle', 'inflight-empty', 'inflight-failed']) {
         test('Clear discards staged observations at ' + clearAt + ', ' + lifecycle, async t => {
             const h = harness(t);
             await observeRestart(h);
-            if (clearAt === 'failed-idle') await h.reject();
+            if (clearAt === 'failed-idle') {
+                await h.reject();
+                assert.deepEqual(h.state().items, newestRows(150));
+            }
             h.session.clear();
             if (lifecycle === 'paused') h.session.togglePause();
             else if (lifecycle === 'remount') h.unmount();
             if (clearAt === 'inflight-empty') await h.fullRead([]);
             else if (clearAt === 'inflight-failed') await h.reject();
+            assert.deepEqual(h.ids(), [], 'a late history response cannot undo Clear');
             if (lifecycle === 'paused') h.session.togglePause();
             else if (lifecycle === 'remount') h.mount();
             else await h.tick();
@@ -464,6 +479,7 @@ for (const paused of [false, true]) {
         if (paused) h.session.togglePause();
         else await h.tick();
         assert.equal(h.requests.at(-1).since, undefined, 'empty canceled Reset keeps recovery pending');
+        assert.deepEqual(h.requests.map(request => request.since), [undefined, 99, 149, undefined, undefined, undefined]);
         await h.resolve(rows(250, 'restarted', 151));
         assert.deepEqual(h.ids(), [], 'Clear still suppresses the unresolved restart baseline');
         await h.tick();

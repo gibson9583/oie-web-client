@@ -87,7 +87,7 @@ export default [
     // hooks rules guard the same effect-deps/once-only-setup bugs they did on
     // the .jsx sources.
     {
-        files: ['web-administrator/client/react/**/*.tsx', 'web-administrator/client/datatypes/*.tsx', 'web-administrator/client/main.tsx'],
+        files: ['tests/**/*.tsx', 'web-administrator/client/react/**/*.tsx', 'web-administrator/client/datatypes/*.tsx', 'web-administrator/client/main.tsx'],
         languageOptions: tsxLanguageOptions,
         plugins: { react, 'react-hooks': reactHooks },
         settings: { react: { version: 'detect' } },
@@ -104,7 +104,7 @@ export default [
     // (classic JSX runtime against the lazy host React), plus the @oie/*
     // package barrels — the public entries third-party plugins import.
     {
-        files: ['web-administrator/client/react/**/*.ts', 'web-administrator/client/datatypes/*.ts', 'web-administrator/client/core/*.ts', 'web-administrator/client/workers/*.ts', 'web-administrator/client/connectors/*.ts', 'web-administrator/plugins/*/web/*.ts', 'packages/*/index.ts'],
+        files: ['tests/**/*.ts', 'web-administrator/client/react/**/*.ts', 'web-administrator/client/datatypes/*.ts', 'web-administrator/client/core/*.ts', 'web-administrator/client/workers/*.ts', 'web-administrator/client/connectors/*.ts', 'web-administrator/plugins/*/web/*.ts', 'packages/*/index.ts'],
         ignores: ['**/*.d.ts'],
         languageOptions: tsLanguageOptions,
         plugins: { 'react-hooks': reactHooks },
@@ -161,7 +161,7 @@ export default [
     {
         files: [
             'web-administrator/server/**/*.js',
-            'eslint.config.js',
+            'eslint.config.js', 'vitest.config.mjs', 'tools/packaged/*.mjs',
             '**/*.test.js',
         ],
         languageOptions: {

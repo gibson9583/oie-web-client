@@ -1,6 +1,7 @@
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
-import { makeChannel, CASES } from './connector-fixtures.js';
+import { makeChannel } from './connector-fixtures.js';
+import { CHANNEL_ID, FIXTURES, JS_CHANNEL_ID, PLUGIN } from './reference-list-fixtures.js';
 
 /*
  * The filter/transformer Reference list (ReferenceTab): engine catalog entries,
@@ -9,78 +10,6 @@ import { makeChannel, CASES } from './connector-fixtures.js';
  * ReferenceListFactory.getCodeTemplates(category, contextType). Categories
  * order as built-ins, then user libraries, then plugin categories A-Z.
  */
-
-const CHANNEL_ID = 'reference-channel';
-
-const template = (id: string, name: string, contexts: string[], type = 'DRAG_AND_DROP_CODE', code?: string) => ({
-    '@version': '4.6.0', id, name, revision: 1,
-    contextSet: { delegate: { contextType: contexts } },
-    properties: {
-        '@class': 'com.mirth.connect.model.codetemplates.BasicCodeTemplateProperties', type,
-        code: code ?? (type === 'FUNCTION' ? `function ${id}() {}` : `${id}();`)
-    }
-});
-
-const connector = (name: string) => {
-    const c = CASES.find((k: any) => k.name === name)!;
-    return { transportName: c.name, properties: (c.properties as any)() };
-};
-const JS_CHANNEL_ID = 'reference-js-channel';
-const jsChannel = () => {
-    const channel = makeChannel(JS_CHANNEL_ID, { source: connector('JavaScript Reader'), destination: connector('JavaScript Writer') });
-    const hl7Properties = () => ({
-        '@class': 'com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties',
-        '@version': channel['@version'],
-        batchProperties: {
-            '@class': 'com.mirth.connect.plugins.datatypes.hl7v2.HL7v2BatchProperties',
-            '@version': channel['@version'], splitType: 'MSH_Segment', batchScript: ''
-        }
-    });
-    Object.assign(channel.sourceConnector.transformer, { inboundProperties: hl7Properties(), outboundProperties: hl7Properties() });
-    return channel;
-};
-
-const FIXTURES = {
-    [`GET /channels/${CHANNEL_ID}`]: { channel: makeChannel(CHANNEL_ID) },
-    [`GET /channels/${JS_CHANNEL_ID}`]: { channel: jsChannel() },
-    'GET /codeTemplateLibraries': { list: { codeTemplateLibrary: [{
-        '@version': '4.6.0', id: 'lib-ref', name: 'Demo Lib', revision: 1, description: '',
-        includeNewChannels: true, enabledChannelIds: '', disabledChannelIds: '',
-        codeTemplates: { codeTemplate: [
-            template('srcHelper', 'Src Helper', ['SOURCE_FILTER_TRANSFORMER']),
-            template('deployOnly', 'Deploy Only', ['CHANNEL_DEPLOY']),
-            template('respHelper', 'Resp Helper', ['DESTINATION_RESPONSE_TRANSFORMER']),
-            template('postOnly', 'Post Only', ['CHANNEL_POSTPROCESSOR'], 'FUNCTION'),
-            template('readerOnly', 'Reader Only', ['SOURCE_RECEIVER'], 'FUNCTION'),
-            template('writerOnly', 'Writer Only', ['DESTINATION_DISPATCHER'], 'FUNCTION'),
-            template('batchOnly', 'Batch Only', ['CHANNEL_BATCH'], 'FUNCTION'),
-            template('reviewDollarArg', 'Dollar Arg', ['CHANNEL_DEPLOY'], 'FUNCTION', 'function reviewDollarArg($value) {}')
-        ] }
-    }] } }
-};
-
-const PLUGIN = `
-    export function register(p) {
-        p.registerReferences('Zeta Functions', [
-            { name: 'Zeta Everywhere', description: 'Zeta.', code: 'zeta()' },
-            { name: 'Zeta Call', code: 'function zetaCall(a, b) {}', type: 'FUNCTION' },
-            { name: 'Ref Helper', code: 'function $refHelper($value) {}', type: 'FUNCTION' }
-        ]);
-        p.registerReferences('Alpha Functions', [
-            { name: 'Alpha Source Only', code: 'alpha()', contexts: ['SOURCE_FILTER_TRANSFORMER'] },
-            { name: 'Alpha Postprocessor Only', code: 'alphaPost()', contexts: ['CHANNEL_POSTPROCESSOR'] },
-            { name: 'Alpha Reader Only', code: 'alphaReader()', contexts: ['SOURCE_RECEIVER'] },
-            { name: 'Alpha Writer Only', code: 'alphaWriter()', contexts: ['DESTINATION_DISPATCHER'] },
-            { name: 'Alpha Batch Only', code: 'alphaBatch()', contexts: ['CHANNEL_BATCH'] }
-        ]);
-        p.registerReferences('Conversion Functions', [{ name: 'Convert Demo to XML', code: 'demo()' }]);
-        // Malformed entries are dropped, not rendered.
-        p.registerReferences('Broken Functions', [
-            { code: 'nameless()' },
-            { name: 'String Contexts', code: 'bad()', contexts: 'SOURCE_FILTER_TRANSFORMER' }
-        ]);
-        p.registerReferences({ not: 'a string' }, [{ name: 'Object Category', code: 'obj()' }]);
-    }`;
 
 async function installPlugin(page: any) {
     await page.route('**/webadmin/plugins.json', async (route: any) => {
@@ -96,66 +25,6 @@ async function installPlugin(page: any) {
 }
 
 const panel = (page: any) => page.locator('div.p-3:has(> .field label:text-is("Category"))');
-const categorySelect = (page: any) => panel(page).locator('.field:has(label:text-is("Category")) select');
-const rows = (page: any) => panel(page).locator('.step-item .truncate');
-
-test('source transformer: context-filtered catalog, library and plugin references in Swing order', async ({ page }) => {
-    await installPlugin(page);
-    await mockEngine(page, FIXTURES);
-    await page.goto(`/channels/${CHANNEL_ID}/transformer/0`);
-
-    // The library loads asynchronously; its category joins once it arrives.
-    await expect(categorySelect(page).locator('option', { hasText: 'Demo Lib' })).toHaveCount(1);
-    expect(await categorySelect(page).locator('option').allTextContents()).toEqual([
-        'All', 'Conversion Functions', 'Logging and Alerts', 'Database Functions', 'Utility Functions',
-        'Date Functions', 'Message Functions', 'Map Functions', 'Channel Functions',
-        'Demo Lib',
-        'Alpha Functions', 'File Reader Functions', 'HTTP Listener Functions', 'HTTP Sender Functions', 'Zeta Functions'
-    ]);
-
-    // A plugin entry joins an existing built-in category.
-    await categorySelect(page).selectOption('Conversion Functions');
-    await expect(rows(page).filter({ hasText: 'Convert Demo to XML' })).toHaveCount(1);
-    await expect(rows(page).filter({ hasText: 'Convert XML to JSON' })).toHaveCount(1);
-
-    // Library templates are filtered on their context set.
-    await categorySelect(page).selectOption('Demo Lib');
-    await expect(rows(page)).toHaveText(['Src Helper']);
-
-    // Postprocessor-only catalog entries stay out of a transformer.
-    await categorySelect(page).selectOption('All');
-    await panel(page).getByPlaceholder('Filter…').fill('Merged Connector');
-    await expect(panel(page).getByText('No matches')).toBeVisible();
-});
-
-test('response transformer: response entries in, source-only library and plugin entries out', async ({ page }) => {
-    await installPlugin(page);
-    await mockEngine(page, FIXTURES);
-    await page.goto(`/channels/${CHANNEL_ID}/response/1`);
-
-    await expect(categorySelect(page).locator('option', { hasText: 'Demo Lib' })).toHaveCount(1);
-    expect(await categorySelect(page).locator('option').allTextContents()).toEqual([
-        'All', 'Conversion Functions', 'Logging and Alerts', 'Database Functions', 'Utility Functions',
-        'Date Functions', 'Message Functions', 'Response Transformer', 'Map Functions', 'Channel Functions',
-        'Demo Lib',
-        'File Reader Functions', 'HTTP Listener Functions', 'HTTP Sender Functions', 'Zeta Functions'
-    ]);
-
-    await categorySelect(page).selectOption('Demo Lib');
-    await expect(rows(page)).toHaveText(['Resp Helper']);
-});
-
-test('filter reference lists map keys from every enabled filter rule', async ({ page }) => {
-    const channel = makeChannel(CHANNEL_ID);
-    const type = 'com.mirth.connect.plugins.javascriptrule.JavaScriptRule';
-    channel.sourceConnector.filter.elements = { [type]: [
-        { '@version': '4.6.0', name: 'First', enabled: true, sequenceNumber: 0, script: 'return true;' },
-        { '@version': '4.6.0', name: 'Later', enabled: true, sequenceNumber: 1, operator: 'AND', script: "channelMap.put('laterKey', 1); return true;" }
-    ] };
-    await mockEngine(page, { [`GET /channels/${CHANNEL_ID}`]: { channel } });
-    await page.goto(`/channels/${CHANNEL_ID}/filter/0`);
-    await expect(panel(page).getByText('laterKey', { exact: true })).toBeVisible();
-});
 
 test('available variables follow the Swing view row and drop Iterator outputs as map lookups', async ({ page }) => {
     const channel = makeChannel(CHANNEL_ID);
@@ -202,16 +71,6 @@ test('available variables follow the Swing view row and drop Iterator outputs as
     await select('0.0');
     await expect(panel(page).getByText('earlierOutputXml', { exact: true })).toBeVisible();
     await expect(panel(page).getByText('earlierOutput', { exact: true })).toBeVisible();
-});
-
-test('opening an empty filter excludes its connector’s transformer outputs', async ({ page }) => {
-    const channel = makeChannel(CHANNEL_ID);
-    const js = 'com.mirth.connect.plugins.javascriptstep.JavaScriptStep';
-    channel.sourceConnector.transformer.elements = { [js]: { enabled: true, script: "$c('laterStep', 1);" } };
-    await mockEngine(page, { [`GET /channels/${CHANNEL_ID}`]: { channel } });
-    await page.goto(`/channels/${CHANNEL_ID}/filter/0`);
-    await expect(panel(page).getByText('Available Variables')).toBeVisible();
-    await expect(panel(page).getByText('laterStep', { exact: true })).toHaveCount(0);
 });
 
 for (const kind of ['transformer', 'response']) {
@@ -466,23 +325,4 @@ test('refocusing the batch script dialog retries the load and still gives the Re
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(dialog).toBeHidden();
     await expectScope(page, ['Alpha Reader Only', 'readerOnly'], ['Alpha Batch Only', 'batchOnly']);
-});
-
-test('a template load that finishes after the scope is cleared does not restore it', async ({ page }) => {
-    await installPlugin(page);
-    await mockEngine(page, FIXTURES);
-    let release: () => void = () => {};
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    await page.route('**/api/codeTemplateLibraries*', async (route: any) => { await gate; await route.fallback(); });
-    await page.goto(`/channels/${JS_CHANNEL_ID}/edit`);
-
-    await page.getByRole('tab', { name: 'Scripts', exact: true }).click();
-    await scriptSelect(page).selectOption('postprocessingScript');
-    await page.getByRole('tab', { name: 'Source', exact: true }).click();
-
-    const loaded = page.waitForResponse('**/api/codeTemplateLibraries*');
-    release();
-    await loaded;
-    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
-    expect(await activeScope(page)).toEqual(EMPTY);
 });

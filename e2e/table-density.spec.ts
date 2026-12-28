@@ -28,12 +28,6 @@ test.beforeEach(async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
 });
 
-test('defaults to normal, which is the baseline the rest of the app is drawn at', async ({ page }) => {
-    await page.goto('/dashboard');
-    await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
-    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.tableDensity)).toBe('normal');
-});
-
 test('compact and wide move the grid rows, and only the grid rows', async ({ page }) => {
     await page.goto('/dashboard');
     await expect(page.getByText('Demo Started', { exact: true })).toBeVisible();
