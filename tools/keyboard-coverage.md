@@ -69,55 +69,7 @@ native browser chrome or a particular deployed plugin.
 - Rerun affected pointer and accessibility suites after changing any selector,
   with the same command target, order and outcome assertions.
 
-## Visual walkthrough
+## Keyboard guides
 
-These screenshots show the Web Administrator in Chromium using the mocked
-engine fixtures. For key sequences, see the [Interface Tour](../wiki/Interface-Tour.md#using-the-keyboard)
-and [Messages](../wiki/Messages.md#inspect-consecutive-messages-with-the-keyboard).
-
-### Login and navigation
-
-- [Login with keyboard focus on the password field](../wiki/images/keyboard-navigation/login.png)
-- [Skip to main content before the navigation rail](../wiki/images/keyboard-navigation/skip-navigation.png)
-- [Keyboard Shortcuts under Other in the navigation rail](../wiki/images/keyboard-navigation/keyboard-help-nav.png)
-- [Keyboard Shortcuts dialog with grouped actions and the question mark preference](../wiki/images/keyboard-navigation/keyboard-help.png)
-- [Command palette destinations for the five visible regions](../wiki/images/keyboard-navigation/region-commands.png)
-- [Move a navigation group using its actions menu](../wiki/images/keyboard-navigation/customize-navigation.png)
-
-### Dashboard and Channels
-
-- [Dark theme cards with separate focus and selection](../wiki/images/keyboard-navigation/dashboard-cards.png)
-- [Keyboard focus on a Server Log entry in the Dashboard dock](../wiki/images/keyboard-navigation/dashboard-log.png)
-- [Channels with two selected rows and focus on a third](../wiki/images/keyboard-navigation/channels-focus.png)
-- [Channel actions with Move to Group highlighted](../wiki/images/keyboard-navigation/channels-actions.png)
-- [Move to Group dialog showing the affected channels and destination](../wiki/images/keyboard-navigation/move-to-group.png)
-- [Channels at 375 px with Row actions focused inside the Status cell](../wiki/images/keyboard-navigation/channels-phone.png)
-
-### Messages and Events
-
-- [Message 40 with its failed Archive connector focused and the matching detail open](../wiki/images/keyboard-navigation/messages.png)
-- [Messages at 800 px with compact filters and a focused destination](../wiki/images/keyboard-navigation/messages-compact.png)
-- [Send Message with keyboard focus on the Archive destination checkbox](../wiki/images/keyboard-navigation/send-message.png)
-- [Compact Messages filters and date and time picker](../wiki/images/keyboard-navigation/message-filters.png)
-- [Comparison prompt showing both message and connector identities](../wiki/images/keyboard-navigation/confirm-compare.png)
-- [Read-only message comparison with Close focused](../wiki/images/keyboard-navigation/compare.png)
-- [Selected event and its detail pane](../wiki/images/keyboard-navigation/events.png)
-- [DICOM viewer with keyboard focus on the Window slider](../wiki/images/keyboard-navigation/dicom-window.png)
-
-### Channel editing and scripting
-
-- [Channel wizard on Dependencies with the previous step focused](../wiki/images/keyboard-navigation/channels-wizard.png)
-- [Destinations list with focus on a connector](../wiki/images/keyboard-navigation/channel-destinations.png)
-- [Destination menu with Move Dest. Up focused](../wiki/images/keyboard-navigation/channel-actions.png)
-- [Transformer actions with Move Step Up focused](../wiki/images/keyboard-navigation/transformer-actions.png)
-- [Expanded code view with a keyboard-selectable reference and editor exit instructions](../wiki/images/keyboard-navigation/transformer-reference.png)
-- [Code Templates tree and row actions](../wiki/images/keyboard-navigation/templates.png)
-- [Global Scripts editor with Monaco suggestions](../wiki/images/keyboard-navigation/script-suggestions.png)
-
-### Administration
-
-- [Users with focus on the nested row actions button](../wiki/images/keyboard-navigation/users-actions.png)
-- [Alerts batch selection and actions](../wiki/images/keyboard-navigation/alerts-actions.png)
-- [Alert wizard with a visited step focused](../wiki/images/keyboard-navigation/alerts-wizard.png)
-- [Configuration Map row with Edit Value focused](../wiki/images/keyboard-navigation/settings-map-actions.png)
-- [Extensions with keyboard selection on a plugin](../wiki/images/keyboard-navigation/extensions.png)
+See the [Interface Tour](../wiki/Interface-Tour.md#using-the-keyboard) and
+[Messages](../wiki/Messages.md#inspect-consecutive-messages-with-the-keyboard) for key sequences.
