@@ -144,8 +144,15 @@ function shortcutRow(action: string, keys: string, note?: string, status?: HTMLE
         h('td', h('span.sr-only', spoken), h('span', { 'aria-hidden': 'true' }, caps), status));
 }
 
-function showShortcuts() {
+function showShortcuts(shortcut?: KeyboardEvent) {
+    // The rail can still receive focus while a plugin owns Escape.
+    if (pluginDialogOpen()) return;
     const enabled = helpEnabled();
+    if (shortcut) {
+        if (!enabled) return;
+        shortcut.preventDefault();
+        if (shortcut.repeat) return;
+    }
     const disabled = h('span.shortcut-note', { hidden: enabled }, 'Disabled');
     const toggle = h('input', { type: 'checkbox', checked: enabled, onChange: (e: Event) => {
         const key = scopedKey('keyboard-help-off');
@@ -239,7 +246,9 @@ export function guardActivation(e: KeyboardEvent) {
 
 // Plugin dialogs can omit Radix's data-state and leave focus on the opener.
 function pluginDialogOpen() {
-    const dialogs = document.querySelectorAll<HTMLElement>('[role=dialog]:not([data-state]):not([aria-hidden=true])');
+    // RBAC 1.1.4 and 1.2.0 render the role editor without role="dialog".
+    const dialogs = document.querySelectorAll<HTMLElement>(
+        ':is([role=dialog],.rbac-overlay > .rbac-editor):not([data-state]):not([aria-hidden=true])');
     return [...dialogs].some(visible);
 }
 
@@ -291,9 +300,8 @@ export function useShellKeys(togglePalette: () => void, cancelPending: () => voi
             if (e.ctrlKey || e.metaKey || target.closest(editor)) return;
             if (e.key === bindings.regions.key) {
                 if (!pluginDialogOpen() && cycle(target, e.shiftKey)) e.preventDefault();
-            } else if (e.key === bindings.help.key && !target.closest(typing) && helpEnabled()) {
-                e.preventDefault();
-                if (!e.repeat) showShortcuts();
+            } else if (e.key === bindings.help.key && !target.closest(typing)) {
+                showShortcuts(e);
             } else if (e.key === 'Escape' && !e.shiftKey) {
                 cancelPending();
                 if (target.closest('.rail') && matchMedia('(max-width: 768px)').matches) {
