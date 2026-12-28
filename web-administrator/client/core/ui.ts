@@ -8,6 +8,7 @@
 
 import { focusRow, menuKey, movementIndex, rangeKeys, recoverKey, rowKeyAllowed, rowPoint } from './row-navigation.js';
 import { icon } from './icons.js';
+import { tableActionButton } from './action-menu-button.js';
 import { formatInZone } from './timezone.js';
 import { checkTask } from './authorization.js';
 import { captureEngineSession } from './engine-fetch.js';
@@ -999,11 +1000,8 @@ export class DataTable<T = any> {
         if (options.columnsMenu && !this.manager) {
             headRow.addEventListener('contextmenu', (e: MouseEvent) => this.openColumnsMenu(e));
             for (const th of headRow.querySelectorAll('th')) {
-                th.append(h('button.tree-column-actions', { type: 'button', tabindex: -1, 'aria-haspopup': 'menu',
-                    'aria-label': 'Column actions for ' + th.textContent, onClick: (e: MouseEvent) => {
-                        e.stopPropagation();
-                        this.openColumnsMenu(new MouseEvent('contextmenu', rowPoint(th)));
-                    } }));
+                th.append(tableActionButton('column', 'Column actions for ' + (th.textContent || th.dataset.colKey),
+                    () => this.openColumnsMenu(new MouseEvent('contextmenu', rowPoint(th)))));
             }
         }
         const thead = h('thead', headRow);
@@ -1044,10 +1042,7 @@ export class DataTable<T = any> {
                 const cell = tr.firstElementChild;
                 // Keep the cell's data name independent of its action control.
                 if (cell?.textContent?.trim() && !cell.hasAttribute('aria-label')) cell.setAttribute('aria-label', cell.textContent.trim());
-                cell?.append(h('button.tree-row-actions', {
-                    type: 'button', 'aria-haspopup': 'menu', 'aria-label': 'Row actions',
-                    onClick: (e: MouseEvent) => { e.stopPropagation(); this.rowMenu(row, tr); }
-                }));
+                cell?.append(tableActionButton('row', 'Row actions', () => this.rowMenu(row, tr)));
                 tr.addEventListener('contextmenu', (e: MouseEvent) => {
                     e.preventDefault();
                     this.rowMenu(row, tr, e);

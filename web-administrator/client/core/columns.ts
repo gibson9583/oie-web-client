@@ -14,6 +14,7 @@
 
 import { h, contextMenu } from './ui.js';
 import type { MenuEntry } from './ui.js';
+import { tableActionButton } from './action-menu-button.js';
 import { menuKey, rowKeyAllowed, rowPoint } from './row-navigation.js';
 import { scopedKey } from './store.js';
 
@@ -160,13 +161,8 @@ export function attachColumnMenu(headerEl: HTMLElement, { manager, columns, onCh
             e.preventDefault();
             open(th, rowPoint(th));
         });
-        th.append(h('button.tree-column-actions', {
-            type: 'button', tabindex: -1, 'aria-label': 'Column actions for ' + (th.textContent || th.dataset.colKey),
-            'aria-haspopup': 'menu', onClick: (e: MouseEvent) => {
-                e.stopPropagation();
-                open(th, rowPoint(th));
-            }
-        }));
+        th.append(tableActionButton('column', 'Column actions for ' + (th.textContent || th.dataset.colKey),
+            () => open(th, rowPoint(th))));
     }
 }
 

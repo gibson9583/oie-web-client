@@ -31,7 +31,7 @@ import {
     withMovedItem, withMovedGroup, withHidden, withGroupLabel, withItemLabel,
     withNewGroup, withoutGroup
 } from '../core/nav-layout.js';
-import { Icon, useRouteChange, useStoreKey } from './bridges.jsx';
+import { ActionMenuButton, Icon, useRouteChange, useStoreKey } from './bridges.jsx';
 import { menuKey, rowPoint } from '../core/row-navigation.js';
 import { RailPane } from './ui.jsx';
 
@@ -298,8 +298,8 @@ export function NavRail({ collapsed, onPeek, onLogout }: any) {
                         className={dropHint && dropHint.kind === 'group' && dropHint.id === group.id ? 'rail-drop-into' : undefined}
                         headerExtra={editing ? (
                             <span className="rail-pane-tools">
-                                <button type="button" className="rail-tool" aria-label={`Actions for group ${group.label}`}
-                                    aria-haspopup="menu" onClick={e => openMenu(rowPoint(e.currentTarget), { group })}>⋯</button>
+                                <ActionMenuButton className="rail-tool" aria-label={`Actions for group ${group.label}`}
+                                    onClick={e => openMenu(rowPoint(e.currentTarget), { group })} />
                                 {group.custom ? (
                                     <button type="button" className="rail-tool" title="Delete group"
                                         aria-label={`Delete group ${group.label}`}
@@ -381,8 +381,8 @@ export function NavRail({ collapsed, onPeek, onLogout }: any) {
                                     </button>
                                     {editing ? (
                                         <>
-                                        <button type="button" className="rail-tool" aria-label={`Actions for ${item.label}`}
-                                            aria-haspopup="menu" onClick={e => openMenu(rowPoint(e.currentTarget), { item, group })}>⋯</button>
+                                        <ActionMenuButton className="rail-tool" aria-label={`Actions for ${item.label}`}
+                                            onClick={e => openMenu(rowPoint(e.currentTarget), { item, group })} />
                                         <button type="button" className="rail-eye"
                                             title={`${item.hidden ? 'Show' : 'Hide'} ${item.label}`}
                                             aria-label={`${item.hidden ? 'Show' : 'Hide'} ${item.label}`}

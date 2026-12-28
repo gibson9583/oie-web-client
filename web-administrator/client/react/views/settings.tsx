@@ -38,7 +38,7 @@ import { checkImportVersionFromDoc } from '../../core/import-guard.js';
 import { setTheme, setTableDensity, setFontUi, setFontMono, FONT_UI_OPTIONS, FONT_MONO_OPTIONS, getState, setState } from '../../core/store.js';
 import { ViewTasks, mountReact } from '../mount.jsx';
 import { canViewSettingsTab, settingsTabId } from '../../core/settings-navigation.js';
-import { useStoreKey, applyEnvironmentColor, environmentColorVars, darkSurfaceTint, parseColorPref, serializeColorPref } from '../bridges.jsx';
+import { ActionMenuButton, useStoreKey, applyEnvironmentColor, environmentColorVars, darkSurfaceTint, parseColorPref, serializeColorPref } from '../bridges.jsx';
 import { PluginSlot } from '../plugin-slot.jsx';
 import { AccessDeniedView } from '../access-denied.jsx';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
@@ -1776,8 +1776,8 @@ function ConfigurationMapTab({ ctx }: any) {
                                     </td>
                                     <td><input type="text" aria-label="Comment" value={row.comment} onChange={(e: any) => patchRow(row._id, { comment: e.target.value })} /></td>
                                     <td>
-                                        <button type="button" className="icon-btn" aria-label="Row actions" aria-haspopup="menu"
-                                            onClick={e => openRowMenu(row, rowPoint(e.currentTarget))}>⋯</button>
+                                        <ActionMenuButton aria-label="Row actions"
+                                            onClick={e => openRowMenu(row, rowPoint(e.currentTarget))} />
                                         <button type="button" className="icon-btn" title="Remove row" disabled={!canEdit()} onClick={() => deleteAt(i)}>
                                             <span className="inline-flex" ref={(el: any) => { if (el && !el.firstChild) el.appendChild(icon('trash')); }} />
                                         </button>

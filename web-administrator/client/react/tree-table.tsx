@@ -37,7 +37,7 @@
 
 import { useLayoutEffect, useReducer, useRef } from 'react';
 import { createColumnManager, contextMenu } from '@oie/web-ui';
-import { Icon } from './bridges.jsx';
+import { ActionMenuButton, Icon } from './bridges.jsx';
 import { columnActions } from '../core/columns.js';
 import { focusRow, menuKey, movementIndex, recoverKey, rowKeyAllowed, rowPoint } from '../core/row-navigation.js';
 import { scrollMemory as savedScroll, useListFocus, useListState } from './list-state.js';
@@ -450,8 +450,8 @@ export function TreeTable({
                                 }}
                                 onClick={c.sortValue ? () => sortBy(c.key) : undefined}>
                                 {c.label}
-                                <button type="button" className="tree-column-actions" tabIndex={-1}
-                                    aria-label={`Column actions for ${c.label || c.key}`} aria-haspopup="menu"
+                                <ActionMenuButton className="tree-column-actions" tabIndex={-1}
+                                    aria-label={`Column actions for ${c.label || c.key}`}
                                     onClick={e => { e.stopPropagation(); invokeMenu(e.currentTarget, event => headerMenu(event, c.key)); }} />
                                 {/* Decorative: aria-sort carries the state, and leaving the
                                     glyph exposed would append "▲" to the header's name. */}
@@ -505,8 +505,8 @@ export function TreeTable({
                                 onContextMenu={(e: any) => onRowContextMenu && onRowContextMenu(node, e)}>
                                 {visibleCols.map((c: any) => {
                                     const actions = rowActions && onRowContextMenu && c === visibleCols[0] ? (
-                                        <button type="button" className="tree-row-actions" tabIndex={-1} aria-label="Row actions"
-                                            aria-haspopup="menu" onClick={e => {
+                                        <ActionMenuButton className="tree-row-actions" tabIndex={-1} aria-label="Row actions"
+                                            onClick={e => {
                                                 e.stopPropagation();
                                                 const tr = e.currentTarget.closest('tr')!;
                                                 invokeMenu(tr, event => onRowContextMenu(node, event));

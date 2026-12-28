@@ -580,7 +580,14 @@ test('the message browser tree hides empty rows and expands or collapses a selec
     await expect(hideEmpty).toHaveAttribute('aria-pressed', 'false');
     await expect(tree.getByRole('gridcell', { name: 'empty', exact: true })).toBeVisible();
     await items.focus();
-    await tree.getByRole('button', { name: 'Actions for items' }).press('Enter');
+    const actions = tree.getByRole('button', { name: 'Actions for items' });
+    await page.keyboard.press('F2');
+    await expect(actions).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('menuitem', { name: 'Collapse All', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(actions).toBeFocused();
+    await page.keyboard.press('Enter');
     await page.getByRole('menuitem', { name: 'Collapse All', exact: true }).click();
     await expect(tree.getByRole('gridcell', { name: 'alpha', exact: true })).toHaveCount(0);
 });

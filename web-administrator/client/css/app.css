@@ -1997,13 +1997,6 @@ input[type=checkbox]:focus-visible, input[type=radio]:focus-visible {
 .mtree .mt-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); }
 .mtree .mt-joined { color: var(--text-dim); }
 .mtree .mt-count { font-family: var(--font-ui); color: var(--text-dim); font-weight: 400; }
-.mtree .mt-more {
-    flex: none; visibility: hidden; width: 22px; height: 16px; padding: 0;
-    border: 1px solid var(--line); border-radius: 5px; background: var(--bg2);
-    color: var(--text-dim); font: inherit; line-height: 1; cursor: pointer;
-}
-.mtree tr:hover .mt-more, .mtree tr.selected .mt-more, .mtree tr:focus-within .mt-more { visibility: visible; }
-.mtree .mt-more:hover, .mtree .mt-more:focus-visible { color: var(--accent); border-color: var(--accent); outline: none; }
 .mtree .mt-foot {
     display: flex; align-items: center; gap: 8px; flex: none; min-height: 38px; padding: 6px 12px;
     border-top: 1px solid var(--line); background: var(--bg1); font-size: 10.5px; color: var(--text-dim);
@@ -2191,7 +2184,7 @@ input[type=checkbox]:focus-visible, input[type=radio]:focus-visible {
 .msg-table th {
     position: sticky;
     top: 0;
-    z-index: 1;
+    z-index: 2; /* Keep the column menu above scrolling row actions. */
     text-align: left;
     font-weight: 600;
     color: var(--text-dim);
@@ -3754,18 +3747,44 @@ textarea:focus, select:focus {
 :where(button, a, [tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .rail button:focus-visible, .topbar button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 :is(.dt,.msg-table) tbody tr, [role=option] { scroll-margin-block-start: 34px; }
-:is(.dt,.msg-table) td:has(> .tree-row-actions) { position: relative; }
+.action-menu-button {
+    display: inline-flex; flex: none; align-items: center; justify-content: center;
+    appearance: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 5px;
+    background: transparent; color: var(--text-dim); cursor: pointer;
+}
+.action-menu-button svg { flex: none; pointer-events: none; }
+.action-menu-button:is(:hover,:active) { background: var(--accent-glow); color: var(--accent); }
+.action-menu-button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.rail .action-menu-button { color: var(--rail-fg); }
+.rail .action-menu-button:is(:hover,:active) {
+    background: color-mix(in srgb, var(--rail-fg) 17%, transparent); color: var(--rail-fg);
+}
+.rail .action-menu-button:focus-visible { outline-color: var(--rail-fg); outline-offset: -1px; }
+
+/* Reserve the button's target even at compact density. Keep the full 10px
+   resize grip beside it. Auto-layout tables need stable padding on hover. */
+table:is(.dt,.msg-table) td:has(> .tree-row-actions) { position: relative; }
+table:is(.dt,.msg-table) :is(td:has(> .tree-row-actions), th:has(> .tree-column-actions)) {
+    height: 25px; padding-inline-end: 29px;
+}
+table.dt-resizable th:has(> .tree-column-actions):has(> .col-resize) { padding-inline-end: 35px; }
+.dt-resizable td:has(> .tree-row-actions) > span { max-width: 100%; overflow: hidden; vertical-align: middle; }
+/* At the 40px column minimum, let the disclosure use the cell's start
+   padding so both the disclosure and the action button remain clickable. */
+.dt-resizable td:has(> .tree-row-actions) > span:has(> .twisty:not(:empty)) {
+    min-width: 10px; margin-inline-start: min(0px, 100% - 10px);
+}
+.mtree td:has(.mt-more) { height: 25px; }
 .tree-row-actions, .tree-column-actions {
     position: absolute; inset-inline-end: 4px; top: 50%; transform: translateY(-50%); z-index: 1;
-    width: 16px; height: 19px; padding: 0; overflow: hidden;
-    border-radius: 4px; background: var(--bg2); color: var(--text);
-    line-height: 1; cursor: pointer; opacity: 0; pointer-events: none;
 }
-.tree-column-actions { inset-inline-end: 7px; }
-.tree-row-actions::after, .tree-column-actions::after { content: '⋯'; font-size: 14px; }
-tr:is(:hover,:focus-within) .tree-row-actions, th:is(:hover,:focus-within) .tree-column-actions,
-.tree-column-actions:focus-visible, .tree-row-actions:focus-visible { opacity: 1; pointer-events: auto; }
-.tree-column-actions:hover, .tree-row-actions:hover { background: var(--bg3); }
+th:has(> .col-resize) > .tree-column-actions { inset-inline-end: 10px; }
+@media (hover: hover) and (pointer: fine) {
+    tr:not(:hover,:focus-within) .tree-row-actions, th:not(:hover,:focus-within) > .tree-column-actions,
+    .mtree tr:not(:hover,:focus-within,.selected) .mt-more { opacity: 0; pointer-events: none; }
+    /* Fixed columns can give their full width back to the header while idle. */
+    table.dt-resizable th:not(:hover,:focus-within):has(> .tree-column-actions) { padding-inline-end: 11px; }
+}
 [role=option]:focus-visible, .split-handle:focus-visible, :is(.dt,.msg-table) th:focus-visible, .msg-table tbody tr:focus-visible {
     outline: 2px solid var(--accent); outline-offset: -2px;
 }
@@ -3777,9 +3796,6 @@ tr:is(:hover,:focus-within) .tree-row-actions, th:is(:hover,:focus-within) .tree
 }
 @media (max-width: 768px) {
     .rail-collapsed .rail { visibility: hidden; }
-}
-@media (hover: none) {
-    .tree-row-actions, .tree-column-actions { opacity: 1; pointer-events: auto; }
 }
 @media (forced-colors: active) {
     :focus-visible, table:is(.dt,.msg-table) tbody tr:focus-visible { outline: 3px solid Highlight !important; outline-offset: -3px; }

@@ -80,7 +80,7 @@ import * as TabsPrimitive from '@radix-ui/react-tabs';
 import { RailPane, TaskButton, SegPill, useSideCollapse, CollapsedSideStrip, SideCollapseButton } from '../ui.jsx';
 import { branchKeys, jsonTree, messageRows, xmlTree } from '../message-tree-model.js';
 import { MessageTree, MessageTreeFilter } from '../message-tree.jsx';
-import { Icon } from '../bridges.jsx';
+import { ActionMenuButton, Icon } from '../bridges.jsx';
 import { usePaletteContext } from '../palette-context.js';
 
 const KINDS = {
@@ -430,11 +430,11 @@ function GridRow({ el, path, depth, parentEnabled, isFilter, selected, typeOptio
                     onChange={(e: any) => onChangeType(path, e.target.value)}>
                     {options.map((o: any) => <option key={o.value} value={o.value}>{o.label}</option>)}
                 </select>
-                <button type="button" className="icon-btn" aria-label={`Actions for ${label}`} aria-haspopup="menu"
+                <ActionMenuButton aria-label={`Actions for ${label}`}
                     onClick={event => {
                         event.stopPropagation();
                         onMenu(rowPoint(event.currentTarget), path);
-                    }}>⋯</button>
+                    }} />
                 </div>
             </td>
         </tr>

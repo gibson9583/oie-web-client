@@ -53,6 +53,49 @@ test('it reaches every grid, not just the dashboard', async ({ page }) => {
     await expect.poll(() => rowHeight(page)).toBeLessThan(normal);
 });
 
+test('compact row and column menus keep their full click targets beside the resize handle', async ({ page }) => {
+    await page.goto('/channels');
+    const row = page.getByRole('row').filter({ hasText: 'Demo Started' });
+    await expect(row).toBeVisible();
+    await page.evaluate(() => { document.documentElement.dataset.tableDensity = 'compact'; });
+    const header = page.getByRole('columnheader', { name: 'Status', exact: true });
+    for (const [parent, name] of [[header, 'Column actions for Status'], [row, 'Row actions']] as const) {
+        await parent.hover();
+        const button = parent.getByRole('button', { name, exact: true });
+        await expect(button).toHaveCSS('opacity', '1');
+        // A clipped button or an overlapping resize handle can still report a full-size box.
+        const usable = await button.evaluate(el => {
+            const { left, top, width, height } = el.getBoundingClientRect();
+            const x = left + width / 2, y = top + height / 2;
+            return Math.round(width) >= 24 && Math.round(height) >= 24 &&
+                [[x - 11, y], [x + 11, y], [x, y - 11], [x, y + 11]]
+                    .every(([px, py]) => el.contains(document.elementFromPoint(px, py)));
+        });
+        expect(usable, name).toBe(true);
+        await button.click();
+        await expect(page.getByRole('menu')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('menu')).toBeHidden();
+    }
+});
+
+test('the narrowest Status column still lets a user expand a group beside its menu', async ({ page }) => {
+    await page.goto('/channels');
+    const channel = page.getByText('Demo Started', { exact: true });
+    await expect(channel).toBeVisible();
+    const header = page.getByRole('columnheader', { name: 'Status', exact: true });
+    const handle = header.locator('.col-resize');
+    await handle.dragTo(header, { targetPosition: { x: 1, y: 10 } });
+    await expect(header).toHaveCSS('width', '40px');
+    const group = page.locator('tr.group-row').first();
+    await group.locator('.twisty').click();
+    await expect(channel).toBeHidden();
+    await group.locator('.twisty').click();
+    await expect(channel).toBeVisible();
+    await group.getByRole('button', { name: 'Row actions' }).click();
+    await expect(page.getByRole('menu')).toBeVisible();
+});
+
 test('the preference is on the Administrator tab and applies on save', async ({ page }) => {
     await page.goto('/settings?tab=administrator');
     const select = page.locator('.panel', { hasText: 'User Preferences' })

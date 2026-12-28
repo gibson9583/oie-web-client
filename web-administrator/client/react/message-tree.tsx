@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { DragEvent, HTMLAttributes, MouseEvent, ReactNode } from 'react';
 import { contextMenu } from '@oie/web-ui';
-import { Icon } from './bridges.jsx';
+import { ActionMenuButton, Icon } from './bridges.jsx';
 import { branchKeys, rowText } from './message-tree-model.js';
 import type { MessageTreeRow } from './message-tree-model.js';
 import { TreeTable } from './tree-table.jsx';
@@ -103,14 +103,14 @@ export function MessageTree({ rows, initialCollapsed, rootLabel, rootProps, quer
                 <span className="mt-value">
                     <span className={'mt-text' + (row.count ? ' mt-count' : row.joined ? ' mt-joined' : '')}
                         title={row.count ? undefined : row.value ?? undefined}>{valueText(row)}</span>
-                    {(editor || row.children.length > 0) && <button type="button" className="mt-more"
+                    {(editor || row.children.length > 0) && <ActionMenuButton className="mt-more"
                         aria-label={`Actions for ${row.field}`} title="Actions"
                         onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); }}
                         onClick={event => {
                             event.stopPropagation();
                             const rect = event.currentTarget.getBoundingClientRect();
                             showMenu(rect.left, rect.bottom + 2, row);
-                        }}>⋯</button>}
+                        }} />}
                 </span>
             )
         }
@@ -123,11 +123,11 @@ export function MessageTree({ rows, initialCollapsed, rootLabel, rootProps, quer
                 event.preventDefault();
                 showMenu(event.clientX, event.clientY);
             }}>{rootLabel}</span>
-            {editor && <button type="button" className="icon-btn" aria-label="Message root actions" aria-haspopup="menu"
+            {editor && <ActionMenuButton aria-label="Message root actions"
                 onClick={event => {
                     const rect = event.currentTarget.getBoundingClientRect();
                     showMenu(rect.left, rect.bottom + 2);
-                }}>⋯</button>}
+                }} />}
             <button type="button" className="icon-btn" title="Expand All" aria-label="Expand all"
                 onClick={() => setBranches(allBranches, true)}><Icon name="plus" size={14} /></button>
             <button type="button" className="icon-btn" title="Collapse All" aria-label="Collapse all"

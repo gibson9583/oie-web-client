@@ -62,7 +62,7 @@ import { PluginSlot } from '../plugin-slot.jsx';
 import { ErrorBoundary } from '../error-boundary.jsx';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
 import { RailPane, TaskButton, SegPill } from '../ui.jsx';
-import { Icon } from '../bridges.jsx';
+import { ActionMenuButton, Icon } from '../bridges.jsx';
 import * as router from '../../core/router.js';
 import { calendarRange, DateRangeFields, emptyDateRange } from '../date-time-field.jsx';
 import { on, scopedKey } from '../../core/store.js';
@@ -900,7 +900,8 @@ function ResultsTable({
     const lastKey = cols.length ? cols[cols.length - 1].key : null;
     // Min width so the table scrolls (rather than crushing columns) when the fixed
     // widths exceed the viewport; the auto last column keeps an 80px floor.
-    const minWidth = 54 + cols.reduce((sum: any, c: any) => sum + (c.key === lastKey ? 80 : mgr.width(c.key)), 0);
+    const actionWidth = 68; // Twisty, compare marker and row menu.
+    const minWidth = actionWidth + cols.reduce((sum: any, c: any) => sum + (c.key === lastKey ? 80 : mgr.width(c.key)), 0);
 
     /* ---- resize drag (live width via the <col> ref; commit on mouseup) ---- */
     const startResize = (e: any, key: any) => {
@@ -965,7 +966,7 @@ function ResultsTable({
                         aria-label={allExpanded ? 'Collapse all messages' : 'Expand all messages'}
                         disabled={!visible.some(row => row.expanded != null)}
                         onClick={onToggleAll}>{allExpanded ? '▾' : '▸'}</button>
-                    <button type="button" className="tree-column-actions" aria-label="Message columns" aria-haspopup="menu"
+                    <ActionMenuButton className="tree-column-actions" aria-label="Message columns"
                         onClick={e => onColumnMenu(rowPoint(e.currentTarget))} />
                 </th>
                 {cols.map((c: any, i: any) => (
@@ -989,8 +990,8 @@ function ResultsTable({
                         onDragLeave={(e: any) => e.currentTarget.classList.remove('col-drop')}
                         onDrop={(e: any) => onColDrop(e, c.key)}>
                         {c.label}{sortKey === c.key ? (sortDir > 0 ? ' ▲' : ' ▼') : ''}
-                        <button type="button" className="tree-column-actions" tabIndex={-1} aria-label={`Column actions for ${c.label}`}
-                            aria-haspopup="menu" onClick={e => {
+                        <ActionMenuButton className="tree-column-actions" tabIndex={-1} aria-label={`Column actions for ${c.label}`}
+                            onClick={e => {
                                 e.stopPropagation();
                                 showColumnMenu(rowPoint(e.currentTarget), c.key, i);
                             }} />
@@ -1009,7 +1010,7 @@ function ResultsTable({
 
     const colgroup = (
         <colgroup>
-            <col style={{ width: '54px' }} />
+            <col style={{ width: actionWidth }} />
             {cols.map((c: any) => (
                 <col key={c.key}
                     ref={(el: any) => { colRefs.current[c.key] = el; }}
@@ -1068,7 +1069,7 @@ function ResultsTable({
                                             e.stopPropagation();
                                             onToggleRow(String(m.messageId));
                                         }}>{expanded == null ? '' : expanded ? '▾' : '▸'}</span>}
-                                    <button type="button" className="tree-row-actions" tabIndex={-1} aria-haspopup="menu"
+                                    <ActionMenuButton className="tree-row-actions" tabIndex={-1}
                                         aria-label={`Actions for message ${m.messageId}, connector ${metaDataId}`}
                                         onDoubleClick={e => e.stopPropagation()}
                                         onClick={e => {

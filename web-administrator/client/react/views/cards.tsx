@@ -13,7 +13,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import api, { statePip, stateLabel } from '@oie/web-api';
 import * as RadioGroup from '@radix-ui/react-radio-group';
 import { toast, confirmDialog, contextMenu } from '@oie/web-ui';
-import { Icon } from '../bridges.jsx';
+import { ActionMenuButton, Icon } from '../bridges.jsx';
 import { ViewTasks } from '../mount.jsx';
 import { useDeployedStatuses, useChannelGroups, useChannelTags } from '../queries.js';
 import { RailPane, TaskButton } from '../ui.jsx';
@@ -91,11 +91,11 @@ function ChannelCard({ status, tags, selected, onSelect, onOpen, onMenu, lifetim
                         <div className="font-medium truncate" title={status.name}>{status.name}</div>
                         <div className="text-[10px] text-text-faint">{stateLabel(status.state)}</div>
                     </div>
-                    <button type="button" tabIndex={-1} className="icon-btn card-actions" aria-label="Card actions"
-                        aria-haspopup="menu" onClick={event => {
+                    <ActionMenuButton tabIndex={-1} className="card-actions" aria-label="Card actions"
+                        onClick={event => {
                             event.stopPropagation();
                             onMenu(status, { ...rowPoint(event.currentTarget), preventDefault() {} });
-                        }}>⋯</button>
+                        }} />
                 </div>
                 <div className="px-3 h-[16px] overflow-hidden flex gap-1">
                     {tags.map((t: any, i: any) => <span key={i} className="tag !py-0 !text-[9px]" style={{ background: tagRgb(t, 0.26) }}>{t.name}</span>)}

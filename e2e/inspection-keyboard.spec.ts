@@ -314,6 +314,22 @@ test('message results follow displayed connector order, collapse, menu and colum
     expect(writes).toEqual([]);
 });
 
+test.describe('Message menus on touch screens', () => {
+    test.use({ hasTouch: true });
+
+    test('the sticky column menu stays above row actions after scrolling', async ({ page }) => {
+        await browse(page);
+        await page.setViewportSize({ width: 1010, height: 585 });
+        const table = page.getByRole('table', { name: 'Messages and connectors' });
+        await table.evaluate(el => {
+            el.parentElement!.scrollTop = el.querySelector('tbody tr')!.getBoundingClientRect().height;
+        });
+        const columns = table.getByRole('button', { name: 'Message columns' });
+        await columns.tap();
+        await expect(page.getByRole('menuitem', { name: 'Restore Default' })).toBeVisible();
+    });
+});
+
 test('advanced Source filter stays staged until submission and mapping values open and close by keyboard', async ({ page }) => {
     const { queries, writes } = await browse(page);
     await command(page, 'Focus filters');
