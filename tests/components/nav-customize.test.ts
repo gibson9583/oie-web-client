@@ -4,6 +4,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { disposeApp, mountApp } from './app.jsx';
 import { press, visibleField } from './editor-controls.js';
 import { bundled, path, show, visible } from './admin-actions.js';
+import { labels, open, search } from './palette-actions.js';
 
 async function dashboard(fixtures = {}) {
     await mountApp('/dashboard', { plugins: bundled, fixtures });
@@ -81,10 +82,30 @@ test('the palette can start compact Customize and moving focus outside keeps the
 test('the Other actions are ordinary entries now, and still run', async () => {
     await dashboard();
     const other = screen.getByText('Other', { selector: '.rail-nav .pane-title' }).closest('.rail-pane')!;
-    expect(other.querySelectorAll('[data-nav-item]')).toHaveLength(4);
+    expect(Array.from(other.querySelectorAll<HTMLElement>('[data-nav-item]'), el => el.dataset.navItem))
+        .toEqual(['rest-api', 'keyboard-help', 'about', 'homepage', 'report-issue']);
     expect(other.querySelector('.rail-action-mark')).toBeNull();
     await press(other.querySelector('[data-nav-item="about"]')!);
     visible(await screen.findByRole('dialog'));
+});
+
+test('Keyboard Shortcuts stays available as a single palette command when hidden in the rail', async () => {
+    await dashboard();
+    const help = await visibleField<HTMLButtonElement>('.rail [data-nav-item="keyboard-help"]');
+    expect(help.getAttribute('aria-label')).toBe('Keyboard Shortcuts');
+    expect(document.querySelector('.topbar [aria-label="Keyboard shortcuts" i]')).toBeNull();
+    const gear = await visibleField('#rail-customize');
+    await press(gear);
+    await press(help.closest('.rail-row')!.querySelector('.rail-eye')!);
+    await press(gear);
+    expect(document.querySelector('.rail [data-nav-item="keyboard-help"]')).toBeNull();
+    await open();
+    for (const prefix of ['', '/', '>']) {
+        search(prefix + 'Keyboard Shortcuts');
+        expect(labels()).toEqual(['Keyboard Shortcuts']);
+    }
+    await press(await visibleField('.cmdk-opt'));
+    visible(await screen.findByRole('dialog', { name: 'Keyboard Shortcuts' }));
 });
 
 test('hiding an item removes it from the rail but not its route', async () => {

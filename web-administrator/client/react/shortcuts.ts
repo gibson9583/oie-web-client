@@ -114,34 +114,80 @@ function helpEnabled() {
 }
 
 const bindings = {
-    palette: { keys: 'Ctrl/Cmd+K', label: 'Command palette', key: 'k', scope: 'Outside code editors' },
-    save: { keys: 'Ctrl/Cmd+S', label: 'Save changes', key: 's', scope: 'Active editor with Save available' },
-    search: { keys: 'Ctrl/Cmd+Enter', label: 'Run search', key: 'enter', scope: 'Messages and Events filters' },
-    regions: { keys: 'F6 / Shift+F6', label: 'Next or previous region', key: 'F6', scope: 'Use Focus commands in the palette if reserved' },
-    help: { keys: '?', label: 'Keyboard shortcuts', key: '?', scope: 'Outside text fields and editors' }
+    palette: { keys: 'Ctrl+K / Cmd+K', label: 'Command palette', key: 'k', scope: 'Outside code editors' },
+    save: { keys: 'Ctrl+S / Cmd+S', label: 'Save changes', key: 's', scope: 'When Save is available in the active editor' },
+    search: { keys: 'Ctrl+Enter / Cmd+Enter', label: 'Run search', key: 'enter', scope: 'In Messages and Events filters' },
+    regions: { keys: 'F6 / Shift+F6', label: 'Next or previous region', key: 'F6', scope: 'If F6 is reserved, search the command palette for “Focus”.' },
+    help: { key: '?', scope: 'Outside text fields and editors' }
 };
 
-export function showShortcuts() {
-    const toggle = h('input', { type: 'checkbox', checked: helpEnabled(), onChange: (e: Event) => {
+export const keyboardHelp = { id: 'keyboard-help', label: 'Keyboard Shortcuts', icon: 'keyboard', action: showShortcuts };
+
+function shortcutGroup(label: string, ...rows: HTMLElement[]) {
+    return h('tbody', h('tr.group-row', h('th', { scope: 'rowgroup', colspan: 2 }, label)), rows);
+}
+
+const keyNames: Record<string, string> = {
+    '?': 'Question mark', '↑': 'Up arrow', '↓': 'Down arrow', '←': 'Left arrow', '→': 'Right arrow',
+    Ctrl: 'Control', Cmd: 'Command'
+};
+
+function shortcutRow(action: string, keys: string, note?: string, status?: HTMLElement) {
+    const chords = keys.split(' / ').map(chord => chord.split('+'));
+    const spoken = chords.map(chord => chord.map(key => keyNames[key] ?? key).join(' plus ')).join(' or ');
+    const caps = chords.map((chord, index) => [
+        index ? ' / ' : '',
+        h('span.shortcut-chord', chord.map((key, i) => [i ? '+' : '', h('kbd', key)]))
+    ]);
+    return h('tr',
+        h('td', action, note && h('span.shortcut-note', note)),
+        h('td', h('span.sr-only', spoken), h('span', { 'aria-hidden': 'true' }, caps), status));
+}
+
+function showShortcuts() {
+    const enabled = helpEnabled();
+    const disabled = h('span.shortcut-note', { hidden: enabled }, 'Disabled');
+    const toggle = h('input', { type: 'checkbox', checked: enabled, onChange: (e: Event) => {
         const key = scopedKey('keyboard-help-off');
         const enabled = (e.target as HTMLInputElement).checked;
+        disabled.hidden = enabled;
         try {
             localStorage.setItem(key, enabled ? '0' : '1');
             temporaryHelp = undefined;
         } catch { temporaryHelp = { key, enabled }; }
     } });
+    const table = h('table.dt', { 'aria-label': keyboardHelp.label },
+        h('thead', h('tr', h('th', { scope: 'col' }, 'Action'), h('th', { scope: 'col' }, 'Keyboard Shortcut'))),
+        shortcutGroup('General',
+            ...[bindings.palette, bindings.save, bindings.search].map(info => shortcutRow(info.label, info.keys, info.scope)),
+            shortcutRow(keyboardHelp.label, bindings.help.key, bindings.help.scope, disabled),
+            shortcutRow('Close the current menu or dialog', 'Escape')),
+        shortcutGroup('Navigation',
+            shortcutRow(bindings.regions.label, bindings.regions.keys, bindings.regions.scope),
+            shortcutRow('Next or previous control', 'Tab / Shift+Tab', 'In Safari on macOS, try Option+Tab.'),
+            shortcutRow('Switch tabs', '← / →'),
+            shortcutRow('Move an item or group while customizing navigation', 'Alt+↑ / Alt+↓')),
+        shortcutGroup('Tables and Lists',
+            shortcutRow('Move one row', '↑ / ↓', 'Messages and Events show one record at a time.'),
+            shortcutRow('Go to the first or last row', 'Home / End'),
+            shortcutRow('Move one screen', 'Page Up / Page Down'),
+            shortcutRow('Expand a branch or move to its first child', '→'),
+            shortcutRow('Collapse a branch or move to its parent', '←'),
+            shortcutRow('Select or toggle a row', 'Space'),
+            shortcutRow('Extend a selection', 'Shift+↑ / Shift+↓', 'In lists that allow multiple selections'),
+            shortcutRow('Open or select a row', 'Enter', 'In Messages and Events, inspect the focused record.'),
+            shortcutRow('Enter row controls', 'F2'),
+            shortcutRow('Return to the row', 'Escape'),
+            shortcutRow('Open row or column actions', 'Shift+F10 / Menu', 'You can also use the actions button.')),
+        shortcutGroup('Code Editors',
+            shortcutRow('Toggle Tab navigation', 'Ctrl+M'),
+            shortcutRow('Toggle Tab navigation on macOS', 'Ctrl+Shift+M'),
+            shortcutRow('Leave the editor after enabling Tab navigation', 'Tab / Shift+Tab', 'Read-only and diff panes allow Tab directly.')));
     modal({
-        title: bindings.help.label,
-        body: h('div.keyboard-help',
-            ...Object.values(bindings).map(info => h('p', h('kbd', info.keys), h('strong', info.label), ' — ', info.scope)),
-            h('p', h('kbd', 'Tab / Shift+Tab'), 'Enter or leave controls. On macOS Safari try Option+Tab.'),
-            h('p', h('kbd', '↑ ↓ Home End Page ↑ ↓'), 'Move through displayed rows. In Messages and Events, inspect one at a time. Enter returns to single inspection.'),
-            h('p', h('kbd', '← →'), 'Open or close a branch, move to parent or child, or switch tabs.'),
-            h('p', h('kbd', 'Space / Shift+↑ ↓'), 'Select or toggle. Extend a range in lists that allow multiple selections.'),
-            h('p', h('kbd', 'Enter / F2'), 'Open or select a row. F2 enters row controls. Escape returns to the row or closes one layer.'),
-            h('p', h('kbd', 'Shift+F10'), 'Open row or column actions. The Menu key and the actions button also work.'),
-            h('p', h('kbd', 'Ctrl+M'), 'Toggle Tab navigation in code editors (Ctrl+Shift+M on macOS), then Tab out. Read-only and diff panes allow Tab directly.'),
-            h('p', h('kbd', 'Alt+↑ ↓'), 'Move an item or group while customizing navigation.'),
+        title: keyboardHelp.label,
+        size: 'modal-shortcuts',
+        body: h('div.keyboard-help.oie-tablecard',
+            h('div.dt-wrap', { tabindex: 0, role: 'region', 'aria-label': 'Shortcut list' }, table),
             h('label.check', toggle, 'Use ? to open keyboard shortcuts')),
         buttons: [{ label: 'Close', primary: true }]
     });
@@ -153,7 +199,7 @@ export function keyboardCommands(): Command[] {
     const section = 'Keyboard';
     const actions: Action[] = ['save', 'search'];
     return [
-        { id: 'keyboard-help', section, label: bindings.help.label, hint: bindings.help.keys, run: showShortcuts },
+        { ...keyboardHelp, section, hint: helpEnabled() ? bindings.help.key : undefined, run: keyboardHelp.action },
         ...order.map(name => ({
             id: 'focus-' + name, label: 'Focus ' + regions[name], section,
             hint: bindings.regions.keys, visible: () => !!region(name), run: () => focusRegion(name)

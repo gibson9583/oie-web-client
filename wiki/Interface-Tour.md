@@ -13,10 +13,10 @@ The navigation and task panes can be collapsed. **Customize** changes visible
 navigation items and ordering without changing authorization.
 
 The account menu provides Change Password and session actions. The **Other**
-section opens the engine REST API documentation, About/build information,
-project homepage, and issue-reporting link. About is the quickest way to record
-the client version, commit, build date, deployment mode, and engine version when
-reporting a problem.
+section opens the engine REST API documentation, Keyboard Shortcuts, About,
+the project homepage, and the issue-reporting link. About is the quickest way
+to record the client version, commit, build date, deployment mode, and engine
+version when reporting a problem.
 
 ## Command palette
 
@@ -32,8 +32,9 @@ Useful search prefixes:
 - `#` limits results to channels.
 - `>` limits results to commands.
 
-The palette uses the same registry and task checks as the navigation rail; it
-does not bypass hidden or unauthorized actions.
+The palette uses the same registry and permission checks as the navigation
+rail. Hiding **Keyboard Shortcuts** with **Customize** leaves the command
+available in the palette.
 
 ## Selection-driven tasks
 
@@ -48,9 +49,11 @@ page, **Skip to main content** moves past the navigation. If Safari skips
 buttons or links on macOS, try **Option+Tab** or enable full keyboard
 navigation in the browser. Compact windows have a navigation toggle.
 
-Choose **Keyboard shortcuts** in the title bar to review the keys at any
-time. Clear **Use ? to open keyboard shortcuts** there to disable the
-single-character shortcut. You can still type a question mark in a text field.
+Choose **Other → Keyboard Shortcuts** in the navigation rail or press **?**
+outside a text field or editor. Each row pairs an action with its keys.
+Clear **Use ? to open keyboard shortcuts** to turn off the single-key shortcut.
+You can still open the dialog from the rail or search for **Keyboard Shortcuts**
+in the command palette.
 
 | To do this | Use |
 | --- | --- |

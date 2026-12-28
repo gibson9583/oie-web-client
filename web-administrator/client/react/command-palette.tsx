@@ -34,7 +34,7 @@ import * as router from '../core/router.js';
 import { queryClient } from './queries.js';
 import { Icon, useStoreKey } from './bridges.jsx';
 import { canBrowseTemplates, channelPaletteEntries, contextSuggestions, entryAllowed, templatePaletteEntries } from '../core/command-suggestions.js';
-import { composing, keyboardCommands, paletteAccess, useShellKeys } from './shortcuts.js';
+import { composing, keyboardCommands, keyboardHelp, paletteAccess, useShellKeys } from './shortcuts.js';
 import { useCurrentPaletteContext } from './palette-context.js';
 
 /* Enough that scoping to a kind (`/` for views) lists all of them rather than
@@ -80,6 +80,8 @@ function permitted(entry: any) {
 
 function viewEntries() {
     return platform.navItems()
+        // Help already has a command with a shortcut hint and a persistent recent ID.
+        .filter(item => item.action !== keyboardHelp.action)
         .map((item: any) => ({
             kind: 'view', id: 'view:' + item.id, label: item.label, icon: item.icon || 'chevR',
             group: 'Views', hint: item.path || '', path: item.path, run: item.action,
@@ -87,6 +89,10 @@ function viewEntries() {
             allowed: () => !item.visible || item.visible()
         }))
         .filter(permitted);
+}
+
+function inScope(entry: any, kind: string) {
+    return entry.kind === kind || (kind === 'view' && entry.run === keyboardHelp.action);
 }
 
 function commandEntries() {
@@ -275,7 +281,7 @@ export function CommandPalette({ ready }: { ready: boolean }) {
     const results = useMemo(() => {
         const scope = (SCOPES as any)[query[0]];
         const needle = (scope ? query.slice(1) : query).trim();
-        const pool = scope ? entries.filter((e: any) => e.kind === scope.kind) : entries;
+        const pool = scope ? entries.filter(e => inScope(e, scope.kind)) : entries;
 
         if (!needle) {
             if (scope) return pool.slice(0, MAX_RESULTS);
@@ -286,7 +292,7 @@ export function CommandPalette({ ready }: { ready: boolean }) {
                 .map((e: any) => ({ ...e, group: 'Recent' }));
             // Recents keep their own section even when a destination is also
             // suggested. Suggestions never overwrite the user's history.
-            return [...suggested, ...(found.length ? found : pool.filter((e: any) => e.kind === 'view').slice(0, MAX_RESULTS - suggested.length))];
+            return [...suggested, ...(found.length ? found : pool.filter(e => inScope(e, 'view')).slice(0, MAX_RESULTS - suggested.length))];
         }
         return pool
             .map((e: any) => {

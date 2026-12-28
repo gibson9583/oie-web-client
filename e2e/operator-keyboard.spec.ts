@@ -183,10 +183,11 @@ test('help preference, skip, region cycle and native text editing', async ({ pag
     await page.goto('/');
     await expect(page.locator('main')).toBeFocused({ timeout: 15000 });
     await page.keyboard.press('?');
-    const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+    const dialog = page.getByRole('dialog', { name: 'Keyboard Shortcuts' });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole('checkbox')).toBeFocused();
     await page.keyboard.press('Space');
+    await expect(dialog.getByText('Disabled', { exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     await page.keyboard.press('?');
@@ -202,9 +203,10 @@ test('help preference, skip, region cycle and native text editing', async ({ pag
     await expect(page.locator('.view-tasks :focus')).toHaveCount(1);
     await page.keyboard.press('Shift+F6');
     await expect(page.locator('.rail :focus')).toHaveCount(1);
-    await command(page, 'Keyboard shortcuts');
+    await command(page, 'Keyboard Shortcuts');
     await expect(dialog.getByRole('checkbox')).not.toBeChecked();
     await page.keyboard.press('Space');
+    await expect(dialog.getByText('Disabled', { exact: true })).toBeHidden();
     await page.keyboard.press('Escape');
     await command(page, '/Channels');
     const filter = page.locator('#channels-filter');
@@ -214,6 +216,37 @@ test('help preference, skip, region cycle and native text editing', async ({ pag
     await page.keyboard.type('c');
     await expect(filter).toHaveValue('a?c');
     await expect(dialog).toHaveCount(0);
+});
+
+test('open Keyboard Shortcuts in the compact drawer, scroll the table and return to the opener', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await mockEngine(page);
+    await page.goto('/');
+    await expect(page.getByText('Demo Started', { exact: true }).first()).toBeVisible();
+    await command(page, 'Focus navigation');
+    const toggle = page.locator('.rail-toggle');
+    await expect(toggle).toBeFocused();
+    await page.keyboard.press('Enter');
+    const help = page.getByRole('button', { name: 'Keyboard Shortcuts' });
+    await tabTo(page, help);
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Keyboard Shortcuts' });
+    await expect(dialog.getByRole('checkbox', { name: 'Use ? to open keyboard shortcuts' })).toBeFocused();
+    const table = dialog.getByRole('table');
+    await expect(table.getByRole('columnheader')).toHaveText(['Action', 'Keyboard Shortcut']);
+    await expect(table.locator('th[scope="rowgroup"]')).toHaveText(['General', 'Navigation', 'Tables and Lists', 'Code Editors']);
+    await expect(table.getByRole('cell', { name: 'Shift plus Up arrow or Shift plus Down arrow' })).toBeVisible();
+    const scroll = dialog.getByRole('region', { name: 'Shortcut list' });
+    expect(await scroll.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.setViewportSize({ width: 667, height: 320 });
+    await expect(table.getByRole('row', { name: /Command palette/ })).toBeInViewport({ ratio: 0.99 });
+    await tabTo(page, scroll, true);
+    await page.keyboard.press('PageDown');
+    await expect.poll(() => scroll.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    await page.keyboard.press('Escape');
+    await expect(help).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(toggle).toBeFocused();
 });
 
 test('focus stays visible and distinct from selection in compact light and dark views', async ({ page, browserName }) => {

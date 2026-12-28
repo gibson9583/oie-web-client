@@ -20,6 +20,7 @@ const P = {
     // A document with a code chevron — the REST API reference. Literal "API"
     // lettering was the ask, but type is unreadable at the 14-16px these render at.
     apiDoc: 'M6 3h8l4 4v14H6zM14 3v4h4M10.5 13 9 15l1.5 2M13.5 13 15 15l-1.5 2',
+    keyboard: 'M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M8 15h8',
     code: 'M8 7l-5 5 5 5M16 7l5 5-5 5M13 4l-2 16',
     scripts: 'M7 3h10l4 4v14H7zM17 3v4h4M10 12h6M10 16h6',
     play: 'M7 4l13 8-13 8z',

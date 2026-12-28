@@ -79,7 +79,8 @@ and [Messages](../wiki/Messages.md#inspect-consecutive-messages-with-the-keyboar
 
 - [Login with keyboard focus on the password field](../wiki/images/keyboard-navigation/login.png)
 - [Skip to main content before the navigation rail](../wiki/images/keyboard-navigation/skip-navigation.png)
-- [Keyboard shortcuts and the preference for the question mark key](../wiki/images/keyboard-navigation/keyboard-help.png)
+- [Keyboard Shortcuts under Other in the navigation rail](../wiki/images/keyboard-navigation/keyboard-help-nav.png)
+- [Keyboard Shortcuts dialog with grouped actions and the question mark preference](../wiki/images/keyboard-navigation/keyboard-help.png)
 - [Command palette destinations for the five visible regions](../wiki/images/keyboard-navigation/region-commands.png)
 - [Move a navigation group using its actions menu](../wiki/images/keyboard-navigation/customize-navigation.png)
 

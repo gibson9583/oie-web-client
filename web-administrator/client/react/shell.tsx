@@ -33,7 +33,7 @@ import { registerLoginAuthenticators } from './login-authenticators.js';
 import { hasUnsavedWork } from '../core/unsaved.js';
 import { purgeChannelDrafts } from '../core/channel-draft.js';
 import { queryClient } from './queries';
-import { guardActivation, showShortcuts } from './shortcuts.js';
+import { guardActivation, keyboardHelp } from './shortcuts.js';
 import { closeContextMenu } from '../core/ui.js';
 import { resetPaneCollapsed } from './ui';
 import { disposeDetachedMonaco } from '../core/monaco.js';
@@ -287,17 +287,18 @@ async function guardRetainedDrafts(ctx: any): Promise<boolean | string | void> {
  * item and simply carry an `action` instead of a `path`. That also makes rail
  * ACTIONS a thing a plugin can contribute, not just views.
  *
- * `rbac: 'other'` keeps Swing's pane key: these are gated as the "other" group,
- * while views are gated as "view".
+ * Swing actions keep their 'other' task group. Keyboard help is local to the
+ * web client and always available, even to users without any of those tasks.
  */
 const OTHER_ACTIONS = [
     { id: 'rest-api', label: 'View REST API', icon: 'apiDoc', section: 'Other', order: 0,
         task: 'goToUserAPI', rbac: 'other', action: () => openApiDocs() },
-    { id: 'about', label: 'About', icon: 'info', section: 'Other', order: 1,
+    { ...keyboardHelp, section: 'Other', order: 1 },
+    { id: 'about', label: 'About', icon: 'info', section: 'Other', order: 2,
         task: 'goToAbout', rbac: 'other', action: () => showAbout() },
-    { id: 'homepage', label: 'Visit homepage', icon: 'globe', section: 'Other', order: 2,
+    { id: 'homepage', label: 'Visit homepage', icon: 'globe', section: 'Other', order: 3,
         task: 'goToMirth', rbac: 'other', action: () => window.open(HOMEPAGE_URL, '_blank') },
-    { id: 'report-issue', label: 'Report issue', icon: 'bug', section: 'Other', order: 3,
+    { id: 'report-issue', label: 'Report issue', icon: 'bug', section: 'Other', order: 4,
         task: 'doReportIssue', rbac: 'other', action: () => window.open(ISSUES_URL, '_blank') }
     /* Logout is deliberately NOT here. It is chrome, like the customize control:
        both must stay exactly where they are, so neither is hideable, renameable or
@@ -535,8 +536,6 @@ function TopBar({ user, onLogout, serverInfo, ready }: any) {
             <button className="icon-btn" title="Toggle light/dark mode" onClick={toggle}>
                 <Icon name={theme === 'light' ? 'moon' : 'sun'} />
             </button>
-            <button type="button" className="icon-btn" title="Keyboard shortcuts" aria-label="Keyboard shortcuts"
-                onClick={showShortcuts}>?</button>
             <UserMenu user={user} onLogout={onLogout} ready={ready} />
         </header>
     );

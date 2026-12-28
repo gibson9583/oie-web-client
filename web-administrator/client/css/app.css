@@ -1362,7 +1362,7 @@ input[type=checkbox]:focus-visible, input[type=radio]:focus-visible {
 }
 .cmdk-foot span { display: inline-flex; align-items: center; gap: 4px; }
 .cmdk-foot .cmdk-grammar { margin-left: auto; gap: 4px; }
-.cmdk-foot kbd {
+.cmdk-foot kbd, .keyboard-help kbd {
     padding: 1px 4px;
     background: var(--bg2);
     border: 1px solid var(--line-strong);
@@ -3709,9 +3709,48 @@ textarea:focus, select:focus {
     background: var(--bg2); color: var(--text); padding: 8px 12px; border-radius: 5px;
 }
 .skip-main:focus { transform: none; }
-.keyboard-help { display: grid; gap: 10px; max-width: 55ch; }
-.keyboard-help p { margin: 0; line-height: 1.5; }
-.keyboard-help kbd { margin-inline-end: 8px; font-weight: 650; color: var(--accent); }
+/* Only the table scrolls, so focusing the checkbox never hides the first rows. */
+.modal.modal-shortcuts { width: min(640px, calc(100vw - 40px)); }
+.modal-shortcuts .modal-body, .keyboard-help { display: flex; flex-direction: column; min-height: 0; }
+.keyboard-help { gap: 12px; }
+.keyboard-help .check { align-self: flex-start; flex: none; }
+.keyboard-help table.dt { table-layout: fixed; }
+.keyboard-help table.dt :is(th, td) { white-space: normal; overflow-wrap: anywhere; }
+.keyboard-help thead th:first-child { width: 58%; }
+.keyboard-help .group-row th {
+    position: static;
+    padding-block: var(--row-pad-y);
+    font-size: inherit;
+    font-weight: 600;
+    letter-spacing: normal;
+    text-transform: none;
+    color: var(--text);
+    background: color-mix(in srgb, var(--text) 4%, transparent);
+    border-color: var(--line);
+}
+.keyboard-help .shortcut-note:not([hidden]) { display: block; color: var(--text-dim); font-size: 10.5px; }
+.keyboard-help .shortcut-chord {
+    display: inline-flex;
+    align-items: center;
+    vertical-align: middle;
+    gap: 2px;
+    max-width: 100%;
+    flex-wrap: wrap;
+    color: var(--text-dim);
+}
+.keyboard-help kbd { font-size: 10.5px; color: var(--text); background: var(--bg1); }
+@media (max-width: 480px) {
+    .modal-shortcuts .modal-body { padding: 10px; }
+    .keyboard-help table.dt :is(th, td) { padding-inline: 6px; }
+    .keyboard-help thead th:first-child { width: 50%; }
+}
+@media (max-height: 480px) {
+    .modal.modal-shortcuts { max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); }
+    .modal-shortcuts :is(.modal-header, .modal-foot) { padding-block: 6px; }
+    .modal-shortcuts .modal-body { padding-block: 8px; }
+    .keyboard-help { gap: 8px; }
+    .keyboard-help table.dt :is(th, td) { padding-block: min(3px, var(--row-pad-y)); }
+}
 :where(button, a, [tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .rail button:focus-visible, .topbar button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 :is(.dt,.msg-table) tbody tr, [role=option] { scroll-margin-block-start: 34px; }
