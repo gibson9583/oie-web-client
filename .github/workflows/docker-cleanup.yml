@@ -7,6 +7,7 @@ permissions:
 concurrency:
   group: docker-cleanup-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: false
+  queue: max
 env:
   IMAGE_NAME: ${{ vars.DOCKERHUB_IMAGE || 'gibson9583/oie-web-client' }}
 jobs:
