@@ -283,6 +283,9 @@ export function useShellKeys(togglePalette: () => void, cancelPending: () => voi
             }
             if (e.ctrlKey || e.metaKey || target.closest(editor)) return;
             if (e.key === bindings.regions.key) {
+                // Plugin dialogs can omit Radix's data-state and leave focus on the opener.
+                const dialogs = document.querySelectorAll<HTMLElement>('[role=dialog]:not([data-state]):not([aria-hidden=true])');
+                if ([...dialogs].some(visible)) return;
                 if (cycle(target, e.shiftKey)) e.preventDefault();
             } else if (e.key === bindings.help.key && !target.closest(typing) && helpEnabled()) {
                 e.preventDefault();

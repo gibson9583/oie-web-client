@@ -510,7 +510,7 @@ function ElementsGrid({ kind, isFilter, elements, selectedPath, typeOptions, can
    onChange() defaults during mount don't mark the channel dirty. The island
    remounts when the selected element or iterator context changes — never on
    ordinary rev bumps, so plugin state (Monaco etc.) survives grid edits. */
-function StepEditorPanel({ kind, isFilter, element, contextRevision, headerIndex, settlingRef, onChange, onRenameIteratorIndex, onReplaceElement, destinations }: any) {
+function StepEditorPanel({ kind, isFilter, element, contextRevision, headerIndex, settlingRef, onChange, onCodeEdit, onRenameIteratorIndex, onReplaceElement, destinations }: any) {
     const hostRef = useRef<any>(null);
     const def = element ? typeDefFor(isFilter, element.__type) : null;
     const hasComponent = !!(def && typeof def.component === 'function');
@@ -519,6 +519,22 @@ function StepEditorPanel({ kind, isFilter, element, contextRevision, headerIndex
         if (!element || !hasComponent) return undefined;
         const host = hostRef.current;
         if (!host) return undefined;
+        // Monaco edits and an auto-indented textarea Enter can bypass DOM input.
+        // Tabbing through an unchanged script or template preserves the last field.
+        const codeField = element.__type === ElementType.Xslt ? 'template'
+            : [ElementType.JavaScriptStep, ElementType.JavaScriptRule].includes(element.__type) ? 'script' : null;
+        let previousCode = codeField && element[codeField];
+        const changed = () => {
+            if (codeField && element[codeField] !== previousCode) {
+                previousCode = element[codeField];
+                const active = document.activeElement;
+                if (!settlingRef.current && active?.closest('.ce') && host.contains(active)) {
+                    onCodeEdit(active.closest('.monaco-editor') ?? active);
+                }
+            }
+            onChange();
+        };
+
         // Plugins may onChange() while mounting to persist defaults — suppress
         // dirty-marking so opening/selecting a step doesn't flag the channel
         // unsaved. React defers the island's flushSync render when this effect
@@ -531,7 +547,7 @@ function StepEditorPanel({ kind, isFilter, element, contextRevision, headerIndex
         try {
             teardown = mountReact(host,
                 <SettleGuard settlingRef={settlingRef}>
-                    <PluginSlot def={def} ctx={{ element, platform, onChange, onRenameIteratorIndex, destinations }} />
+                    <PluginSlot def={def} ctx={{ element, platform, onChange: changed, onRenameIteratorIndex, destinations }} />
                 </SettleGuard>);
         } catch (e: any) {
             settlingRef.current = false;
@@ -2345,6 +2361,7 @@ function EditorBody({ params, kindName, onTasksChange, apiRef, embedded }: any) 
                                     contextRevision={elementContextRevision}
                                     headerIndex={selectedPath?.join('-')}
                                     settlingRef={settlingRef}
+                                    onCodeEdit={destination.choose}
                                     onChange={() => commitRef.current()}
                                     onRenameIteratorIndex={updateIteratorIndex}
                                     onReplaceElement={(parsed: any) => {

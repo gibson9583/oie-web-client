@@ -3,6 +3,7 @@ import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
 import { command, tabTo } from './keyboard-helpers.js';
 import { channelWithSourceElement } from './step-rule-fixtures.js';
+import { iteratorFixture } from './iterator-fixtures.js';
 
 async function start(page: Page, overrides = {}) {
     await mockEngine(page, {
@@ -147,6 +148,97 @@ for (const fallback of [false, true]) {
         }
         await page.keyboard.press('Control+s');
         await expect.poll(() => saved).toEqual([token]);
+    });
+}
+
+for (const kind of ['transformer', 'filter']) {
+    test(`JavaScript ${kind} keyboard reference follows an edit from the row name into the script`, async ({ page }) => {
+        const rule = kind === 'filter';
+        const type = rule ? 'com.mirth.connect.plugins.javascriptrule.JavaScriptRule' : scriptType;
+        const { fixtures, path, writes, saved } = iteratorFixture([{
+            type, name: 'Original', script: '// Test', ...(rule ? { operator: 'NONE' } : {})
+        }], kind);
+        await mockEngine(page, fixtures);
+        await page.goto(path);
+        const surface = page.locator('.step-editor-fill .monaco-editor:visible');
+        await expect(surface).toBeVisible();
+        await command(page, 'Focus results');
+        await expect(page.locator('tr[data-path="0"]')).toBeFocused();
+        await page.keyboard.press('F2');
+        const label = rule ? 'Rule 0 name' : 'Step 0 name';
+        await tabTo(page, page.getByRole('textbox', { name: label, exact: true }));
+        await page.keyboard.press('ControlOrMeta+a');
+        await page.keyboard.type('out');
+        const input = await tabToEditor(page, surface);
+        await expect(page.getByText('Insert into ' + label, { exact: true })).toBeVisible();
+        if (rule) await page.keyboard.type('return ');
+        else await page.keyboard.press('Tab');
+        await expect(page.getByText('Insert into code editor', { exact: true })).toBeVisible();
+        await insertXmlReference(page);
+        await expect(input).toBeFocused();
+        await page.keyboard.press('Control+s');
+        await expect.poll(writes).toBe(1);
+        expect(saved()[type][0]).toMatchObject({
+            name: 'out', script: (rule ? 'return ' : '\t') + 'XmlUtil.toJson(xmlString)// Test'
+        });
+    });
+}
+
+for (const action of ['Monaco typing', 'Monaco Tab', 'Monaco new line', 'textarea Enter', 'Tab without editing']) {
+    test(`XSLT keyboard reference follows the last edited field after ${action}`, async ({ page }) => {
+        const fallback = action === 'textarea Enter';
+        if (fallback) await page.route('**/vendor/monaco/**', route => route.abort());
+        const type = 'com.mirth.connect.plugins.xsltstep.XsltStep';
+        const { fixtures, path, writes, saved } = iteratorFixture([{
+            type, name: 'Stylesheet', sourceXml: 'msg', resultVariable: 'original',
+            template: fallback ? '    ' : '', useCustomFactory: false, customFactory: '',
+        }]);
+        await mockEngine(page, fixtures);
+        await page.goto(path);
+        const result = page.getByRole('textbox', { name: 'Result Variable', exact: true });
+        const surface = page.locator(fallback ? '.step-editor-fill .ce-area' : '.step-editor-fill .monaco-editor:visible');
+        await expect(surface).toBeVisible();
+        await command(page, 'Focus results');
+        await tabTo(page, result);
+        await page.keyboard.press('ControlOrMeta+a');
+        await page.keyboard.type('out');
+        if (fallback) await tabTo(page, surface);
+        const input = fallback ? surface : await tabToEditor(page, surface);
+        await expect(page.getByText('Insert into Result Variable', { exact: true })).toBeVisible();
+
+        const token = 'XmlUtil.toJson(xmlString)';
+        const pass = action === 'Tab without editing';
+        let template = '';
+        if (action === 'Monaco typing') {
+            await page.keyboard.type('x');
+            template = 'x' + token;
+        } else if (action === 'Monaco Tab') {
+            await page.keyboard.press('Tab');
+            template = '\t' + token;
+        } else if (action === 'Monaco new line') {
+            const mac = await page.evaluate(() => navigator.userAgent.includes('Macintosh'));
+            await page.keyboard.press(mac ? 'Meta+Enter' : 'Control+Enter');
+            template = '\n' + token;
+        } else if (fallback) {
+            await page.keyboard.press('Enter');
+            await expect(input).toHaveValue(/\n    /);
+            template = await input.evaluate((area: HTMLTextAreaElement, text) =>
+                area.value.slice(0, area.selectionStart) + text + area.value.slice(area.selectionEnd), token);
+        }
+        if (!pass) await expect(page.getByText('Insert into code editor', { exact: true })).toBeVisible();
+        await insertXmlReference(page);
+        await expect(pass ? result : input).toBeFocused();
+        expect(writes()).toBe(0);
+        await page.keyboard.press('Control+s');
+        await expect.poll(writes).toBe(1);
+        const body = saved();
+        // CRLF in the Monaco model selects the channel's lossless XML save path.
+        const step = typeof body === 'string' ? await page.evaluate(({ body, type }) => {
+            const node = new DOMParser().parseFromString(body, 'application/xml').getElementsByTagName(type)[0];
+            return { resultVariable: node.querySelector('resultVariable')!.textContent, template: node.querySelector('template')!.textContent };
+        }, { body, type }) : body[type][0];
+        expect(step.resultVariable).toBe(pass ? 'out' + token : 'out');
+        expect(step.template.replace(/\r\n/g, '\n')).toBe(template);
     });
 }
 

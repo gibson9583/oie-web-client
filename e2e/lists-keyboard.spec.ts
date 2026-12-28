@@ -222,6 +222,43 @@ test('virtualized cards reach the last channel and restore it on return', async 
     await expect(row(page, '0998')).toBeInViewport();
 });
 
+for (const { selected, edge, move, blocked } of [
+    { selected: 'a', edge: 'c', move: 'End', blocked: 'Shift+ArrowDown' },
+    { selected: 'c', edge: 'a', move: 'Home', blocked: 'Shift+ArrowUp' }
+]) {
+    test(`dashboard cards keep the Stop target when ${blocked} cannot move focus`, async ({ page }) => {
+        await page.addInitScript(() => localStorage.setItem('webadmin-prefs:e2e-server-1:1', JSON.stringify({ dashboardView: 'cards' })));
+        const dashboardStatus = ['a', 'b', 'c'].map(channelId => ({ channelId, name: channelId.toUpperCase(), state: 'STARTED', statistics: {} }));
+        await mockEngine(page, {
+            'GET /channels/statuses': { list: { dashboardStatus } },
+            'GET /server/channelDependencies': { set: '' },
+            'POST /channels/_stop?returnErrors=true': ''
+        });
+        const writes = observeMutations(page);
+        await page.goto('/');
+        await expect(row(page, 'a')).toBeVisible();
+        await command(page, 'Focus results');
+        await expect(row(page, 'a')).toBeFocused();
+        if (selected === 'c') await page.keyboard.press('End');
+        await expect(row(page, selected)).toBeFocused();
+        await page.keyboard.press('Space');
+        await page.keyboard.press(move);
+        await expect(row(page, edge)).toBeFocused();
+        const selection = page.locator('[data-row-key][aria-selected=true]');
+        await expect(selection).toHaveAttribute('data-row-key', selected);
+        await page.keyboard.press(blocked);
+        await expect(row(page, edge)).toBeFocused();
+        await expect(selection).toHaveCount(1);
+        await expect(selection).toHaveAttribute('data-row-key', selected);
+        await command(page, 'Focus tasks');
+        await tabTo(page, page.getByRole('button', { name: 'Stop', exact: true }));
+        expect(writes).toEqual([]);
+        await page.keyboard.press('Enter');
+        await expect.poll(() => writes.map(request => new URL(request.url()).pathname)).toEqual(['/api/channels/_stop']);
+        expect(writes[0].postData()).toBe('channelId=' + selected);
+    });
+}
+
 test('a status change invalidates an open menu and overlapping invocations write once', async ({ page }) => {
     await page.clock.install();
     await page.addInitScript(() => localStorage.setItem('oie-dash-view', 'channel'));

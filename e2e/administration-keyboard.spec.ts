@@ -231,6 +231,65 @@ test('a registered Settings panel keeps its own keys and permits Tab out in both
     await expect(notification).toHaveCount(0);
 });
 
+test('F6 leaves a Settings plugin dialog and its opener alone until dismissal', async ({ page }) => {
+    await mockEngine(page);
+    await page.route('**/webadmin/plugins.json', route => route.fulfill({ json: [
+        { id: 'roles', entry: '/plugins/roles/entry.js' }
+    ] }));
+    await page.route('**/plugins/roles/entry.js*', route => route.fulfill({
+        contentType: 'application/javascript', body: `export function register(p) {
+            const h = p.React.createElement;
+            p.registerSettingsPanel({ label: 'Roles', component() {
+                const [open, setOpen] = p.React.useState(false);
+                const opener = p.React.useRef(null);
+                return h('div', null,
+                    h('button', { ref: opener, onClick: () => setOpen(true) }, 'Add role'),
+                    h('div', { hidden: !open, style: { position: 'fixed', inset: 0, zIndex: 95 } },
+                        h('div', { role: 'dialog', 'aria-label': 'Add role', onKeyDown: e => {
+                            if (e.key === 'Escape') { setOpen(false); opener.current.focus(); }
+                        } }, h('input', { 'aria-label': 'Role name' }))));
+            } });
+        }`
+    }));
+    await page.goto('/settings?tab=Roles');
+    const opener = page.getByRole('button', { name: 'Add role' });
+    await expect(opener).toBeVisible();
+    await command(page, 'Focus details');
+    await tabTo(page, opener);
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Add role' });
+    await expect(dialog).toBeVisible();
+    // Observe the shell's decision before suppressing browser chrome navigation.
+    const handled = await page.evaluateHandle(() => {
+        const results: boolean[] = [];
+        window.addEventListener('keydown', event => {
+            if (event.key !== 'F6') return;
+            results.push(event.defaultPrevented);
+            event.preventDefault();
+        });
+        return results;
+    });
+    await page.keyboard.press('F6');
+    await expect(opener).toBeFocused();
+    const name = dialog.getByRole('textbox', { name: 'Role name' });
+    await tabTo(page, name);
+    await page.keyboard.type('New draft');
+    for (const key of ['Shift+F6', 'F6']) {
+        await page.keyboard.press(key);
+        await expect(name).toBeFocused();
+    }
+    await page.keyboard.press('Enter');
+    await expect(name).toHaveValue('New draft');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(opener).toBeFocused();
+    await page.keyboard.press('F6');
+    await expect(page.locator('.rail :focus')).toHaveCount(1);
+    await page.keyboard.press('Shift+F6');
+    await expect(opener).toBeFocused();
+    expect(await handled.jsonValue()).toEqual([false, false, false, true, true]);
+});
+
 test('customize moves groups and items by menu and keeps the task toggle reachable', async ({ page }) => {
     await mockEngine(page);
     await page.goto('/');

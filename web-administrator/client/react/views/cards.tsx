@@ -201,7 +201,7 @@ function CardGrid({ items, tagsFor, selectedSet, onSelect, onOpen, onMenu, onCle
             pendingFocus.current = true;
             setCurrent(ids[next]);
             if (next === index) { pendingFocus.current = false; focusRow(row); }
-            if (event.shiftKey) onSelect(items[next], event, ids, item.channelId);
+            else if (event.shiftKey) onSelect(items[next], event, ids, item.channelId);
         }
         event.preventDefault();
     }
