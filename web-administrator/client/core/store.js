@@ -112,10 +112,13 @@ function narrowViewport() {
         && window.matchMedia('(max-width: 768px)').matches;
 }
 export function setRailCollapsed(collapsed) {
-    try {
-        localStorage.setItem(scopedKey('oie-rail-collapsed'), collapsed ? '1' : '0');
+    // Opening or dismissing the compact drawer is temporary.
+    if (!narrowViewport()) {
+        try {
+            localStorage.setItem(scopedKey('oie-rail-collapsed'), collapsed ? '1' : '0');
+        }
+        catch { /* private mode */ }
     }
-    catch { /* private mode */ }
     setState('railCollapsed', !!collapsed);
 }
 export function initRailCollapsed() {

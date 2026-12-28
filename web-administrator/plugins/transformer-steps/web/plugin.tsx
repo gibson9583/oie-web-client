@@ -150,6 +150,12 @@ function Select({ options, value, onChange }: any) {
     );
 }
 
+// Deletion renumbers the fields. Detach remembered reference targets then,
+// keeping the same inputs during typing and when appending rows.
+function useRowRevision() {
+    return React.useReducer((revision: number) => revision + 1, 0);
+}
+
 // One Swing table cell is one expression. A computed XML key or a comparison
 // can contain newlines of its own, including when the iterator wizard prints it.
 function ExpressionTable({ label, value, condition, keep = Boolean, onChange }: {
@@ -162,6 +168,7 @@ function ExpressionTable({ label, value, condition, keep = Boolean, onChange }: 
     const rows = stringListValues(value).filter(keep);
     for (const { index, text } of drafts) rows.splice(index, 0, text);
     const [selected, setSelected] = React.useState(-1);
+    const [rowRevision, invalidateRows] = useRowRevision();
     const disabled = condition !== undefined && !CONDITION_USES_VALUES.has(condition);
     React.useEffect(() => { setSelected(-1); }, [condition]);
     const change = (next: string[]) => {
@@ -174,6 +181,7 @@ function ExpressionTable({ label, value, condition, keep = Boolean, onChange }: 
         change([...rows, '']);
     };
     const remove = () => {
+        invalidateRows();
         change(rows.filter((_, i) => i !== selected));
         setSelected(Math.min(selected, rows.length - 2));
     };
@@ -187,7 +195,7 @@ function ExpressionTable({ label, value, condition, keep = Boolean, onChange }: 
         <div className="dt-wrap border border-line rounded max-h-[162px]">
             <table className="dt">
                 <thead><tr><th>{label}</th></tr></thead>
-                <tbody>{rows.map((text, i) => (
+                <tbody key={rowRevision}>{rows.map((text, i) => (
                     <tr key={i} className={i === selected ? 'selected' : undefined}>
                         <td><textarea rows={1} spellCheck={false} disabled={disabled}
                             aria-label={`${label} ${i + 1}`} value={text} onFocus={() => setSelected(i)}
@@ -400,6 +408,7 @@ function makeIteratorEditor(isRule: boolean) {
 function StringReplacementEditor({ element, onChange }: any) {
     const [rows, setRows] = React.useState(() => replacementPairs(element));
     const [selected, setSelected] = React.useState(-1);
+    const [rowRevision, invalidateRows] = useRowRevision();
     const commit = (next: Replacement[]) => {
         element.replacements = replacementsToWire(next);
         setRows(next);
@@ -419,6 +428,7 @@ function StringReplacementEditor({ element, onChange }: any) {
                         setSelected(rows.length);
                     }}>New</button>
                     <button type="button" className="btn btn-sm btn-danger" disabled={selected < 0 || selected >= rows.length} onClick={() => {
+                        invalidateRows();
                         const next = rows.filter((_: Replacement, i: number) => i !== selected);
                         commit(next);
                         setSelected(next.length ? Math.min(selected, next.length - 1) : -1);
@@ -427,7 +437,7 @@ function StringReplacementEditor({ element, onChange }: any) {
                 <div className="dt-wrap border border-line rounded max-h-[260px]">
                     <table className="dt w-full table-fixed" aria-label="String replacements">
                         <thead><tr><th scope="col">Regular Expression</th><th scope="col">Replace With</th></tr></thead>
-                        <tbody>
+                        <tbody key={rowRevision}>
                             {rows.length ? rows.map((row: Replacement, i: number) => (
                                 <tr key={i} className={selected === i ? 'selected' : undefined} onClick={() => setSelected(i)}>
                                     {row.map((value: string, side: number) => (

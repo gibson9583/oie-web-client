@@ -1,4 +1,4 @@
-import type { Locator, Page } from '@playwright/test';
+import type { Locator, Page, Request } from '@playwright/test';
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
 import { command, tabTo } from './keyboard-helpers.js';
@@ -45,10 +45,15 @@ async function channel(page: Page, destination: 'edit' | 'messages') {
 
 async function menuItem(page: Page, item: Locator) {
     await expect(item).toBeVisible();
-    await page.keyboard.press('Home');
-    for (let i = 0; i < 28; i++) {
+    await expect(item).toBeEnabled();
+    // Radix portals each submenu separately and defers roving focus after a keypress.
+    const menu = page.getByRole('menu').filter({ has: item });
+    const items = menu.getByRole('menuitem', { disabled: false });
+    const count = await items.count();
+    for (let i = 0; i < count; i++) {
+        await page.keyboard.press(i === 0 ? 'Home' : 'ArrowDown');
+        await expect(items.nth(i)).toBeFocused();
         if (await item.evaluate(node => node === document.activeElement)) break;
-        await page.keyboard.press('ArrowDown');
     }
     await expect(item).toBeFocused();
 }
@@ -84,11 +89,72 @@ for (const fallback of [false, true]) {
     });
 }
 
+const scriptType = 'com.mirth.connect.plugins.javascriptstep.JavaScriptStep';
+
+async function insertXmlReference(page: Page) {
+    await tabMode(page);
+    await tabTo(page, page.getByRole('textbox', { name: 'Filter references' }));
+    await page.keyboard.type('Convert XML to JSON');
+    const ref = page.getByRole('group', { name: 'References', exact: true }).getByRole('button', { name: /Convert XML to JSON/ });
+    await tabTo(page, ref);
+    await page.keyboard.press('Enter');
+}
+
+for (const fallback of [false, true]) {
+    test(`transformer reference replaces selected text in ${fallback ? 'textarea' : 'Monaco'} and saves the script`, async ({ page }) => {
+        if (fallback) await page.route('**/vendor/monaco/**', route => route.abort());
+        const script = '// Two';
+        const channel = channelWithSourceElement('c-started', 'transformer', scriptType, {
+            '@version': '4.6.0', name: 'Two', sequenceNumber: '0', enabled: true, script,
+        });
+        const saved: string[] = [];
+        await mockEngine(page, {
+            'GET /channels/c-started': { channel },
+            'PUT /channels/c-started': (request: Request) => {
+                saved.push(request.postDataJSON().channel.sourceConnector.transformer.elements[scriptType][0].script);
+                return true;
+            },
+        });
+        await page.goto('/channels/c-started/transformer/0');
+        const surface = page.locator(fallback ? '.step-editor-fill .ce-area' : '.step-editor-fill .monaco-editor:visible');
+        await expect(surface).toBeVisible();
+        await command(page, 'Focus results');
+        await expect(page.locator('tr[data-path="0"]')).toBeFocused();
+        if (fallback) await tabTo(page, surface);
+        const input = fallback ? surface : await tabToEditor(page, surface);
+        const state = () => surface.evaluate(node => {
+            if (node instanceof HTMLTextAreaElement) return [node.value, node.selectionStart, node.selectionEnd];
+            const monaco = (window as any).monaco as typeof import('monaco-editor');
+            const editor = monaco.editor.getEditors().find(ed => ed.getDomNode() === node)!;
+            const model = editor.getModel()!;
+            const range = editor.getSelection()!;
+            return [editor.getValue(), model.getOffsetAt(range.getStartPosition()), model.getOffsetAt(range.getEndPosition())];
+        });
+        // Monaco takes its shortcuts from the emulated platform. Native textareas use the host OS.
+        const modifier = fallback ? 'ControlOrMeta'
+            : await page.evaluate(() => navigator.userAgent.includes('Macintosh') ? 'Meta' : 'Control');
+        await page.keyboard.press(modifier + '+a');
+        await expect.poll(state).toEqual([script, 0, script.length]);
+        await insertXmlReference(page);
+        await expect(input).toBeFocused();
+        const token = 'XmlUtil.toJson(xmlString)';
+        await expect.poll(state).toEqual([token, token.length, token.length]);
+        if (!fallback) {
+            await page.keyboard.press(modifier + '+z');
+            await expect.poll(state).toEqual([script, 0, script.length]);
+            await page.keyboard.press(modifier + '+Shift+z');
+            await expect.poll(state).toEqual([token, token.length, token.length]);
+        }
+        await page.keyboard.press('Control+s');
+        await expect.poll(() => saved).toEqual([token]);
+    });
+}
+
 test('a transformer step retains its identity through menu reorder and inserts a reference without dragging', async ({ page }) => {
     const steps = ['One', 'Two'].map((name, index) => ({
         '@version': '4.6.0', name, sequenceNumber: String(index), enabled: true, script: '// ' + name,
     }));
-    const model = channelWithSourceElement('c-started', 'transformer', 'com.mirth.connect.plugins.javascriptstep.JavaScriptStep', steps);
+    const model = channelWithSourceElement('c-started', 'transformer', scriptType, steps);
     await page.route('**/vendor/monaco/**', route => route.abort());
     await start(page, { 'GET /channels/c-started': { channel: model } });
     await channel(page, 'edit');
@@ -124,12 +190,7 @@ test('a transformer step retains its identity through menu reorder and inserts a
     // Safari maps End to scrolling, so move the caret through the text.
     for (const _ of '// Two') await page.keyboard.press('ArrowRight');
     await expect(script).toHaveJSProperty('selectionStart', '// Two'.length);
-    await tabMode(page);
-    await tabTo(page, page.getByRole('textbox', { name: 'Filter references' }));
-    await page.keyboard.type('Convert XML to JSON');
-    const ref = page.getByRole('group', { name: 'References', exact: true }).getByRole('button', { name: /Convert XML to JSON/ });
-    await tabTo(page, ref);
-    await page.keyboard.press('Enter');
+    await insertXmlReference(page);
     await expect(script).toBeFocused();
     await expect(script).toHaveValue('// TwoXmlUtil.toJson(xmlString)');
     await tabTo(page, page.locator('.step-editor-fill .ce-pop-btn'));

@@ -23,6 +23,7 @@ import { platform } from '@oie/web-shell';
 // Import UI helpers from the core modules directly (NOT @oie/web-ui): pkg-ui
 // re-exports this module, so importing pkg-ui here would be a cycle.
 import { h, modal, toast, taskButton, icon } from '../core/ui.js';
+import { editKey } from '../core/editor-rows.js';
 import { destinationMappingsFor } from '../core/mappings.js';
 import { createCodeEditor } from '../core/codeeditor.js';
 import * as api from '../core/api.js';
@@ -279,6 +280,7 @@ function KeyValueEditor({ properties, field, onChange, disabled }) {
     // rows live in a ref so edits mutate the same array across renders, exactly
     // like the imperative keyValueEditor's closure-captured `rows`.
     const rowsRef = useRef(null);
+    const listRef = useRef(null);
     // Re-read from the property when the map is REPLACED externally (e.g. loading
     // a JMS connection template) — detected by identity vs. our own last write.
     const lastMapRef = useRef(undefined);
@@ -294,11 +296,18 @@ function KeyValueEditor({ properties, field, onChange, disabled }) {
         lastMapRef.current = written;
         onChange();
     };
-    return (React.createElement("div", { style: disabled ? { opacity: 0.6 } : undefined },
-        rows.map((row, i) => (React.createElement("div", { key: i, className: "flex gap-1.5 mb-1.5" },
+    return (React.createElement("div", { ref: listRef, style: disabled ? { opacity: 0.6 } : undefined },
+        rows.map((row, i) => (React.createElement("div", { key: editKey(row), className: "flex gap-1.5 mb-1.5" },
             React.createElement("input", { type: "text", value: row[0], placeholder: "Name", className: "flex-1", disabled: disabled, onChange: (e) => { row[0] = e.target.value; tick(); commit(); } }),
             React.createElement("input", { type: "text", value: row[1], placeholder: "Value", className: "flex-[2]", disabled: disabled, onChange: (e) => { row[1] = e.target.value; tick(); commit(); } }),
-            React.createElement("button", { type: "button", className: "icon-btn", title: "Remove", disabled: disabled, onClick: () => { rows.splice(i, 1); commit(); tick(); } },
+            React.createElement("button", { type: "button", className: "icon-btn", title: "Remove", disabled: disabled, onClick: event => {
+                    // Keep focus on the next Remove button, or Add after the last row.
+                    if (event.currentTarget === document.activeElement)
+                        listRef.current?.querySelectorAll('button')[i + 1]?.focus();
+                    rows.splice(i, 1);
+                    commit();
+                    tick();
+                } },
                 React.createElement(Icon, { name: "x" }))))),
         React.createElement("button", { type: "button", className: "btn", disabled: disabled, onClick: () => { rows.push(['', '']); tick(); } }, "Add")));
 }

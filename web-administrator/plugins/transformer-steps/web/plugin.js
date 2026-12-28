@@ -68,12 +68,16 @@ function Select({ options, value, onChange }) {
     return /* @__PURE__ */ React.createElement("option", { key: String(o.value), value: o.value }, o.label);
   }));
 }
+function useRowRevision() {
+  return React.useReducer((revision) => revision + 1, 0);
+}
 function ExpressionTable({ label, value, condition, keep = Boolean, onChange }) {
   const draftRows = (rows2) => rows2.flatMap((text, index) => keep(text) ? [] : [{ index, text }]);
   const [drafts, setDrafts] = React.useState(() => draftRows(stringListValues(value)));
   const rows = stringListValues(value).filter(keep);
   for (const { index, text } of drafts) rows.splice(index, 0, text);
   const [selected, setSelected] = React.useState(-1);
+  const [rowRevision, invalidateRows] = useRowRevision();
   const disabled = condition !== void 0 && !CONDITION_USES_VALUES.has(condition);
   React.useEffect(() => {
     setSelected(-1);
@@ -88,6 +92,7 @@ function ExpressionTable({ label, value, condition, keep = Boolean, onChange }) 
     change([...rows, ""]);
   };
   const remove = () => {
+    invalidateRows();
     change(rows.filter((_, i) => i !== selected));
     setSelected(Math.min(selected, rows.length - 2));
   };
@@ -111,7 +116,7 @@ function ExpressionTable({ label, value, condition, keep = Boolean, onChange }) 
       onClick: remove
     },
     "Delete"
-  )), /* @__PURE__ */ React.createElement("div", { className: "dt-wrap border border-line rounded max-h-[162px]" }, /* @__PURE__ */ React.createElement("table", { className: "dt" }, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", null, label))), /* @__PURE__ */ React.createElement("tbody", null, rows.map((text, i) => /* @__PURE__ */ React.createElement("tr", { key: i, className: i === selected ? "selected" : void 0 }, /* @__PURE__ */ React.createElement("td", null, /* @__PURE__ */ React.createElement(
+  )), /* @__PURE__ */ React.createElement("div", { className: "dt-wrap border border-line rounded max-h-[162px]" }, /* @__PURE__ */ React.createElement("table", { className: "dt" }, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", null, label))), /* @__PURE__ */ React.createElement("tbody", { key: rowRevision }, rows.map((text, i) => /* @__PURE__ */ React.createElement("tr", { key: i, className: i === selected ? "selected" : void 0 }, /* @__PURE__ */ React.createElement("td", null, /* @__PURE__ */ React.createElement(
     "textarea",
     {
       rows: 1,
@@ -331,6 +336,7 @@ function makeIteratorEditor(isRule) {
 function StringReplacementEditor({ element, onChange }) {
   const [rows, setRows] = React.useState(() => replacementPairs(element));
   const [selected, setSelected] = React.useState(-1);
+  const [rowRevision, invalidateRows] = useRowRevision();
   const commit = (next) => {
     element.replacements = replacementsToWire(next);
     setRows(next);
@@ -345,10 +351,11 @@ function StringReplacementEditor({ element, onChange }) {
     commit([...rows, ["", ""]]);
     setSelected(rows.length);
   } }, "New"), /* @__PURE__ */ React.createElement("button", { type: "button", className: "btn btn-sm btn-danger", disabled: selected < 0 || selected >= rows.length, onClick: () => {
+    invalidateRows();
     const next = rows.filter((_, i) => i !== selected);
     commit(next);
     setSelected(next.length ? Math.min(selected, next.length - 1) : -1);
-  } }, "Delete")), /* @__PURE__ */ React.createElement("div", { className: "dt-wrap border border-line rounded max-h-[260px]" }, /* @__PURE__ */ React.createElement("table", { className: "dt w-full table-fixed", "aria-label": "String replacements" }, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", { scope: "col" }, "Regular Expression"), /* @__PURE__ */ React.createElement("th", { scope: "col" }, "Replace With"))), /* @__PURE__ */ React.createElement("tbody", null, rows.length ? rows.map((row, i) => /* @__PURE__ */ React.createElement("tr", { key: i, className: selected === i ? "selected" : void 0, onClick: () => setSelected(i) }, row.map((value, side) => /* @__PURE__ */ React.createElement("td", { key: side }, /* @__PURE__ */ React.createElement(
+  } }, "Delete")), /* @__PURE__ */ React.createElement("div", { className: "dt-wrap border border-line rounded max-h-[260px]" }, /* @__PURE__ */ React.createElement("table", { className: "dt w-full table-fixed", "aria-label": "String replacements" }, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", { scope: "col" }, "Regular Expression"), /* @__PURE__ */ React.createElement("th", { scope: "col" }, "Replace With"))), /* @__PURE__ */ React.createElement("tbody", { key: rowRevision }, rows.length ? rows.map((row, i) => /* @__PURE__ */ React.createElement("tr", { key: i, className: selected === i ? "selected" : void 0, onClick: () => setSelected(i) }, row.map((value, side) => /* @__PURE__ */ React.createElement("td", { key: side }, /* @__PURE__ */ React.createElement(
     "input",
     {
       type: "text",

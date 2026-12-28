@@ -1,5 +1,6 @@
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
+import { tabTo } from './keyboard-helpers.js';
 
 const properties = {
     enabled: 'true', pruningBlockSize: '1000', pruneEvents: 'false', maxEventAge: '30',
@@ -45,6 +46,41 @@ async function setup(page: any, failFirst = false) {
     await page.getByRole('tab', { name: 'Data Pruner', exact: true }).click();
     await expect(field(page, 'Block Size')).toHaveValue('1000');
     return { writes, release, reads: () => reads };
+}
+
+const token = '${message.messageId}';
+for (const [selection, expectedRoot, expectedPattern] of [
+    ['none', '/original' + token, 'message.xml'],
+    ['Root Path', token, 'message.xml'],
+    ['File Pattern', '/original', token + '.xml'],
+] as const) {
+    test(`Data Pruner saves a keyboard-inserted archive variable (selection: ${selection})`, async ({ page }) => {
+        const { writes, release } = await setup(page);
+        release();
+        const root = page.getByRole('textbox', { name: 'Root Path' });
+        const pattern = page.getByRole('textbox', { name: 'File Pattern' });
+        await expect(root).toHaveValue('/original');
+        await expect(pattern).toHaveValue('message.xml');
+        await tabTo(page, root);
+        if (selection === 'Root Path') await page.keyboard.press('ControlOrMeta+a');
+        await tabTo(page, pattern);
+        if (selection === 'File Pattern') {
+            await page.keyboard.press('ControlOrMeta+a');
+            await page.keyboard.press('ArrowLeft');
+            for (const _ of 'message') await page.keyboard.press('Shift+ArrowRight');
+        }
+        const variables = page.getByRole('group', { name: 'Archive variables' });
+        await tabTo(page, variables.getByRole('button', { name: 'Message ID' }));
+        await page.keyboard.press('Enter');
+        await expect(selection === 'File Pattern' ? pattern : root).toBeFocused();
+        await expect(root).toHaveValue(expectedRoot);
+        await expect(pattern).toHaveValue(expectedPattern);
+        await page.getByRole('button', { name: 'Save', exact: true }).click();
+        await expect(page.locator('.toast-msg', { hasText: 'Data Pruner settings saved' })).toBeVisible();
+        expect(writes).toHaveLength(1);
+        expect(writes[0].archiverOptions).toContain(`<rootFolder>${expectedRoot}</rootFolder>`);
+        expect(writes[0].archiverOptions).toContain(`<filePattern>${expectedPattern}</filePattern>`);
+    });
 }
 
 for (const fail of [false, true]) {

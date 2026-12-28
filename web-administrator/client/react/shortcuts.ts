@@ -179,6 +179,9 @@ export function guardActivation(e: KeyboardEvent) {
     if (e.target.closest(editor + ',textarea,[contenteditable=true]')) return;
     if (e.altKey || (e.ctrlKey && e.metaKey)) return;
     const activation = e.target.closest('button,a[href],[role=button],[role=menuitem],[role=option],[role=tab],input[type=submit],input[type=button],[data-row-key],tr[tabindex]');
+    // Space types in an editable cell. Read-only inputs can still open an editor.
+    if (e.key === ' ' && activation !== e.target && e.target instanceof HTMLInputElement && !e.target.readOnly
+        && ['text', 'search', 'url', 'email', 'tel', 'password'].includes(e.target.type)) return;
     const escape = e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.shiftKey
         && (document.querySelector(layer) || e.target.closest('[data-region=detail],.rail,.filter-popover-pop'));
     if (escape || (e.key === 'Enter' && (activation || e.target.closest('input,form,.cmdk')))

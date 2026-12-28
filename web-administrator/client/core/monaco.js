@@ -35,6 +35,18 @@ export function monacoFontFamily() {
     return getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim()
         || "'JetBrains Mono', ui-monospace, 'SF Mono', 'Consolas', monospace";
 }
+// Variable and reference actions replace the selection as one undoable edit.
+// The inverse edit spans the inserted text, including any new lines.
+export function replaceMonacoSelection(instance, source, text) {
+    const range = instance.getSelection();
+    if (!range)
+        return;
+    const monaco = window.monaco;
+    instance.pushUndoStop();
+    instance.executeEdits(source, [{ range, text, forceMoveMarkers: true }], ([edit]) => [monaco.Selection.fromPositions(edit.range.getEndPosition())]);
+    instance.pushUndoStop();
+    instance.focus();
+}
 /** Plugin grammars load only when an editor explicitly requests their language. */
 export function ensureMonaco(language) {
     if (!loadPromise)

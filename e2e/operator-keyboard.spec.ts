@@ -222,13 +222,17 @@ test('focus stays visible and distinct from selection in compact light and dark 
     await page.goto('/');
     await expect(page.getByText('Demo Started', { exact: true }).first()).toBeVisible();
     await command(page, '/Channels');
+    await expect(page.locator('tr[data-row-key="ch:c-started"]')).toHaveAttribute('draggable', 'true');
     const rows = page.locator('[data-region=results] tbody tr');
     await expect(rows.nth(1)).toBeVisible();
     for (const theme of ['light', 'dark']) {
         await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
         await command(page, 'Focus results');
+        await expect(rows.and(page.locator('[tabindex="0"]'))).toBeFocused();
         await page.keyboard.press('Home');
+        await expect(rows.first()).toBeFocused();
         if (theme === 'light') await page.keyboard.press('Space');
+        await expect(rows.first()).toHaveAttribute('aria-selected', 'true');
         await page.keyboard.press('End');
         await expect(rows.last()).toBeFocused();
         await expect(rows.last()).toBeInViewport({ ratio: 0.4 });

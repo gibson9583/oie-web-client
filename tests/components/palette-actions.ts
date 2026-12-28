@@ -10,13 +10,25 @@ export async function click(element: HTMLElement) {
     await act(async () => { fireEvent.click(element); });
 }
 
+export function pressPaletteShortcut() {
+    // Check that the shell consumed Ctrl+K even when access controls keep the palette closed.
+    expect(fireEvent.keyDown(document.activeElement ?? document.body, { key: 'k', ctrlKey: true })).toBe(false);
+}
+
 export async function open() {
-    await act(async () => { fireEvent.keyDown(document, { key: 'k', ctrlKey: true }); });
+    await act(async () => { pressPaletteShortcut(); });
     await screen.findByRole('dialog', { name: 'Command palette' });
 }
 
+const paletteInput = () => screen.getByRole('combobox', { name: 'Search views, channels, templates and commands' });
+
+export async function close() {
+    await act(async () => { fireEvent.keyDown(paletteInput(), { key: 'Escape' }); });
+    expect(document.querySelector('.cmdk')).toBeNull();
+}
+
 export function search(value: string) {
-    const query = screen.getByRole('combobox', { name: 'Search views, channels, templates and commands' });
+    const query = paletteInput();
     expect(query.closest(':disabled, [readonly], [inert]')).toBeNull();
     fireEvent.change(query, { target: { value } });
 }

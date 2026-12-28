@@ -87,9 +87,19 @@ export function NavRail({ collapsed, onPeek, onLogout }: any) {
        rail, and leaving it gives the space back if we were the ones who took it (a
        user who collapses it again mid-edit has said what they want). */
     const borrowedWidthRef = useRef(false);
+    const wasEditing = useRef(false);
     useEffect(() => {
+        const starting = editing && !wasEditing.current;
+        wasEditing.current = editing;
         if (editing) {
             if (collapsed) {
+                // The palette can start Customize with the drawer closed. Once
+                // open, dismissing it must leave the new focus target visible.
+                if (!starting && window.matchMedia?.('(max-width: 768px)').matches) {
+                    borrowedWidthRef.current = false;
+                    setEditing(false);
+                    return;
+                }
                 borrowedWidthRef.current = true;
                 store.setState('railCollapsed', false);
             }

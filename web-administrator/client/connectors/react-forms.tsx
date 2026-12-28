@@ -23,6 +23,7 @@ import { platform } from '@oie/web-shell';
 // Import UI helpers from the core modules directly (NOT @oie/web-ui): pkg-ui
 // re-exports this module, so importing pkg-ui here would be a cycle.
 import { h, modal, toast, taskButton, icon } from '../core/ui.js';
+import { editKey } from '../core/editor-rows.js';
 import { destinationMappingsFor } from '../core/mappings.js';
 import { createCodeEditor } from '../core/codeeditor.js';
 import * as api from '../core/api.js';
@@ -372,6 +373,7 @@ function KeyValueEditor({ properties, field, onChange, disabled }: { properties:
     // rows live in a ref so edits mutate the same array across renders, exactly
     // like the imperative keyValueEditor's closure-captured `rows`.
     const rowsRef = useRef<Array<[string, string]> | null>(null);
+    const listRef = useRef<HTMLDivElement>(null);
     // Re-read from the property when the map is REPLACED externally (e.g. loading
     // a JMS connection template) — detected by identity vs. our own last write.
     const lastMapRef = useRef<any>(undefined);
@@ -388,15 +390,21 @@ function KeyValueEditor({ properties, field, onChange, disabled }: { properties:
         onChange();
     };
     return (
-        <div style={disabled ? { opacity: 0.6 } : undefined}>
+        <div ref={listRef} style={disabled ? { opacity: 0.6 } : undefined}>
             {rows.map((row, i) => (
-                <div key={i} className="flex gap-1.5 mb-1.5">
+                <div key={editKey(row)} className="flex gap-1.5 mb-1.5">
                     <input type="text" value={row[0]} placeholder="Name" className="flex-1" disabled={disabled}
                         onChange={(e) => { row[0] = e.target.value; tick(); commit(); }} />
                     <input type="text" value={row[1]} placeholder="Value" className="flex-[2]" disabled={disabled}
                         onChange={(e) => { row[1] = e.target.value; tick(); commit(); }} />
                     <button type="button" className="icon-btn" title="Remove" disabled={disabled}
-                        onClick={() => { rows.splice(i, 1); commit(); tick(); }}><Icon name="x" /></button>
+                        onClick={event => {
+                            // Keep focus on the next Remove button, or Add after the last row.
+                            if (event.currentTarget === document.activeElement) listRef.current?.querySelectorAll('button')[i + 1]?.focus();
+                            rows.splice(i, 1);
+                            commit();
+                            tick();
+                        }}><Icon name="x" /></button>
                 </div>
             ))}
             <button type="button" className="btn" disabled={disabled} onClick={() => { rows.push(['', '']); tick(); }}>Add</button>

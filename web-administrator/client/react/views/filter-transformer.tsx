@@ -1,3 +1,5 @@
+import type * as Monaco from 'monaco-editor';
+import { replaceMonacoSelection } from '../../core/monaco.js';
 import { splitter } from '../../core/resize.js';
 import { editKey, editorRows } from '../../core/editor-rows.js';
 import { rowPoint } from '../../core/row-navigation.js';
@@ -258,17 +260,12 @@ function makeAccessorDrop(dragRef: AccessorDragRef, canEdit: () => boolean) {
 
 function insertAccessor(editor: NonNullable<ReturnType<typeof resolveEditorAt>>, token: string, e?: DragEvent) {
     if (editor.monaco) {
-        const inst = editor.monaco;
-        let pos = inst.getPosition();
-        if (e && inst.getTargetAtClientPoint) {
-            const tgt = inst.getTargetAtClientPoint(e.clientX, e.clientY);
-            if (tgt && tgt.position) pos = tgt.position;
-        }
-        const Range = (window as any).monaco.Range;
-        inst.executeEdits('message-tree', [{
-            range: new Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column),
-            text: token, forceMoveMarkers: true
-        }]);
+        const inst: Monaco.editor.IStandaloneCodeEditor = editor.monaco;
+        if (!e) return replaceMonacoSelection(inst, 'message-tree', token);
+        const monaco = (window as any).monaco as typeof Monaco;
+        const pos = inst.getTargetAtClientPoint?.(e.clientX, e.clientY)?.position ?? inst.getPosition();
+        if (!pos) return;
+        inst.executeEdits('message-tree', [{ range: monaco.Range.fromPositions(pos), text: token, forceMoveMarkers: true }]);
         inst.focus();
     } else if (editor.el) {
         const t = editor.el;
@@ -1161,7 +1158,7 @@ function SidePanel({ ctx }: any) {
             connectorType={ctx.connectorType} channel={ctx.channel} commit={ctx.commit} isFilter={isFilter} canEdit={ctx.canEdit} />;
     }
     return (
-        <TabsPrimitive.Root value={String(Math.min(active, labels.length - 1))}
+        <TabsPrimitive.Root value={String(Math.min(active, labels.length - 1))} onFocus={ctx.destination.validate}
             onValueChange={(v: any) => setActive(Number(v))}
             className="flex flex-col flex-1 overflow-hidden min-h-0">
             {/* The collapse chevron sits OUTSIDE the pill: the tab list hugs and

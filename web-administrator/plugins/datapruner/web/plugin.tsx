@@ -278,14 +278,14 @@ export function register(platform: Platform) {
         const [destination] = React.useState(() => insertionTarget(
             field => field === rootInputRef.current ? 'Root Path' : field === patternInputRef.current ? 'File Pattern' : null, 'Root Path'));
 
-        // Insert `token` at the caret of `input` (a Root Path / File Pattern
-        // field), updating the matching state and restoring the caret after the
-        // controlled re-render.
-        const insertArchiveVar = (input: any, token: any) => {
+        // Tabbing through Root Path can select all its text. Append by default,
+        // and only replace a range in an explicitly chosen field or drop target.
+        const insertArchiveVar = (chosen: HTMLElement | null, token: string) => {
+            const input = chosen ?? rootInputRef.current;
             if (!input || input.disabled || !allowed('doSave') || !mountedRef.current) return;
             const setter = input === rootInputRef.current ? setRootFolder : setFilePattern;
-            const s = input.selectionStart ?? input.value.length;
-            const e = input.selectionEnd ?? input.value.length;
+            const s = chosen ? (input.selectionStart ?? input.value.length) : input.value.length;
+            const e = chosen ? (input.selectionEnd ?? s) : s;
             setter(input.value.slice(0, s) + token + input.value.slice(e));
             setArchiverDirty(true);
             const pos = s + token.length;
@@ -936,7 +936,7 @@ export function register(platform: Platform) {
                                         {ARCHIVE_VARS.map((v: any) => (
                                             <button type="button" key={v.label} disabled={!archiveEnabled || !canSave} draggable={archiveEnabled && canSave}
                                                 className="block w-full text-left py-[3px] px-3 text-[11px] select-none cursor-grab hover:bg-bg2"
-                                                onClick={() => archiveEnabled && canSave && insertArchiveVar(destination.resolve() || rootInputRef.current, v.token)}
+                                                onClick={() => archiveEnabled && canSave && insertArchiveVar(destination.resolve(), v.token)}
                                                 onDragStart={(ev: any) => {
                                                     ev.dataTransfer.clearData();
                                                     ev.dataTransfer.setData(ARCHIVE_VAR_MIME, v.token);

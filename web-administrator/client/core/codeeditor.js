@@ -142,17 +142,8 @@ export class CodeEditor {
 /* Insert text into an editor at the cursor — Monaco when upgraded, else the
  * baseline textarea. Used by the code-view variables rail. */
 function insertAtCursor(editor, text) {
-    if (editor.monaco) {
-        const inst = editor.monaco;
-        const pos = inst.getPosition();
-        const Range = window.monaco.Range;
-        inst.executeEdits('code-view-var', [{
-                range: new Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column),
-                text, forceMoveMarkers: true
-            }]);
-        inst.focus();
-        return;
-    }
+    if (editor.monaco)
+        return replaceMonacoSelection(editor.monaco, 'code-view-var', text);
     const area = editor.area;
     if (!area)
         return;
@@ -350,7 +341,7 @@ function attachCodeView(editor, opts) {
  * the baseline editor. Plugins may replace the factory entirely via
  * platform.setCodeEditorFactory().
  */
-import { ensureMonaco, mountMonaco } from './monaco.js';
+import { ensureMonaco, mountMonaco, replaceMonacoSelection } from './monaco.js';
 let factory = (opts = {}) => {
     const editor = new CodeEditor(opts);
     if (opts.maximizable || opts.popoutable)

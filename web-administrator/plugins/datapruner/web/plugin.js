@@ -209,11 +209,12 @@ function register(platform2) {
       (field) => field === rootInputRef.current ? "Root Path" : field === patternInputRef.current ? "File Pattern" : null,
       "Root Path"
     ));
-    const insertArchiveVar = (input, token) => {
+    const insertArchiveVar = (chosen, token) => {
+      const input = chosen ?? rootInputRef.current;
       if (!input || input.disabled || !allowed("doSave") || !mountedRef.current) return;
       const setter = input === rootInputRef.current ? setRootFolder : setFilePattern;
-      const s = input.selectionStart ?? input.value.length;
-      const e = input.selectionEnd ?? input.value.length;
+      const s = chosen ? input.selectionStart ?? input.value.length : input.value.length;
+      const e = chosen ? input.selectionEnd ?? s : s;
       setter(input.value.slice(0, s) + token + input.value.slice(e));
       setArchiverDirty(true);
       const pos = s + token.length;
@@ -902,7 +903,7 @@ function register(platform2) {
           disabled: !archiveEnabled || !canSave,
           draggable: archiveEnabled && canSave,
           className: "block w-full text-left py-[3px] px-3 text-[11px] select-none cursor-grab hover:bg-bg2",
-          onClick: () => archiveEnabled && canSave && insertArchiveVar(destination.resolve() || rootInputRef.current, v.token),
+          onClick: () => archiveEnabled && canSave && insertArchiveVar(destination.resolve(), v.token),
           onDragStart: (ev) => {
             ev.dataTransfer.clearData();
             ev.dataTransfer.setData(ARCHIVE_VAR_MIME, v.token);
