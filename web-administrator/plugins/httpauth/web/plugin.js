@@ -249,10 +249,6 @@ function register(platform2) {
         placeholder,
         style: { width: width || "320px" },
         value: entry[fieldKey] == null ? "" : String(entry[fieldKey]),
-        onInput: (e) => {
-          entry[fieldKey] = e.target.value;
-          onChange();
-        },
         onChange: (e) => {
           entry[fieldKey] = e.target.value;
           onChange();
@@ -348,7 +344,11 @@ function register(platform2) {
     }
   }
   function HttpAuthPanel({ connector, onChange, channel }) {
-    const [, force] = React.useReducer((x) => x + 1, 0);
+    const [, repaint] = React.useReducer((x) => x + 1, 0);
+    const changed = () => {
+      repaint();
+      onChange();
+    };
     if (!connector || !connector.properties) return null;
     const properties = connector.properties;
     const type = currentAuthType(properties);
@@ -360,12 +360,11 @@ function register(platform2) {
         value: type,
         onChange: (e) => {
           setAuthType(properties, e.target.value);
-          onChange();
-          force();
+          changed();
         }
       },
       AUTH_TYPE_OPTIONS.map((o) => /* @__PURE__ */ React.createElement("option", { key: o.value, value: o.value }, o.label))
-    )), type !== "NONE" && state && /* @__PURE__ */ React.createElement(AuthEditor, { key: state.key, entry: state.entry, onChange, channelId: channel?.id }));
+    )), type !== "NONE" && state && /* @__PURE__ */ React.createElement(AuthEditor, { key: state.key, entry: state.entry, onChange: changed, channelId: channel?.id }));
   }
   platform2.registerConnectorPropertiesPanel({
     id: "httpauth",

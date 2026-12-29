@@ -260,7 +260,6 @@ export function register(platform: Platform) {
             <CformRow label={label}>
                 <input type="text" placeholder={placeholder} style={{ width: width || '320px' }}
                     value={entry[fieldKey] == null ? '' : String(entry[fieldKey])}
-                    onInput={(e: any) => { entry[fieldKey] = e.target.value; onChange(); }}
                     onChange={(e: any) => { entry[fieldKey] = e.target.value; onChange(); }} />
             </CformRow>
         );
@@ -366,13 +365,14 @@ export function register(platform: Platform) {
         }
     }
 
-    /* Authentication Type select + per-type editor. Type changes mutate
-       connector.properties via setAuthType and force a re-render. ctx (props):
+    /* Authentication Type select + per-type editor. ctx (props):
        { connector, onChange, channel } (+ getEntry/setEntry/propertiesClass/platform
        which this panel does not need — it edits connector.properties directly,
        the same object getEntry/setEntry read/write). */
     function HttpAuthPanel({ connector, onChange, channel }: any) {
-        const [, force] = React.useReducer((x: any) => x + 1, 0);
+        const [, repaint] = React.useReducer((x: number) => x + 1, 0);
+        // The host marks the channel dirty, but this panel owns a separate React root.
+        const changed = () => { repaint(); onChange(); };
         if (!connector || !connector.properties) return null;
         const properties = connector.properties;
         const type = currentAuthType(properties);
@@ -383,12 +383,12 @@ export function register(platform: Platform) {
                 <div className="field">
                     <label>Authentication Type</label>
                     <select className="w-[198px]" value={type}
-                        onChange={(e: any) => { setAuthType(properties, e.target.value); onChange(); force(); }}>
+                        onChange={(e: any) => { setAuthType(properties, e.target.value); changed(); }}>
                         {AUTH_TYPE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                     </select>
                 </div>
                 {type !== 'NONE' && state && (
-                    <AuthEditor key={state.key} entry={state.entry} onChange={onChange} channelId={channel?.id} />
+                    <AuthEditor key={state.key} entry={state.entry} onChange={changed} channelId={channel?.id} />
                 )}
             </div>
         );

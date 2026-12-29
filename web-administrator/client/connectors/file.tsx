@@ -367,12 +367,13 @@ function onWriterSchemeChange(properties: any, scheme?: any, previousScheme?: an
     }
 }
 
-/* FTP initial commands: List<String> rendered one-per-line. */
-function ftpInitialCommandsField() {
+/* Notify the connector directly. Repainting the form on each keystroke
+   replaces this native textarea and drops focus. */
+function ftpInitialCommandsField(onChange: () => void) {
     return {
         label: 'Initial Commands', type: 'custom', span: true,
         visible: (p: any) => p.scheme === 'FTP',
-        render: (p: any, { onChange }: any) => {
+        render: (p: any) => {
             const sp = p.schemeProperties || {};
             let lines = sp.initialCommands && typeof sp.initialCommands === 'object'
                 ? sp.initialCommands.string : null;
@@ -393,12 +394,12 @@ function ftpInitialCommandsField() {
 }
 
 /* Section of scheme-specific fields, shared by File Reader and File Writer. */
-function schemeSettingsFields(): any[] {
+function schemeSettingsFields(onChange: () => void): any[] {
     const sftp = (p: any) => p.scheme === 'SFTP';
     const s3 = (p: any) => p.scheme === 'S3';
     return [
         { section: 'FTP Settings', visible: (p: any) => p.scheme === 'FTP' },
-        ftpInitialCommandsField(),
+        ftpInitialCommandsField(onChange),
         { section: 'SFTP Settings', visible: sftp },
         sftpAuthField(),
         { key: 'schemeProperties.keyFile', label: 'Public/Private Key File', type: 'text', width: '320px', visible: (p: any) => sftp(p) && sftpKeyEnabled(p) },
@@ -655,7 +656,7 @@ const fileReader = {
                     { key: 'secure', label: 'Secure Mode', type: 'radio', options: YES_NO, disabled: (p: any) => !secureEnabled(p) },
                     { key: 'passive', label: 'Passive Mode', type: 'radio', options: YES_NO, disabled: (p: any) => !passiveEnabled(p) },
                     { key: 'validateConnection', label: 'Validate Connection', type: 'radio', options: YES_NO, disabled: (p: any) => !validateEnabled(p) },
-                    ...schemeSettingsFields(),
+                    ...schemeSettingsFields(onChange),
                     { section: 'After Processing' },
                     afterProcessingBlock(properties, onChange),
                     { key: 'checkFileAge', label: 'Check File Age', type: 'radio', options: YES_NO, refresh: true },
@@ -756,7 +757,7 @@ const fileWriter = {
                     { key: 'secure', label: 'Secure Mode', type: 'radio', options: YES_NO, disabled: (p: any) => !secureEnabled(p) },
                     { key: 'passive', label: 'Passive Mode', type: 'radio', options: YES_NO, disabled: (p: any) => !passiveEnabled(p) },
                     { key: 'validateConnection', label: 'Validate Connection', type: 'radio', options: YES_NO, disabled: (p: any) => !validateEnabled(p) },
-                    ...schemeSettingsFields(),
+                    ...schemeSettingsFields(onChange),
                     { section: 'File Writer Settings' },
                     fileExistsField(),
                     {
