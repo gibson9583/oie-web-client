@@ -57,6 +57,22 @@ test('Database Reader: post-process options relabel under Aggregate Results', as
     expect(screen.queryByText('After each message')).toBeNull();
 });
 
+test('Database Reader: the fallback editor retains post-process SQL across mode changes', async () => {
+    const { save } = await openPanel('Database Reader', { updateMode: '1' });
+    const update = field('update').querySelector('textarea')!;
+    expect(update.readOnly).toBe(true);
+    await choose('updateMode', 'Once after all messages');
+    expect(update.readOnly).toBe(false);
+    const statement = 'UPDATE jobs SET done = 1';
+    typeText(update, statement);
+    await choose('updateMode', 'Never');
+    expect(update.readOnly).toBe(true);
+    expect(update.value).toBe(statement);
+    await choose('updateMode', 'After each message');
+    expect(update.readOnly).toBe(false);
+    expect((await save()).sourceConnector.properties).toMatchObject({ update: statement, updateMode: 3 });
+});
+
 test('Document Writer: "Test Write" is disabled when Output is Attachment', async () => {
     await openPanel('Document Writer');
     expect(screen.getByRole('button', { name: 'Test Write' }).matches(':disabled')).toBe(false);

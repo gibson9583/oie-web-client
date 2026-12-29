@@ -106,6 +106,39 @@ async function focusCodeOffset(editor: Locator, offset: number) {
     }, offset);
 }
 
+for (const useScript of [false, true]) {
+    const mode = useScript ? 'guided JavaScript' : 'classic SQL';
+    test(`Database Reader ${mode}: Monaco follows post-process mode without leaving Source`, async ({ page }) => {
+        const id = 'post-process';
+        const source = connector('Database Reader', useScript
+            ? { useScript, aggregateResults: true, updateMode: 3, select: 'return [];' }
+            : {});
+        await mockEngine(page, { [`GET /channels/${id}`]: { channel: makeChannel(id, { source }) } });
+        await page.goto(`/channels/${id}/${useScript ? 'guided' : 'edit'}`);
+        if (useScript) await page.locator('.wiz-step', { hasText: 'Source' }).click();
+        else await page.getByRole('tab', { name: 'Source', exact: true }).click();
+
+        // Wait for the real editor before toggling. A late upgrade already sees the new mode.
+        const editor = await codeField(page, 'update', false);
+        const choose = (name: string) => page.locator('[data-fkey="updateMode"]').getByRole('radio', { name }).check();
+        const type = async (text: string) => {
+            await focusCodeEnd(editor);
+            await page.keyboard.type(text);
+        };
+        if (!useScript) await choose('After each message');
+        const statement = useScript ? 'return 1' : 'UPDATE jobs SET done = 1';
+        await type(statement);
+        await expect.poll(() => codeValue(editor)).toBe(statement);
+
+        await choose('Never');
+        await type('x');
+        expect(await codeValue(editor)).toBe(statement);
+        await choose(useScript ? 'Once for all rows' : 'Once after all messages');
+        await type(';');
+        await expect.poll(() => codeValue(editor)).toBe(statement + ';');
+    });
+}
+
 async function expectCompletionScope(page: Page, channelId: string, context: string) {
     await expect.poll(() => page.evaluate(async () => {
         const path = '/core/script-completions.js';

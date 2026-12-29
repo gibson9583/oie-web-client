@@ -236,14 +236,16 @@ function CodeField({ value, language, minHeight, placeholder, onChange, disabled
         if (ed.getValue() !== next)
             ed.setValue(next);
     }, [value]);
-    // Reflect disabled (Swing setEnabled) onto the editor: the baseline textarea
-    // honours readOnly; a richer registry editor reads opts.readOnly on edit.
+    // A pending Monaco upgrade reads opts. An already mounted editor needs
+    // its own update so mode changes preserve the model and undo history.
     useEffect(() => {
         const ed = edRef.current;
-        if (ed && ed.opts)
-            ed.opts.readOnly = !!disabled;
-        if (ed && ed.area)
-            ed.area.readOnly = !!disabled;
+        const readOnly = !!disabled;
+        if (ed?.opts)
+            ed.opts.readOnly = readOnly;
+        if (ed?.area)
+            ed.area.readOnly = readOnly;
+        ed?.monaco?.updateOptions({ readOnly });
     }, [disabled]);
     // Keep the marker outside either editor implementation so validation reaches
     // Monaco and the fallback textarea without depending on their internals.
