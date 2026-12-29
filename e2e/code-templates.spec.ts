@@ -133,6 +133,73 @@ for (const propertyVersion of ['']) {
     });
 }
 
+test('a confirmed template refresh blocks Save until the discarded deletion is gone', async ({ page }) => {
+    // WebKit omits Blob contents from intercepted multipart requests. Read
+    // the original fields without delaying or altering the outgoing fetch.
+    await page.addInitScript(() => {
+        const send = window.fetch;
+        window.fetch = (...args: Parameters<typeof fetch>) => {
+            const [input, init] = args;
+            if (init?.method === 'POST' && init.body instanceof FormData
+                && new URL(input instanceof Request ? input.url : String(input), location.href).pathname === '/api/codeTemplateLibraries/_bulkUpdate') {
+                (window as any).templateParts = Promise.all(Array.from(init.body.entries(), async ([name, part]) =>
+                    [name, typeof part === 'string' ? part : await part.text()]));
+            }
+            return send(...args);
+        };
+    });
+    const writes: string[] = [];
+    page.on('request', request => {
+        if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/codeTemplateLibraries/_bulkUpdate') {
+            writes.push(request.headers()['content-type']);
+        }
+    });
+    await page.goto('/code-templates');
+    const template = page.locator('[data-row-key="template:tpl-1"]');
+    const save = page.getByRole('button', { name: 'Save Changes', exact: true });
+    const remove = async () => {
+        await template.click();
+        await page.getByRole('button', { name: 'Delete Code Template' }).click();
+        await page.getByRole('dialog', { name: 'Delete Code Template' }).getByRole('button', { name: 'Delete' }).click();
+        await expect(template).toHaveCount(0);
+        await expect(save).toBeVisible();
+    };
+    await remove();
+    const prompt = page.getByRole('dialog', { name: 'Refresh' });
+    await page.locator('[data-row-key="library:lib-1"]').press('Shift+F10');
+    await page.getByRole('menuitem', { name: 'Refresh', exact: true }).click();
+    await prompt.getByRole('button', { name: 'Cancel' }).click();
+    await expect(save).toBeVisible();
+    await expect(template).toHaveCount(0);
+
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/codeTemplateLibraries?*', async route => { await pending; await route.fallback(); }, { times: 1 });
+    try {
+        await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+        const read = page.waitForRequest('**/api/codeTemplateLibraries?*');
+        await prompt.getByRole('button', { name: 'Refresh', exact: true }).click();
+        expect(new URL((await read).url()).searchParams.get('includeCodeTemplates')).toBe('true');
+        await expect(prompt).toHaveCount(0);
+        await page.keyboard.press('Control+s');
+    } finally { release(); }
+    await expect(template).toBeVisible();
+    await expect(save).toHaveCount(0);
+    expect(writes).toEqual([]);
+
+    // The lock must release for a new, deliberate deletion.
+    await remove();
+    await page.keyboard.press('Control+s');
+    await expect(page.getByText('Code templates saved', { exact: true })).toBeVisible();
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatch(/^multipart\/form-data;\s*boundary=/);
+    const fields = await page.evaluate(() => (window as any).templateParts as Promise<[string, string][]>);
+    expect(fields.map(([name]) => name)).toEqual(['libraries', 'updatedCodeTemplates', 'removedLibraryIds', 'removedCodeTemplateIds']);
+    const parts = Object.fromEntries(fields.map(([name, json]) => [name, JSON.parse(json)]));
+    assertAttributesFirst(parts);
+    expect(parts.removedCodeTemplateIds).toEqual({ set: { string: ['tpl-1'] } });
+});
+
 test('bulk save detects a concurrent revision and retries only after confirmation', async ({ page }) => {
     const overrides: string[] = [];
     const bodies: string[] = [];

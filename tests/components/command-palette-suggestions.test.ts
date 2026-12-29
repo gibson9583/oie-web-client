@@ -7,6 +7,7 @@ import { makeChannel } from '../../e2e/connector-fixtures.js';
 import { DEFAULT_FIXTURES } from '../../e2e/fixtures.js';
 import type { EngineRequest } from '../engine.js';
 import { mountApp } from './app.jsx';
+import { close, open as openPalette } from './palette-actions.js';
 
 const messages = '/messages/c-started';
 const editChannel = '/channels/c-started/edit';
@@ -31,13 +32,7 @@ async function click(element: HTMLElement) {
 
 async function open() {
     await waitFor(() => expect(document.querySelector('.shell')).toBeTruthy());
-    await act(async () => { fireEvent.keyDown(document, { key: 'k', ctrlKey: true }); });
-    await screen.findByRole('dialog', { name: 'Command palette' });
-}
-
-async function close() {
-    await act(async () => { fireEvent.keyDown(document, { key: 'Escape' }); });
-    expect(document.querySelector('.cmdk')).toBeNull();
+    await openPalette();
 }
 
 function fill(field: HTMLElement, value: string) {

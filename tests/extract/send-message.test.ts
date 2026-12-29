@@ -32,14 +32,16 @@ for (const failure of [
                 return { long: 1 };
             }
         });
-        await openSendMessageDialog(platform, 'c-started', undefined);
-        const error = screen.getByRole('dialog', { name: 'Unable to Load Destinations' });
+        const opening = openSendMessageDialog(platform, 'c-started', undefined);
+        const error = await screen.findByRole('dialog', { name: 'Unable to Load Destinations' });
         expect(error.textContent).toContain('No message has been sent');
         expect(screen.queryByRole('button', { name: 'Process Message' })).toBeNull();
         expect(reads).toHaveLength(1);
         expect(sends).toHaveLength(0);
         fireEvent.click(within(error).getByRole('button', { name: 'Retry' }));
-        const dialog = await screen.findByRole('dialog', { name: 'Message' });
+        await opening;
+        expect(error.isConnected).toBe(false);
+        const dialog = screen.getByRole('dialog', { name: 'Message' });
         for (const name of ['Selected', 'Excluded']) {
             const row = within(dialog).getByRole('row', { name });
             expect((within(row).getByRole('checkbox') as HTMLInputElement).checked).toBe(true);

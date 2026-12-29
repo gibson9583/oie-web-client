@@ -1,3 +1,4 @@
+import type { Locator } from '@playwright/test';
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
 import {
@@ -580,7 +581,14 @@ test('the message browser tree hides empty rows and expands or collapses a selec
     await expect(hideEmpty).toHaveAttribute('aria-pressed', 'false');
     await expect(tree.getByRole('gridcell', { name: 'empty', exact: true })).toBeVisible();
     await items.focus();
-    await tree.getByRole('button', { name: 'Actions for items' }).press('Enter');
+    const actions = tree.getByRole('button', { name: 'Actions for items' });
+    await page.keyboard.press('F2');
+    await expect(actions).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('menuitem', { name: 'Collapse All', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(actions).toBeFocused();
+    await page.keyboard.press('Enter');
     await page.getByRole('menuitem', { name: 'Collapse All', exact: true }).click();
     await expect(tree.getByRole('gridcell', { name: 'alpha', exact: true })).toHaveCount(0);
 });
@@ -622,6 +630,13 @@ test('the full-screen message tree inspects a JSON response body and falls back 
     await expect(dialog.getByRole('radio', { name: 'Tree View' })).toHaveCount(0);
 });
 
+async function expectPatientName(tree: Locator) {
+    const field = tree.page().getByRole('gridcell', { name: 'PID.5', exact: true });
+    const row = tree.getByRole('row').filter({ has: field });
+    await expect(row.getByRole('gridcell').getByText('SAMPLE^PERSON', { exact: true })).toBeVisible();
+    await expect(row.getByRole('button', { name: 'Actions for PID.5', exact: true })).toBeVisible();
+}
+
 test('the full-screen HL7v2 tree reuses serialization and retries through Web Support', async ({ page }) => {
     const hl7 = 'MSH|^~\\&|TEST|SENDER|RECV|FAC|20261116||ADT^A01|TREE001|P|2.5.1\rPID|1||||SAMPLE^PERSON';
     const payloads: string[] = [];
@@ -661,12 +676,12 @@ test('the full-screen HL7v2 tree reuses serialization and retries through Web Su
     const tree = dialog.getByRole('region', { name: 'Message tree' });
     await expect(tree.getByText('Parsed with engine defaults because the channel settings are unavailable.')).toBeVisible();
     await tree.getByRole('searchbox', { name: 'Filter fields' }).fill('Patient Name');
-    await expect(tree.getByRole('gridcell', { name: 'SAMPLE^PERSON', exact: true })).toBeVisible();
+    await expectPatientName(tree);
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'Full Screen' }).click();
     await dialog.getByRole('radio', { name: 'Tree View' }).click();
     await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('Patient Name');
-    await expect(tree.getByRole('gridcell', { name: 'SAMPLE^PERSON', exact: true })).toBeVisible();
+    await expectPatientName(tree);
     expect(payloads).toEqual([hl7, hl7]);
 });
 
@@ -708,7 +723,7 @@ test('the HL7v2 tree uses the delimiter configured for each stored stage', async
         const dialog = page.getByRole('dialog', { name: `Message 12345 — Source — ${stage}` });
         await dialog.getByRole('radio', { name: 'Tree View' }).click();
         await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('PID.5');
-        await expect(dialog.getByRole('gridcell', { name: 'SAMPLE^PERSON', exact: true })).toBeVisible();
+        await expectPatientName(dialog.getByRole('region', { name: 'Message tree' }));
         if (stage === 'Encoded') {
             await dialog.getByRole('searchbox', { name: 'Filter fields' }).fill('NTE.3');
             await expect(dialog.getByRole('gridcell', { name: 'Line 1 Line 2' }).locator('.mt-text'))

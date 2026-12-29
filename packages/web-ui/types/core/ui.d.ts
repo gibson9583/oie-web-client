@@ -85,6 +85,9 @@ export interface Column<T = any> {
     defaultHidden?: boolean;
 }
 export interface DataTableOptions<T = any> {
+    /** Single-record inspection (Events). Operational tables move focus only. */
+    inspectOnMove?: boolean;
+    label?: string;
     selectable?: 'single' | 'multi' | false;
     onSelect?(rows: T[]): void;
     onActivate?(row: T): void;
@@ -201,6 +204,10 @@ export declare class DataTable<T = any> {
     manager: ColumnManager | null;
     el: HTMLElement;
     lastKey?: string;
+    active: string | null;
+    order: string[];
+    status: HTMLElement;
+    menu: HTMLElement | null;
     constructor(columns: Column<T>[], options?: DataTableOptions<T>);
     visibleColumns(): Column<T>[];
     saveHidden(): void;
@@ -209,9 +216,12 @@ export declare class DataTable<T = any> {
     key(row: T): string;
     selectedRows(): T[];
     clearSelection(): void;
+    paintSelection(): void;
+    rowMenu(row: T, tr: HTMLElement, event?: MouseEvent): void;
+    onRowKey(e: KeyboardEvent, body: HTMLElement, rows: T[]): void;
     sortedRows(): T[];
     render(): void;
-    handleSelect(row: T, e: MouseEvent): void;
+    handleSelect(row: T, e: MouseEvent | KeyboardEvent): void;
 }
 export declare function initTruncationTitles(): void;
 export declare function field(label: string | Node, control: Node, hint?: string): HTMLElement;

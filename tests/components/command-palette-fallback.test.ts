@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { expect, test, vi } from 'vitest';
-import { act, fireEvent, isInaccessible, screen, waitFor } from '@testing-library/react';
+import { act, isInaccessible, screen, waitFor } from '@testing-library/react';
 import type { Platform } from '@oie/web-shell';
 import { makeChannel } from '../../e2e/connector-fixtures.js';
 import { mountApp } from './app.jsx';
-import { activate, labels, open, search } from './palette-actions.js';
+import { activate, close, labels, open, search } from './palette-actions.js';
 
 const singleton = (id = 'clinical-alpha', name = 'Clinical Admissions') => ({
     map: { entry: { string: [id, name] } },
@@ -15,11 +15,6 @@ async function events(response: unknown, plugins: object[] = []) {
     const app = await mountApp('/events', { fixtures: { 'GET /channels/idsAndNames': response }, plugins });
     await screen.findByPlaceholderText('Event name contains…');
     return app;
-}
-
-async function close() {
-    await act(async () => { fireEvent.keyDown(document, { key: 'Escape' }); });
-    expect(document.querySelector('.cmdk')).toBeNull();
 }
 
 test('direct Channels landing decodes a singleton XStream map and navigates to edit', async () => {

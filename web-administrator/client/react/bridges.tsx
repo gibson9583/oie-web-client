@@ -14,6 +14,7 @@ import { mergeNav, normalizeLayout } from '../core/nav-layout.js';
 import { platform } from '@oie/web-shell';
 import { timezoneMode, cycleTimezone, resolvedAbbr, onTimezoneChange } from '../core/timezone.js';
 import { iconPath } from '../core/icons.js';
+import { actionDots } from '../core/action-menu-button.js';
 import api, { onConnectionChange, isEngineReachable } from '@oie/web-api';
 
 /* ---- store ---- */
@@ -476,5 +477,16 @@ export function Icon({ name, size = 16 }: any) {
             strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
             <path d={iconPath(name)} />
         </svg>
+    );
+}
+
+export function ActionMenuButton({ className, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) {
+    return (
+        <button type="button" aria-haspopup="menu"
+            className={className ? `action-menu-button ${className}` : 'action-menu-button'} {...props}>
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+                {actionDots.map(dot => <circle key={dot.cx} {...dot} />)}
+            </svg>
+        </button>
     );
 }

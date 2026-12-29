@@ -398,6 +398,7 @@ code, pre, .mono { font-family: var(--font-mono); }
 
 .topbar {
     grid-area: topbar;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 13px;
@@ -1361,7 +1362,7 @@ input[type=checkbox]:focus-visible, input[type=radio]:focus-visible {
 }
 .cmdk-foot span { display: inline-flex; align-items: center; gap: 4px; }
 .cmdk-foot .cmdk-grammar { margin-left: auto; gap: 4px; }
-.cmdk-foot kbd {
+.cmdk-foot kbd, .keyboard-help kbd {
     padding: 1px 4px;
     background: var(--bg2);
     border: 1px solid var(--line-strong);
@@ -1996,13 +1997,6 @@ input[type=checkbox]:focus-visible, input[type=radio]:focus-visible {
 .mtree .mt-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); }
 .mtree .mt-joined { color: var(--text-dim); }
 .mtree .mt-count { font-family: var(--font-ui); color: var(--text-dim); font-weight: 400; }
-.mtree .mt-more {
-    flex: none; visibility: hidden; width: 22px; height: 16px; padding: 0;
-    border: 1px solid var(--line); border-radius: 5px; background: var(--bg2);
-    color: var(--text-dim); font: inherit; line-height: 1; cursor: pointer;
-}
-.mtree tr:hover .mt-more, .mtree tr.selected .mt-more, .mtree tr:focus-within .mt-more { visibility: visible; }
-.mtree .mt-more:hover, .mtree .mt-more:focus-visible { color: var(--accent); border-color: var(--accent); outline: none; }
 .mtree .mt-foot {
     display: flex; align-items: center; gap: 8px; flex: none; min-height: 38px; padding: 6px 12px;
     border-top: 1px solid var(--line); background: var(--bg1); font-size: 10.5px; color: var(--text-dim);
@@ -2190,7 +2184,7 @@ input[type=checkbox]:focus-visible, input[type=radio]:focus-visible {
 .msg-table th {
     position: sticky;
     top: 0;
-    z-index: 1;
+    z-index: 2; /* Keep the column menu above scrolling row actions. */
     text-align: left;
     font-weight: 600;
     color: var(--text-dim);
@@ -2213,6 +2207,20 @@ input[type=checkbox]:focus-visible, input[type=radio]:focus-visible {
     cursor: pointer;
     user-select: none;
 }
+.msg-table button.msg-twisty {
+    appearance: none;
+    background: transparent;
+    border: 0;
+    border-radius: 5px;
+    padding: 0;
+    width: 24px;
+    height: 24px;
+    margin: -4px 0 -4px -5px;
+    font: inherit;
+    vertical-align: middle;
+}
+.msg-table button.msg-twisty:enabled:hover { background: var(--accent-glow); color: var(--accent); }
+.msg-table button.msg-twisty:disabled { cursor: default; opacity: 0.5; }
 .msg-table td.indent { padding-left: 23px; }
 /* Empty model value — centered, faint "--" placeholder (Swing parity). */
 .msg-table td.cell-dash { text-align: center; color: var(--text-faint); }
@@ -3701,3 +3709,109 @@ textarea:focus, select:focus {
 
 /* Badges / tags → shadcn badge shape (rounded-md). */
 .tag { border-radius: 5px; }
+
+/* Keyboard paths share the existing surface and theme tokens. */
+.skip-main {
+    position: fixed; z-index: 150; top: 6px; left: 8px; transform: translateY(-150%);
+    background: var(--bg2); color: var(--text); padding: 8px 12px; border-radius: 5px;
+}
+.skip-main:focus { transform: none; }
+/* Only the table scrolls, so focusing the checkbox never hides the first rows. */
+.modal.modal-shortcuts { width: min(640px, calc(100vw - 40px)); }
+.modal-shortcuts .modal-body, .keyboard-help { display: flex; flex-direction: column; min-height: 0; }
+.keyboard-help { gap: 12px; }
+.keyboard-help .check { align-self: flex-start; flex: none; }
+.keyboard-help table.dt { table-layout: fixed; }
+.keyboard-help table.dt :is(th, td) { white-space: normal; overflow-wrap: anywhere; }
+.keyboard-help thead th:first-child { width: 58%; }
+.keyboard-help .group-row th {
+    position: static;
+    padding-block: var(--row-pad-y);
+    font-size: inherit;
+    font-weight: 600;
+    letter-spacing: normal;
+    text-transform: none;
+    color: var(--text);
+    background: color-mix(in srgb, var(--text) 4%, transparent);
+    border-color: var(--line);
+}
+.keyboard-help .shortcut-note:not([hidden]) { display: block; color: var(--text-dim); font-size: 10.5px; }
+.keyboard-help .shortcut-chord {
+    display: inline-flex;
+    align-items: center;
+    vertical-align: middle;
+    gap: 2px;
+    max-width: 100%;
+    flex-wrap: wrap;
+    color: var(--text-dim);
+}
+.keyboard-help kbd { font-size: 10.5px; color: var(--text); background: var(--bg1); }
+@media (max-width: 480px) {
+    .modal-shortcuts .modal-body { padding: 10px; }
+    .keyboard-help table.dt :is(th, td) { padding-inline: 6px; }
+    .keyboard-help thead th:first-child { width: 50%; }
+}
+@media (max-height: 480px) {
+    .modal.modal-shortcuts { max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); }
+    .modal-shortcuts :is(.modal-header, .modal-foot) { padding-block: 6px; }
+    .modal-shortcuts .modal-body { padding-block: 8px; }
+    .keyboard-help { gap: 8px; }
+    .keyboard-help table.dt :is(th, td) { padding-block: min(3px, var(--row-pad-y)); }
+}
+:where(button, a, [tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rail button:focus-visible, .topbar button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+:is(.dt,.msg-table) tbody tr, [role=option] { scroll-margin-block-start: 34px; }
+.action-menu-button {
+    display: inline-flex; flex: none; align-items: center; justify-content: center;
+    appearance: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 5px;
+    background: transparent; color: var(--text-dim); cursor: pointer;
+}
+.action-menu-button svg { flex: none; pointer-events: none; }
+.action-menu-button:is(:hover,:active) { background: var(--accent-glow); color: var(--accent); }
+.action-menu-button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.rail .action-menu-button { color: var(--rail-fg); }
+.rail .action-menu-button:is(:hover,:active) {
+    background: color-mix(in srgb, var(--rail-fg) 17%, transparent); color: var(--rail-fg);
+}
+.rail .action-menu-button:focus-visible { outline-color: var(--rail-fg); outline-offset: -1px; }
+
+/* Reserve the button's target even at compact density. Keep the full 10px
+   resize grip beside it. Auto-layout tables need stable padding on hover. */
+table:is(.dt,.msg-table) td:has(> .tree-row-actions) { position: relative; }
+table:is(.dt,.msg-table) :is(td:has(> .tree-row-actions), th:has(> .tree-column-actions)) {
+    height: 25px; padding-inline-end: 29px;
+}
+table.dt-resizable th:has(> .tree-column-actions):has(> .col-resize) { padding-inline-end: 35px; }
+.dt-resizable td:has(> .tree-row-actions) > span { max-width: 100%; overflow: hidden; vertical-align: middle; }
+/* At the 40px column minimum, let the disclosure use the cell's start
+   padding so both the disclosure and the action button remain clickable. */
+.dt-resizable td:has(> .tree-row-actions) > span:has(> .twisty:not(:empty)) {
+    min-width: 10px; margin-inline-start: min(0px, 100% - 10px);
+}
+.mtree td:has(.mt-more) { height: 25px; }
+.tree-row-actions, .tree-column-actions {
+    position: absolute; inset-inline-end: 4px; top: 50%; transform: translateY(-50%); z-index: 1;
+}
+th:has(> .col-resize) > .tree-column-actions { inset-inline-end: 10px; }
+@media (hover: hover) and (pointer: fine) {
+    tr:not(:hover,:focus-within) .tree-row-actions, th:not(:hover,:focus-within) > .tree-column-actions,
+    .mtree tr:not(:hover,:focus-within,.selected) .mt-more { opacity: 0; pointer-events: none; }
+    /* Fixed columns can give their full width back to the header while idle. */
+    table.dt-resizable th:not(:hover,:focus-within):has(> .tree-column-actions) { padding-inline-end: 11px; }
+}
+[role=option]:focus-visible, .split-handle:focus-visible, :is(.dt,.msg-table) th:focus-visible, .msg-table tbody tr:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: -2px;
+}
+.rail-collapsed .rail .rail-pane-header { visibility: hidden; }
+.rail-pane-header > button.pane-title {
+    flex: 1; min-width: 0; text-align: left; cursor: pointer;
+    appearance: none; background: none; border: 0; padding: 0;
+    font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit;
+}
+@media (max-width: 768px) {
+    .rail-collapsed .rail { visibility: hidden; }
+}
+@media (forced-colors: active) {
+    :focus-visible, table:is(.dt,.msg-table) tbody tr:focus-visible { outline: 3px solid Highlight !important; outline-offset: -3px; }
+    .dt tr.selected td { border-bottom: 2px solid CanvasText; }
+}

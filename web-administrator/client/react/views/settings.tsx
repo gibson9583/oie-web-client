@@ -1,3 +1,6 @@
+import { editorRows } from '../../core/editor-rows.js';
+import { rowKeyAllowed, rowPoint } from '../../core/row-navigation.js';
+import { useShortcut } from '../shortcuts.js';
 /*
  * Settings view — server configuration with the same tabs as the Swing
  * Administrator's Settings panel: Server, Administrator, Tags, Configuration
@@ -21,7 +24,7 @@
 
 import { withEditorSave } from '../save-lock.js';
 import { loadConfigurationMapImport, serializeConfigurationMap } from './configuration-map-import.js';
-import { useState, useEffect, useRef, useReducer, useMemo, useSyncExternalStore, type CSSProperties } from 'react';
+import { useId, useState, useLayoutEffect, useEffect, useRef, useReducer, useMemo, useSyncExternalStore, type CSSProperties } from 'react';
 import { h, icon, toast, taskButton, confirmDialog, promptDialog, modal, field, textInput, checkbox, saveFile, pickFile, contextMenu, createCodeEditor } from '@oie/web-ui';
 import { registerUnsavedCheck } from '../../core/unsaved.js';
 import { detectType } from '../../core/content-highlight.js';
@@ -35,7 +38,7 @@ import { checkImportVersionFromDoc } from '../../core/import-guard.js';
 import { setTheme, setTableDensity, setFontUi, setFontMono, FONT_UI_OPTIONS, FONT_MONO_OPTIONS, getState, setState } from '../../core/store.js';
 import { ViewTasks, mountReact } from '../mount.jsx';
 import { canViewSettingsTab, settingsTabId } from '../../core/settings-navigation.js';
-import { useStoreKey, applyEnvironmentColor, environmentColorVars, darkSurfaceTint, parseColorPref, serializeColorPref } from '../bridges.jsx';
+import { ActionMenuButton, useStoreKey, applyEnvironmentColor, environmentColorVars, darkSurfaceTint, parseColorPref, serializeColorPref } from '../bridges.jsx';
 import { PluginSlot } from '../plugin-slot.jsx';
 import { AccessDeniedView } from '../access-denied.jsx';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
@@ -153,7 +156,13 @@ function TabLoadFailed({ error }: any) {
 }
 
 function Field({ label, children, className = '' }: any) {
-    return <div className={'field ' + className}><label>{label}</label>{children}</div>;
+    const id = useId();
+    return <div className={'field ' + className} ref={host => {
+        const input = host?.querySelector('input:not([type=hidden]),textarea,select');
+        if (input && !input.closest('label') && !input.matches('[aria-label],[aria-labelledby]')) {
+            input.setAttribute('aria-labelledby', id);
+        }
+    }}><label id={id}>{label}</label>{children}</div>;
 }
 
 /* Stacked label-left / control-right row (Swing settings layout; one preference
@@ -1030,6 +1039,7 @@ function TagsTab({ ctx }: any) {
     const [tags, setTags] = useState<any>(null);          // null = loading
     const tagsNowRef = useRef(tags);
     tagsNowRef.current = tags;
+    const loadGenRef = useRef(0);
     const [allChannels, setAllChannels] = useState([] as any[]);
     const [selectedId, setSelectedId] = useState<any>(null);
     const [chFilter, setChFilter] = useState('');
@@ -1042,24 +1052,29 @@ function TagsTab({ ctx }: any) {
     const touch = () => setTags((prev: any) => (prev ? prev.slice() : prev));
 
     const currentTag = (tags || []).find((t: any) => t.id === selectedId) || null;
+    const canEdit = (tag?: any) => current() && !getState('editorSave') && !!tagsNowRef.current
+        && (!tag || tagsNowRef.current.includes(tag));
 
     async function load() {
         if (!current()) return;
+        // A manual Refresh can supersede the initial read. Only the latest
+        // complete pair may authorize a full-set replacement.
+        const gen = ++loadGenRef.current;
         setLoadError(null);
         try {
             const [tagList, idsAndNames] = await Promise.all([
                 api.server.channelTags(),
                 api.channels.idsAndNames()
             ]);
-            if (!current()) return;
-            setTags(tagList);
+            if (!current() || gen !== loadGenRef.current) return;
             setAllChannels(channelIdNamePairs(idsAndNames));
+            setTags(tagList);
             setSelectedId(null);
             tableRef.current?.clearSelection();
         } catch (e: any) {
-            if (!current()) return;
+            if (!current() || gen !== loadGenRef.current) return;
             toast(`Failed to load tags: ${e.message}`, 'error');
-            setLoadError(String(e.message || e));
+            if (!tagsNowRef.current) setLoadError(String(e.message || e));
         }
     }
 
@@ -1069,6 +1084,7 @@ function TagsTab({ ctx }: any) {
     }
 
     function toggleChannel(tag: any, id: any, on: any) {
+        if (!canEdit(tag)) return;
         const cur = new Set(tagChannelIds(tag));
         if (on) cur.add(id); else cur.delete(id);
         setTagChannelIds(tag, [...cur]);
@@ -1076,6 +1092,7 @@ function TagsTab({ ctx }: any) {
     }
 
     function bulkSelect(checked: any) {
+        if (!canEdit()) return;
         const tag = tagsNowRef.current?.find((t: any) => t.id === selectedId) || null;
         if (!tag) { toast('Select a tag first', 'warn'); return; }
         const cur = new Set(tagChannelIds(tag));
@@ -1088,10 +1105,11 @@ function TagsTab({ ctx }: any) {
     }
 
     async function addTag() {
-        if (!current()) return;
+        if (!canEdit()) return;
+        const list = tagsNowRef.current;
         const name = await promptDialog('New Tag', 'Tag name');
-        if (!current() || name === null || name.trim() === '') return;
-        setTags((prev: any) => [...(prev || []), {
+        if (!canEdit() || tagsNowRef.current !== list || name === null || name.trim() === '') return;
+        setTags([...list, {
             id: crypto.randomUUID(),
             name: fixTagName(name),
             channelIds: '',
@@ -1101,6 +1119,7 @@ function TagsTab({ ctx }: any) {
     }
 
     function editTag(tag: any) {
+        if (!canEdit(tag)) return;
         const nameInput = textInput(tag.name || '', { maxlength: 24, title: 'Letters, numbers, spaces, - and _ only (max 24 chars)' });
         const colorInput = h('input', { type: 'color', value: colorToHex(tag.backgroundColor), class: 'w-[60px] p-0.5' });
         modal({
@@ -1113,6 +1132,7 @@ function TagsTab({ ctx }: any) {
                 {
                     label: 'OK', primary: true,
                     onClick: () => {
+                        if (!canEdit(tag)) return;
                         tag.name = fixTagName(nameInput.value);
                         const alpha = tag.backgroundColor && tag.backgroundColor.alpha !== undefined
                             ? tag.backgroundColor.alpha : 255;
@@ -1126,11 +1146,11 @@ function TagsTab({ ctx }: any) {
     }
 
     async function removeTag(tagArg: any) {
-        if (!current()) return;
+        if (!canEdit(tagArg)) return;
         const tag = tagArg || tagsNowRef.current?.find((t: any) => t.id === selectedId) || null;
         if (!tag) { toast('Select a tag first', 'warn'); return; }
         if (await confirmDialog('Remove Tag', `Remove tag "${tag.name}"? Save to apply.`, { danger: true, okLabel: 'Remove' })) {
-            if (!current()) return;
+            if (!canEdit(tag)) return;
             setTags((prev: any) => prev.filter((t: any) => t !== tag));
             setSelectedId((prev: any) => (prev === tag.id ? null : prev));
             ctx.markDirty();
@@ -1140,9 +1160,9 @@ function TagsTab({ ctx }: any) {
     function save() { return withEditorSave(saveUnlocked); }
 
     async function saveUnlocked() {
-        if (!current()) return false;
+        if (!current() || !tagsNowRef.current) return false;
         try {
-            await api.server.setChannelTags(tagsNowRef.current || []);
+            await api.server.setChannelTags(tagsNowRef.current);
             if (!current()) return false;
             ctx.markClean();
             toast('Tags saved');
@@ -1180,7 +1200,7 @@ function TagsTab({ ctx }: any) {
         columnsMenu: true,
         columnsMenuKey: 'webadmin-cols-tags',
         onSelect: (rows: any) => setSelectedId(rows[0] ? rows[0].id : null),
-        onActivate: (t: any) => editRef.current(t),
+        onActivate: (t: any) => { if (platform.checkTask('settings_Tags', 'doSave')) editRef.current(t); },
         onContextMenu: (t: any, e: any) => {
             setSelectedId(t.id);
             if (tableRef.current) { tableRef.current.selected = new Set([t.id]); tableRef.current.render(); }
@@ -1202,15 +1222,16 @@ function TagsTab({ ctx }: any) {
     }, []);
 
     // Selection-dependent tasks only show when a tag is selected.
+    const ready = tags !== null;
     useEffect(() => {
         ctx.setTasks('Tag Tasks', [
-            taskButton('Refresh', 'refresh', () => loadRef.current(), { task: 'doRefresh', group: 'settings_Tags' }),
-            taskButton('Save', 'save', () => saveRef.current(), { primary: true, task: 'doSave', group: 'settings_Tags' }),
-            taskButton('Add Tag', 'plus', () => addRef.current(), { task: 'doSave', group: 'settings_Tags' }),
+            taskButton('Refresh', 'refresh', () => withEditorSave(loadRef.current, 'Loading tags…'), { task: 'doRefresh', group: 'settings_Tags' }),
+            taskButton('Save', 'save', () => saveRef.current(), { primary: true, disabled: !ready, task: 'doSave', group: 'settings_Tags' }),
+            taskButton('Add Tag', 'plus', () => addRef.current(), { disabled: !ready, task: 'doSave', group: 'settings_Tags' }),
             selectedId ? taskButton('Remove Tag', 'trash', () => removeRef.current(), { danger: true, task: 'doSave', group: 'settings_Tags' }) : null
         ]);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [selectedId]);
+    }, [selectedId, ready]);
 
     if (loadError) return <TabLoadFailed error={loadError} />;
     if (!tags) return <div className="loading-block"><div className="spinner" />Loading…</div>;
@@ -1395,14 +1416,15 @@ function openConfigurationValueModal(
         overlay.addEventListener('click', blockOutsideClick, true);
     }
     blockEscape = (e: KeyboardEvent) => {
-        if (e.key === 'Escape' && isDirty) {
+        // Radix checks defaultPrevented on document capture. Block dismissal
+        // here, but let the editor dismiss its own suggestions or Find.
+        if (e.key === 'Escape' && isDirty && e.target instanceof Element && dialog.el.contains(e.target)
+            && !e.target.closest('[role=menu]') && !dialog.el.querySelector('[role=menu]')) {
             e.preventDefault();
-            e.stopPropagation();
-            e.stopImmediatePropagation();
         }
     };
     window.addEventListener('keydown', blockEscape, true);
-    setTimeout(() => { try { editor.focus && editor.focus(); } catch { /* ignore */ } }, 30);
+    if (dialog.el.contains(document.activeElement) && !dialog.el.querySelector('.modal-body :focus')) editor.focus?.();
     return {
         rowId: row._id,
         isDirty: () => isDirty,
@@ -1625,6 +1647,18 @@ function ConfigurationMapTab({ ctx }: any) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [filterText, structureVersion]);
 
+    const bodyRef = useRef<HTMLTableSectionElement>(null);
+    const [attach] = useState(editorRows);
+    useLayoutEffect(() => {
+        const body = bodyRef.current;
+        if (!body || !rows) return;
+        const visible = rows.filter((r: any) => visibleIds.has(r._id));
+        return attach(body, visible.map((row: any, i: number) => ({
+            key: String(row._id), element: body.rows[i], select: () => editValue(row),
+            menu: (point: ReturnType<typeof rowPoint>) => openRowMenu(row, point)
+        })));
+    });
+
     if (loadError) return <TabLoadFailed error={loadError} />;
     if (!rows) return <div className="loading-block"><div className="spinner" />Loading…</div>;
 
@@ -1681,6 +1715,20 @@ function ConfigurationMapTab({ ctx }: any) {
         }
     }
 
+    const canEdit = () => !loading && platform.checkTask('settings_Configuration Map', 'doSave');
+    const openRowMenu = (row: any, point: { clientX: number; clientY: number }) => {
+        const change = (fn: (i: number) => void) => {
+            const index = rowsNowRef.current?.findIndex((item: any) => item._id === row._id);
+            if (canEdit() && index >= 0) fn(index);
+        };
+        const gate = { task: 'doSave', group: 'settings_Configuration Map' };
+        contextMenu(point.clientX, point.clientY, [
+            { label: 'Edit Value', icon: 'edit', onClick: () => editValue(row) }, '-',
+            { ...gate, label: 'Insert Row Above', icon: 'plus', onClick: () => change(insertAt) },
+            { ...gate, label: 'Insert Row Below', icon: 'plus', onClick: () => change(i => insertAt(i + 1)) }, '-',
+            { ...gate, label: 'Delete Row', icon: 'trash', onClick: () => change(deleteAt) }
+        ]);
+    };
     const valueType = showValues ? 'text' : 'password';
 
     return (
@@ -1716,33 +1764,21 @@ function ConfigurationMapTab({ ctx }: any) {
             <div className="panel-body flush">
                 <div className={`dt-wrap${loading ? ' opacity-50 pointer-events-none select-none' : ''}`} inert={loading || undefined}>
                     <table className="dt">
-                        <thead><tr><th>Key</th><th>Value</th><th>Comment</th><th className="w-10"></th></tr></thead>
-                        <tbody>
+                        <thead><tr><th>Key</th><th>Value</th><th>Comment</th><th className="w-20">Actions</th></tr></thead>
+                        <tbody ref={bodyRef}>
                             {rows.map((row: any, i: any) => visibleIds.has(row._id) && (
-                                <tr key={row._id}
-                                    onContextMenu={(e: any) => {
-                                        e.preventDefault();
-                                        // Row edits ride doSave like the Add Row button (RBAC.md §3).
-                                        contextMenu(e.clientX, e.clientY, [
-                                            { label: 'Edit Value', icon: 'edit', onClick: () => editValue(row) },
-                                            '-',
-                                            { label: 'Insert Row Above', icon: 'plus', task: 'doSave', group: 'settings_Configuration Map', onClick: () => insertAt(i) },
-                                            { label: 'Insert Row Below', icon: 'plus', task: 'doSave', group: 'settings_Configuration Map', onClick: () => insertAt(i + 1) },
-                                            '-',
-                                            { label: 'Delete Row', icon: 'trash', task: 'doSave', group: 'settings_Configuration Map', onClick: () => deleteAt(i) }
-                                        ]);
-                                    }}>
-                                    <td><input type="text" value={row.key} onChange={(e: any) => patchRow(row._id, { key: e.target.value })} /></td>
+                                <tr key={row._id} onContextMenu={e => { e.preventDefault(); openRowMenu(row, e); }}>
+                                    <td><input type="text" aria-label="Key" value={row.key} onChange={(e: any) => patchRow(row._id, { key: e.target.value })} /></td>
                                     <td onClick={() => editValue(row)} className="cursor-pointer">
                                         <div className="flex items-center gap-1">
                                             <input
                                                 type={valueType}
                                                 readOnly
                                                 className="cursor-pointer flex-1"
-                                                title="Click to edit value"
+                                                title="Click to edit value" aria-label="Value"
                                                 value={row.value}
                                                 onKeyDown={(e: any) => {
-                                                    if (e.key === 'Enter' || e.key === ' ') {
+                                                    if (rowKeyAllowed(e.nativeEvent) && (e.key === 'Enter' || e.key === ' ')) {
                                                         e.preventDefault();
                                                         editValue(row);
                                                     }
@@ -1750,9 +1786,11 @@ function ConfigurationMapTab({ ctx }: any) {
                                             />
                                         </div>
                                     </td>
-                                    <td><input type="text" value={row.comment} onChange={(e: any) => patchRow(row._id, { comment: e.target.value })} /></td>
+                                    <td><input type="text" aria-label="Comment" value={row.comment} onChange={(e: any) => patchRow(row._id, { comment: e.target.value })} /></td>
                                     <td>
-                                        <button type="button" className="icon-btn" title="Remove row" onClick={() => deleteAt(i)}>
+                                        <ActionMenuButton aria-label="Row actions"
+                                            onClick={e => openRowMenu(row, rowPoint(e.currentTarget))} />
+                                        <button type="button" className="icon-btn" title="Remove row" disabled={!canEdit()} onClick={() => deleteAt(i)}>
                                             <span className="inline-flex" ref={(el: any) => { if (el && !el.firstChild) el.appendChild(icon('trash')); }} />
                                         </button>
                                     </td>
@@ -1950,6 +1988,7 @@ function ResourcesTab({ ctx }: any) {
     const [entries, setEntries] = useState<any>(null);        // null = loading
     const entriesNowRef = useRef(entries);
     entriesNowRef.current = entries;
+    const loadGenRef = useRef(0);
     const containerIsArrayRef = useRef(false);           // round-trip the fetched container shape
     const [selectedId, setSelectedId] = useState<any>(null);
     const [loadError, setLoadError] = useState<any>(null);
@@ -1976,8 +2015,7 @@ function ResourcesTab({ ctx }: any) {
         return next;
     }
 
-    function container() {
-        const list = entriesNowRef.current || [];
+    function container(list: any[]) {
         if (containerIsArrayRef.current) return list.map((e: any) => e.obj);
         const out: any = {};
         for (const e of list) {
@@ -2021,10 +2059,11 @@ function ResourcesTab({ ctx }: any) {
 
     async function load(refreshTable = false) {
         if (!current()) return false;
+        const gen = ++loadGenRef.current;
         setLoadError(null);
         try {
             const resources = await api.server.resources();
-            if (!current()) return false;
+            if (!current() || gen !== loadGenRef.current) return false;
             const next = normalize(resources);
             const table = tableRef.current;
             setEntries(next);
@@ -2045,7 +2084,7 @@ function ResourcesTab({ ctx }: any) {
             }
             return true;
         } catch (e: any) {
-            if (!current()) return false;
+            if (!current() || gen !== loadGenRef.current) return false;
             toast(`Error loading resources: ${e.message}`, 'error');
             if (!entriesNowRef.current) setLoadError(String(e.message || e));
             return false;
@@ -2055,13 +2094,14 @@ function ResourcesTab({ ctx }: any) {
     // Create a new resource of the (only, for now) registered type, then edit it
     // in the detail panel below — the type plugin supplies the factory + editor.
     function addResource() {
+        const list = entriesNowRef.current;
+        if (!current() || !list || getState('editorSave')) return;
         const def = platform.resourceTypes()[0];
         if (!def || !def.create) { toast('No resource types are registered', 'warn'); return; }
-        const list = entriesNowRef.current || [];
         const template = list.find((e: any) => e.obj && e.obj['@version']);
         const obj = def.create({ version: template ? template.obj['@version'] : undefined, containerIsArray: containerIsArrayRef.current });
         const entry = { className: def.propertiesClass || DIRECTORY_RESOURCE_CLASS, obj };
-        setEntries((prev: any) => [...(prev || []), entry]);
+        setEntries((prev: any) => [...prev, entry]);
         // Adding SELECTS the new resource everywhere — table highlight, detail
         // pane, and the selection-gated tasks (the legacy opened the detail
         // without selecting the row, leaving the task pane out of sync).
@@ -2122,9 +2162,9 @@ function ResourcesTab({ ctx }: any) {
     function save() { return withEditorSave(saveUnlocked); }
 
     async function saveUnlocked() {
-        if (!current()) return false;
+        if (!current() || !entriesNowRef.current) return false;
         try {
-            await api.server.setResources(container());
+            await api.server.setResources(container(entriesNowRef.current));
             if (!current()) return false;
             ctx.markClean();
             toast('Resources saved');
@@ -2157,7 +2197,7 @@ function ResourcesTab({ ctx }: any) {
             key: 'globalScripts', label: 'Global Scripts', width: '110px',
             sortable: false,
             render: (e: any) => h('input', {
-                type: 'checkbox', checked: e.obj.includeWithGlobalScripts === true,
+                type: 'checkbox', 'aria-label': 'Global Scripts for ' + e.obj.name, checked: e.obj.includeWithGlobalScripts === true,
                 onClick: (ev: any) => ev.stopPropagation(),
                 onChange: (ev: any) => { e.obj.includeWithGlobalScripts = ev.target.checked; }
             })
@@ -2166,7 +2206,7 @@ function ResourcesTab({ ctx }: any) {
             key: 'loadParentFirst', label: 'Load Parent-First', width: '130px',
             sortable: false,
             render: (e: any) => h('input', {
-                type: 'checkbox', checked: e.obj.loadParentFirst === true,
+                type: 'checkbox', 'aria-label': 'Load Parent-First for ' + e.obj.name, checked: e.obj.loadParentFirst === true,
                 onClick: (ev: any) => ev.stopPropagation(),
                 onChange: (ev: any) => { e.obj.loadParentFirst = ev.target.checked; }
             })
@@ -2201,8 +2241,8 @@ function ResourcesTab({ ctx }: any) {
     useEffect(() => {
         ctx.setTasks('Resource Tasks', [
             taskButton('Refresh', 'refresh', () => refresh(), { task: 'doRefresh', group: 'settings_Resources' }),
-            taskButton('Save', 'save', () => saveRef.current(), { primary: true, task: 'doSave', group: 'settings_Resources' }),
-            taskButton('Add Resource', 'plus', () => addRef.current(), { task: 'doAddResource', group: 'settings_Resources' }),
+            taskButton('Save', 'save', () => saveRef.current(), { primary: true, disabled: !entries, task: 'doSave', group: 'settings_Resources' }),
+            taskButton('Add Resource', 'plus', () => addRef.current(), { disabled: !entries, task: 'doAddResource', group: 'settings_Resources' }),
             selected && !isDefault(selected) ? taskButton('Remove Resource', 'trash', () => removeRef.current(selected), { danger: true, task: 'doRemoveResource', group: 'settings_Resources' }) : null,
             selected ? taskButton('Reload Resource', 'refresh', () => reloadRef.current(selected), { task: 'doReloadResource', group: 'settings_Resources' }) : null
         ]);
@@ -2501,6 +2541,12 @@ function SettingsContent({ query, defs }: any) {
        dialog. (A fast double-click could have done the same before Radix.) One
        pending prompt at a time. */
     const switchingRef = useRef<object | null>(null);
+    useShortcut('save', () => saveRef.current(), () => !!activationRef.current && !switchingRef.current
+        && !!saveRef.current && dirtyRef.current && activeLabelRef.current === active
+        && (tasksRef.current.items as Array<HTMLElement | null>).some(item =>
+            item instanceof HTMLButtonElement && item.isConnected && !item.disabled
+            && item.dataset.task === 'doSave' && !!item.getClientRects().length)
+        && platform.checkTask('settings_' + active, 'doSave'));
     async function requestTab(label: string) {
         const source = activationRef.current;
         if (label === active || !source || switchingRef.current === source) return;
@@ -2564,7 +2610,7 @@ function SettingsContent({ query, defs }: any) {
             <ViewTasks>
                 <TasksPane title={title} items={items} />
             </ViewTasks>
-            <div className="view-body flush flex flex-col">
+            <div data-region="detail" className="view-body flush flex flex-col">
                 <TabsPrimitive.Root value={String(active)}
                     onValueChange={requestTab}
                     className="tabs-wrap flex flex-col flex-1 min-h-0 overflow-hidden">

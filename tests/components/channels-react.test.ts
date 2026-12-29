@@ -37,6 +37,14 @@ async function channels(overrides: Record<string, unknown> = {}) {
 }
 
 describe('Channels React view', () => {
+    test.each(['Enter', 'F10'])('Shift+%s opens row actions without entering the channel editor', async key => {
+        await channels();
+        const row = (await shown('Demo Started')).closest('tr')!;
+        expect(fireEvent.keyDown(row, { key, shiftKey: true })).toBe(false);
+        await screen.findByRole('menuitem', { name: 'Edit Channel' });
+        expect(location.pathname).toBe('/channels');
+    });
+
     test('renders the grouped channel tree with a real group and the Default Group', async () => {
         await channels();
 

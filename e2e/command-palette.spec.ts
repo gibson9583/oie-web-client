@@ -174,9 +174,15 @@ test('an early shortcut never fetches channels for a fully denied verified role'
         await expect(page.locator('.cmdk-opt')).toHaveCount(0);
         expect(pending.namesRequests()).toBe(0);
         await page.locator('.cmdk-field input').fill('/');
-        await expect(page.locator('.cmdk-opt')).toHaveCount(0);
+        // The local shortcut reference is the sole rail action with no server permission.
+        await expect(page.locator('.cmdk-opt .cmdk-label')).toHaveText(['Keyboard Shortcuts']);
         await page.locator('.cmdk-field input').fill('>Settings');
         await expect(page.locator('.cmdk-opt')).toHaveCount(0);
+        await page.keyboard.press('Escape');
+        await expect(page.locator('.rail-nav [data-nav-item]')).toHaveText(['Keyboard Shortcuts']);
+        await page.getByRole('button', { name: 'Keyboard Shortcuts' }).click();
+        await expect(page.getByRole('dialog', { name: 'Keyboard Shortcuts' })).toBeVisible();
+        expect(pending.namesRequests()).toBe(0);
     } finally { pending.release(); }
 });
 

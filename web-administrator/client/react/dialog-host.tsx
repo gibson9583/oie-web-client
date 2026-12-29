@@ -1,3 +1,5 @@
+import { rememberOpener } from './restore-focus.js';
+import { leaveEditorRow } from '../core/editor-rows.js';
 /*
  * Radix-backed renderer for core/ui.js's modal() factory.
  *
@@ -44,7 +46,7 @@ export function openRadixDialog(opts: any = {}) {
        its <Dialog.Trigger>, and these dialogs have none — they are opened from
        code — so without this focus would land nowhere. Captured here, before the
        dialog mounts, which is also what the DOM factory did. */
-    const opener = document.activeElement;
+    const opener = rememberOpener();
 
     const close = () => {
         if (closed) return;          // idempotent: an outside click and a button can race
@@ -116,12 +118,20 @@ function OneDialog({ entry }: any) {
                         {...(opts.label ? { 'aria-label': opts.label, 'aria-labelledby': undefined } : null)}
                         aria-describedby={undefined}
                         aria-busy={pending || undefined}
-                        onEscapeKeyDown={(e: any) => { if (pendingRef.current) e.preventDefault(); }}
+                        onEscapeKeyDown={event => {
+                            // Radix handles Escape on document capture, before
+                            // Monaco can close an editor widget or consume it.
+                            const editor = event.target instanceof Element && event.target.closest('.monaco-editor');
+                            if (pendingRef.current || event.repeat || event.isComposing || event.keyCode === 229 ||
+                                (editor && editor.querySelector('.suggest-widget.visible,.find-widget.visible,.parameter-hints-widget.visible')))
+                                event.preventDefault();
+                            else if (contentRef.current?.contains(event.target)) leaveEditorRow(event);
+                        }}
                         onInteractOutside={(e: any) => { if (pendingRef.current) e.preventDefault(); }}
                         onCloseAutoFocus={(e: any) => {
                             // preventDefault also suppresses Radix's own restore-to-trigger.
                             e.preventDefault();
-                            if (opener && opener.isConnected && opener.focus) opener.focus();
+                            opener();
                         }}
                         onOpenAutoFocus={(e: any) => {
                             /* Radix would focus the first tabbable, which is the
@@ -129,8 +139,10 @@ function OneDialog({ entry }: any) {
                                where the caret belongs in a prompt. */
                             const root = contentRef.current;
                             const primary = opts.focusPrimary && root?.querySelector(':scope > .modal-foot > .btn-primary');
+                            // Start on the active row when the first field belongs
+                            // to a composite. F2 enters its controls deliberately.
                             const target = primary || root?.querySelector(
-                                'input:not([disabled]), textarea:not([disabled]), select:not([disabled])');
+                                '[data-active-editor-row], input:not(:disabled,[type=hidden],[tabindex="-1"]), textarea:not(:disabled,[tabindex="-1"]), select:not(:disabled,[tabindex="-1"])');
                             if (!target) return;
                             e.preventDefault();
                             target.focus();

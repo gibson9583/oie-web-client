@@ -464,9 +464,11 @@ export function LoginForm({ onSuccess }: any) {
                 onKeyDown={(e: any) => {
                     // Explicit Enter-to-submit so pressing Enter in a field logs in
                     // regardless of native implicit-submission quirks.
-                    if (e.key === 'Enter' && !e.isComposing && e.target.tagName === 'INPUT') {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229
+                        && !e.nativeEvent.getModifierState('AltGraph') && !e.repeat && !e.defaultPrevented
+                        && !e.ctrlKey && !e.altKey && !e.metaKey && e.target.tagName === 'INPUT') {
                         e.preventDefault();
-                        submit(e);
+                        e.currentTarget.requestSubmit();
                     }
                 }}>
                 <div className="login-brand">
@@ -476,11 +478,11 @@ export function LoginForm({ onSuccess }: any) {
                     </span>
                     <div className="brand-sub">WEB ADMINISTRATOR</div>
                 </div>
-                {error ? <div className="login-error">{error}</div> : null}
+                {error ? <div className="login-error" role="alert">{error}</div> : null}
                 {showPicker ? (
                     <div className="field">
-                        <label>Engine</label>
-                        <select value={sel} onChange={(e: any) => setSel(e.target.value)}>
+                        <label htmlFor="login-engine">Engine</label>
+                        <select id="login-engine" value={sel} onChange={(e: any) => setSel(e.target.value)}>
                             {/* Only when the remembered engine is gone: a real pick
                                 replaces it, and it can't be re-selected. */}
                             {sel === '' ? <option value="" disabled>Select an engine…</option> : null}
@@ -493,8 +495,8 @@ export function LoginForm({ onSuccess }: any) {
                 ) : null}
                 {showPicker && sel === 'custom' ? (
                     <div className="field">
-                        <label>Engine URL</label>
-                        <input type="text" autoComplete="off" placeholder="https://host:8443"
+                        <label htmlFor="login-engine-url">Engine URL</label>
+                        <input id="login-engine-url" type="text" autoComplete="off" placeholder="https://host:8443"
                             value={customUrl} onChange={(e: any) => setCustomUrl(e.target.value)} />
                     </div>
                 ) : null}
@@ -507,13 +509,13 @@ export function LoginForm({ onSuccess }: any) {
                     </>
                 ) : <>
                 <div className="field">
-                    <label>Username</label>
-                    <input ref={userRef} type="text" autoComplete="username" placeholder="admin" required
+                    <label htmlFor="login-username">Username</label>
+                    <input id="login-username" ref={userRef} type="text" autoComplete="username" placeholder="admin" required
                         value={username} onChange={(e: any) => setUsername(e.target.value)} />
                 </div>
                 <div className="field">
-                    <label>Password</label>
-                    <input type="password" autoComplete="current-password" placeholder="••••••••" required
+                    <label htmlFor="login-password">Password</label>
+                    <input id="login-password" type="password" autoComplete="current-password" placeholder="••••••••" required
                         value={password} onChange={(e: any) => setPassword(e.target.value)} />
                 </div>
                 <button className="btn btn-primary w-full justify-center p-[8px]" type="submit" disabled={submitting}>

@@ -45,6 +45,7 @@ function register(platform2) {
       "input",
       {
         type: "text",
+        "aria-label": "Name",
         value: name,
         disabled: locked,
         onInput: (e) => {
@@ -63,6 +64,7 @@ function register(platform2) {
       "input",
       {
         type: "text",
+        "aria-label": "Directory",
         value: directory,
         disabled: locked,
         onInput: (e) => {
@@ -87,6 +89,7 @@ function register(platform2) {
     ), "Include All Subdirectories")), /* @__PURE__ */ React.createElement("div", { className: "field span-2" }, /* @__PURE__ */ React.createElement("label", null, "Description"), /* @__PURE__ */ React.createElement(
       "textarea",
       {
+        "aria-label": "Description",
         value: description,
         onInput: (e) => {
           obj.description = e.target.value;

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { expect, test, vi } from 'vitest';
-import { fireEvent, screen } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import type { Platform } from '@oie/web-shell';
 import { mountApp } from './app.jsx';
 import { press } from './editor-controls.js';
+import { pressPaletteShortcut } from './palette-actions.js';
 import { button, show, visible } from './admin-actions.js';
 
 const failures = [
@@ -40,7 +41,7 @@ for (const kind of ['known', 'declared']) {
             for (const name of ['Reload', 'Sign out']) expect(screen.getByRole('button', { name })).toBeTruthy();
             expect(screen.queryByRole('button', { name: 'Dashboard' })).toBeNull();
             expect(screen.queryByText('Demo Started')).toBeNull();
-            fireEvent.keyDown(document, { key: 'k', ctrlKey: true });
+            pressPaletteShortcut();
             expect(document.querySelector('.cmdk')).toBeNull();
             expect(platform.checkTask('view', 'doShowDashboard')).toBe(false);
             expect(requests.filter(r => r.path.startsWith('/api/channels'))).toEqual([]);

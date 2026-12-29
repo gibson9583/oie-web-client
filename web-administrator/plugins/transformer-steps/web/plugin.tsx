@@ -124,9 +124,15 @@ function idSetToMetaData(set: any, destinations: any) {
  */
 
 function Field({ label, hint, children }: any) {
-    return (
-        <div className="field">
-            <label>{label}</label>
+    const id = React.useId();
+        return (
+        <div className="field" ref={(host: HTMLElement | null) => {
+                const input = host?.querySelector('input,textarea,select');
+                if (input && !input.closest('label') && !input.matches('[aria-label],[aria-labelledby]')) {
+                    input.setAttribute('aria-labelledby', id);
+                }
+            }}>
+            <label id={id}>{label}</label>
             {children}
             {hint ? <div className="hint">{hint}</div> : null}
         </div>
@@ -142,6 +148,41 @@ function Select({ options, value, onChange }: any) {
             })}
         </select>
     );
+}
+
+// Keep Delete immediately before the selected row's fields in tab order.
+// Crossing another row on the way to a toolbar button would select it instead.
+function useRowActions({ selected, add, remove, label, disabled = false }: {
+    selected: number; add: () => void; remove: () => void; label?: string; disabled?: boolean;
+}) {
+    // Only deletion renumbers fields and must detach remembered insertion targets.
+    const [rowRevision, invalidateRows] = React.useReducer((revision: number) => revision + 1, 0);
+    const newButton = React.useRef<HTMLButtonElement>(null);
+    const selectedRow = React.useRef<HTMLTableRowElement>(null);
+    const pending = React.useRef<'add' | 'remove' | null>(null);
+    React.useLayoutEffect(() => {
+        if (!pending.current) return;
+        const selector = pending.current === 'add' ? 'textarea,input' : 'button';
+        pending.current = null;
+        (selectedRow.current?.querySelector<HTMLElement>(selector) ?? newButton.current)?.focus();
+    });
+    const deleteButton = <button type="button" className="btn btn-sm btn-danger" disabled={disabled || selected < 0}
+        aria-label={label && `Delete ${label}`} aria-description={selected >= 0 ? `Row ${selected + 1}` : undefined}
+        onClick={event => {
+            event.stopPropagation(); // A row click must not restore the deleted selection.
+            pending.current = 'remove';
+            invalidateRows();
+            remove();
+        }}>Delete</button>;
+    const toolbar = <div className="flex gap-2 mb-1.5">
+        <button type="button" className="btn btn-sm" ref={newButton} disabled={disabled}
+            aria-label={label && `New ${label}`} onClick={() => {
+                pending.current = 'add';
+                add();
+            }}>New</button>
+        {selected < 0 && deleteButton}
+    </div>;
+    return { rowRevision, selectedRow, deleteButton, toolbar };
 }
 
 // One Swing table cell is one expression. A computed XML key or a comparison
@@ -163,26 +204,25 @@ function ExpressionTable({ label, value, condition, keep = Boolean, onChange }: 
         const saved = next.filter(keep);
         onChange(saved.length ? { string: saved } : '');
     };
-    const add = () => {
-        setSelected(rows.length);
-        change([...rows, '']);
-    };
-    const remove = () => {
-        change(rows.filter((_, i) => i !== selected));
-        setSelected(Math.min(selected, rows.length - 2));
-    };
+    const { rowRevision, selectedRow, deleteButton, toolbar } = useRowActions({
+        selected: selected < rows.length ? selected : -1, disabled, label: label.toLowerCase(),
+        add: () => {
+            setSelected(rows.length);
+            change([...rows, '']);
+        },
+        remove: () => {
+            change(rows.filter((_, i) => i !== selected));
+            setSelected(Math.min(selected, rows.length - 2));
+        }
+    });
     return <>
-        <div className="flex gap-2 mb-1.5">
-            <button type="button" className="btn btn-sm" disabled={disabled}
-                aria-label={`New ${label.toLowerCase()}`} onClick={add}>New</button>
-            <button type="button" className="btn btn-sm btn-danger" disabled={disabled || selected < 0}
-                aria-label={`Delete ${label.toLowerCase()}`} onClick={remove}>Delete</button>
-        </div>
+        {toolbar}
         <div className="dt-wrap border border-line rounded max-h-[162px]">
             <table className="dt">
-                <thead><tr><th>{label}</th></tr></thead>
-                <tbody>{rows.map((text, i) => (
-                    <tr key={i} className={i === selected ? 'selected' : undefined}>
+                <thead><tr><th className="w-[76px]" scope="col">Action</th><th scope="col">{label}</th></tr></thead>
+                <tbody key={rowRevision}>{rows.map((text, i) => (
+                    <tr key={i} className={i === selected ? 'selected' : undefined} ref={i === selected ? selectedRow : null}>
+                        <td>{i === selected && deleteButton}</td>
                         <td><textarea rows={1} spellCheck={false} disabled={disabled}
                             aria-label={`${label} ${i + 1}`} value={text} onFocus={() => setSelected(i)}
                             onChange={e => change(rows.map((entry, index) => index === i ? e.target.value : entry))} /></td>
@@ -404,26 +444,33 @@ function StringReplacementEditor({ element, onChange }: any) {
         next[index][side] = value;
         commit(next);
     };
+    const { rowRevision, selectedRow, deleteButton, toolbar } = useRowActions({
+        selected: selected < rows.length ? selected : -1,
+        add: () => {
+            commit([...rows, ['', '']]);
+            setSelected(rows.length);
+        },
+        remove: () => {
+            const next = rows.filter((_: Replacement, i: number) => i !== selected);
+            commit(next);
+            setSelected(Math.min(selected, next.length - 1));
+        }
+    });
     return (
         <div className="span-2 mt-2 min-w-0" role="group" aria-label="String Replacement">
             <Field label="String Replacement">
-                <div className="flex gap-2 mb-1.5">
-                    <button type="button" className="btn btn-sm" onClick={() => {
-                        commit([...rows, ['', '']]);
-                        setSelected(rows.length);
-                    }}>New</button>
-                    <button type="button" className="btn btn-sm btn-danger" disabled={selected < 0 || selected >= rows.length} onClick={() => {
-                        const next = rows.filter((_: Replacement, i: number) => i !== selected);
-                        commit(next);
-                        setSelected(next.length ? Math.min(selected, next.length - 1) : -1);
-                    }}>Delete</button>
-                </div>
+                {toolbar}
                 <div className="dt-wrap border border-line rounded max-h-[260px]">
                     <table className="dt w-full table-fixed" aria-label="String replacements">
-                        <thead><tr><th scope="col">Regular Expression</th><th scope="col">Replace With</th></tr></thead>
-                        <tbody>
+                        <thead><tr>
+                            <th className="w-[76px]" scope="col">Action</th>
+                            <th scope="col">Regular Expression</th><th scope="col">Replace With</th>
+                        </tr></thead>
+                        <tbody key={rowRevision}>
                             {rows.length ? rows.map((row: Replacement, i: number) => (
-                                <tr key={i} className={selected === i ? 'selected' : undefined} onClick={() => setSelected(i)}>
+                                <tr key={i} className={selected === i ? 'selected' : undefined}
+                                    ref={selected === i ? selectedRow : null} onClick={() => setSelected(i)}>
+                                    <td>{selected === i && deleteButton}</td>
                                     {row.map((value: string, side: number) => (
                                         <td key={side}>
                                             <input type="text" spellCheck={false} aria-label={`${side === 0 ? 'Regular Expression' : 'Replace With'} ${i + 1}`}
@@ -432,7 +479,7 @@ function StringReplacementEditor({ element, onChange }: any) {
                                         </td>
                                     ))}
                                 </tr>
-                            )) : <tr><td colSpan={2}><span className="text-text-faint">No replacements — use New</span></td></tr>}
+                            )) : <tr><td colSpan={3}><span className="text-text-faint">No replacements — use New</span></td></tr>}
                         </tbody>
                     </table>
                 </div>

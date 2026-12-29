@@ -1,5 +1,7 @@
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
+import { command } from './keyboard-helpers.js';
+import type { Request } from '@playwright/test';
 
 import { fixtures, serverConfiguration } from './settings-save-fixtures.js';
 
@@ -15,6 +17,77 @@ const dirty = (page: any) => page.evaluate(() => {
     window.dispatchEvent(event);
     return event.defaultPrevented;
 });
+
+for (const path of ['/server/channelTags', '/channels/idsAndNames', '/server/resources'] as const) {
+    const tags = path !== '/server/resources';
+    const tab = tags ? 'Tags' : 'Resources';
+    test(`${tab} blocks replacement until GET ${path} succeeds on retry`, async ({ page }) => {
+        const reads = { ...fixtures, 'GET /channels/idsAndNames': { map: {} } };
+        const writes: Request[] = [];
+        let attempts = 0;
+        let release!: () => void;
+        const pending = new Promise<void>(resolve => { release = resolve; });
+        await mockEngine(page, {
+            ...reads,
+            ['GET ' + path]: async () => {
+                if (++attempts === 1) await pending;
+                else if (attempts === 2) return { __status: 503 };
+                return reads[`GET ${path}` as const];
+            },
+            [tags ? 'PUT /server/channelTags' : 'PUT /server/resources']: (request: Request) => {
+                writes.push(request);
+                return '';
+            },
+        });
+        const add = page.getByRole('button', { name: tags ? 'Add Tag' : 'Add Resource', exact: true });
+        const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
+        const blocked = async () => {
+            await expect(add).toBeDisabled();
+            await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+            await page.keyboard.press('Control+s');
+            expect(await dirty(page)).toBe(false);
+            expect(writes).toHaveLength(0);
+        };
+        try {
+            await page.goto('/settings?tab=' + tab);
+            await expect.poll(() => attempts).toBe(1);
+            await blocked();
+            await refresh.click();
+            const error = page.getByRole('dialog', { name: 'Error' });
+            await error.getByRole('button', { name: 'Close', exact: true }).last().click();
+            // The first read succeeds late. It must not unlock the failed editor.
+            const stale = page.waitForResponse(response => new URL(response.url()).pathname === '/api' + path);
+            release();
+            await (await stale).finished();
+            await settle(page);
+            await expect(page.getByText('Failed to load', { exact: true })).toBeVisible();
+            await blocked();
+        } finally { release(); }
+
+        await refresh.click();
+        await add.click();
+        if (tags) {
+            const prompt = page.getByRole('dialog', { name: 'New Tag' });
+            await prompt.getByRole('textbox').fill('Added');
+            await prompt.getByRole('button', { name: 'OK', exact: true }).click();
+            await expect(prompt).toHaveCount(0);
+        } else {
+            await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Added');
+            await page.getByRole('textbox', { name: 'Directory', exact: true }).fill('extra-lib');
+        }
+        await expect.poll(() => dirty(page)).toBe(true);
+        if (path === '/server/channelTags') await command(page, 'Save changes');
+        else await page.keyboard.press('Control+s');
+        await expect.poll(() => writes.length).toBe(1);
+        await expect.poll(() => dirty(page)).toBe(false);
+        const body = writes[0].postDataJSON();
+        const entries = tags ? body.set.channelTag : body.list['com.mirth.connect.plugins.directoryresource.DirectoryResourceProperties'];
+        expect(entries).toMatchObject([
+            tags ? { id: 'tag-1', name: 'Original tag' } : { id: 'Default Resource', directory: 'custom-lib' },
+            { name: 'Added' },
+        ]);
+    });
+}
 
 test('Server validates the auto logout interval before saving', async ({ page }) => {
     const writes: { administratorAutoLogoutIntervalField: number }[] = [];
@@ -174,7 +247,7 @@ test('Reload Resource requires saved changes and confirmation from both menus', 
         return route.fulfill({ status: 200, body: '' });
     });
     await page.goto('/settings?tab=Resources');
-    const row = page.getByRole('cell', { name: 'Shared libraries' });
+    const row = page.getByRole('cell', { name: 'Shared libraries', exact: true });
     const task = page.getByRole('button', { name: 'Reload Resource', exact: true });
     const contextReload = async () => {
         await row.click({ button: 'right' });
@@ -221,7 +294,7 @@ test('Resources Refresh preserves edits on No or close and restores the saved ro
         'GET /server/resources': () => { reads++; return fixtures['GET /server/resources']; },
     });
     await page.goto('/settings?tab=Resources');
-    await page.getByRole('cell', { name: 'Default Resource' }).click();
+    await page.getByRole('cell', { name: 'Default Resource', exact: true }).click();
     const recursion = page.getByRole('checkbox', { name: 'Include All Subdirectories' });
     const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
     const reload = page.getByRole('button', { name: 'Reload Resource', exact: true });
@@ -258,7 +331,7 @@ for (const [index, column] of ['Global Scripts', 'Load Parent-First'].entries())
         await page.goto('/settings?tab=Resources');
         await page.getByRole('columnheader', { name: column }).click();
         const row = page.getByRole('row', { name: /Default Resource/ });
-        await row.getByRole('cell', { name: 'Default Resource' }).click();
+        await row.getByRole('cell', { name: 'Default Resource', exact: true }).click();
         const checkbox = row.getByRole('checkbox').nth(index);
         await checkbox.check();
         await page.getByRole('button', { name: 'Refresh', exact: true }).click();
