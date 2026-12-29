@@ -8,6 +8,8 @@
  *   default*Properties   nested default sub-objects mirroring the Java constructors
  */
 
+import { actionList } from '../core/action-list.js';
+import { insertionHint, insertionTarget } from '../core/insertion-target.js';
 import { h, clear, field, textInput, numberInput, select, checkbox, icon, toast, taskButton, modal } from '../core/ui.js';
 import { createCodeEditor } from '../core/codeeditor.js';
 import * as api from '../core/api.js';
@@ -368,8 +370,17 @@ function renderRow(grid: HTMLElement, properties: any, f: FormField, onChange: (
         }
     }
 
-    // `tooltip` shows on hover — the only form of help text (no inline hints).
-    const labelEl = h('label.cform-label', { title: f.tooltip || null }, f.label ? `${String(f.label)}:` : '');
+    const label = typeof f.label === 'function' ? f.label(properties) : f.label;
+    const labelEl = h('label.cform-label', { title: f.tooltip || null }, label ? `${label}:` : '');
+    if (label && control.matches('input,select,textarea')) {
+        control.id ||= `cform-control-${++cformUid}`;
+        labelEl.setAttribute('for', control.id);
+    } else if (label && f.type === 'checkbox' && !f.checkLabel) {
+        control.querySelector('input')?.setAttribute('aria-label', label);
+    } else if (label && f.type === 'radio') {
+        control.setAttribute('role', 'group');
+        control.setAttribute('aria-label', label);
+    }
     if (wide) labelEl.classList.add('top');
     const cell = h('div.cform-control', { title: f.tooltip || null },
         control,
@@ -739,21 +750,39 @@ function abbrevFor(hex: unknown): string {
 
 export function frameModeSettingsDialog(tm: any, onChange: () => void, opts: { mllp?: boolean } = {}): void {
     const mllp = !!opts.mllp;
-    const hexInput = (val: unknown) => textInput(String(val || ''), { class: 'w-[108px] font-mono' });
-    const startInput = hexInput(tm.startOfMessageBytes);
-    const endInput = hexInput(tm.endOfMessageBytes);
+    const byteInputs = new Set<HTMLInputElement>();
+    const hexInput = (val: unknown, label: string) => {
+        const input = textInput(String(val || ''), { 'aria-label': label, class: 'w-[108px] font-mono' });
+        byteInputs.add(input);
+        return input;
+    };
+    const keyboardTarget = insertionTarget(field => field instanceof HTMLInputElement
+        && byteInputs.has(field) && !field.disabled ? field.getAttribute('aria-label') : null);
+    const startInput = hexInput(tm.startOfMessageBytes, 'Start of Message Bytes');
+    const endInput = hexInput(tm.endOfMessageBytes, 'End of Message Bytes');
     let lastFocused = startInput;
     startInput.addEventListener('focus', () => { lastFocused = startInput; });
     endInput.addEventListener('focus', () => { lastFocused = endInput; });
 
     const abbrevList = h('div', {
         class: 'max-h-[252px] overflow-auto border border-[var(--bg3)] rounded-[4px] p-1 min-w-[99px]'
-    }, Object.entries(CONTROL_ABBR).map(([hex, abbr]) => h('div.tree-node', {
+    }, Object.entries(CONTROL_ABBR).map(([hex, abbr]) => h('button.tree-node', { type: 'button',
         title: `Insert 0x${hex}`,
-        class: 'cursor-pointer font-mono text-[11px]',
-        onClick: () => { lastFocused.value = (lastFocused.value || '') + hex; lastFocused.focus(); if (lastFocused.oninput) (lastFocused.oninput as any)(); }
+        class: 'block w-full text-left border-0 bg-transparent cursor-pointer font-mono text-[11px]',
+        onClick: (event: MouseEvent) => {
+            const keyboard = event.detail === 0;
+            const input = keyboardTarget.resolve() ?? (keyboard ? null : lastFocused);
+            if (!(input instanceof HTMLInputElement) || input.disabled) return;
+            const start = keyboard ? input.selectionStart ?? input.value.length : input.value.length;
+            const end = keyboard ? input.selectionEnd ?? start : start;
+            input.value = input.value.slice(0, start) + hex + input.value.slice(end);
+            input.focus();
+            input.setSelectionRange(start + hex.length, start + hex.length);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
     }, `<${abbr}>`)));
 
+    actionList(abbrevList);
     const hexRow = (label: string, input: HTMLElement, abbrevEl?: HTMLElement | null) => h('div.flex', { class: 'items-center gap-1.5 mb-2' },
         h('label', { class: 'min-w-[144px]' }, label), h('span.mono.text-text-faint', '0x'), input, abbrevEl || null);
 
@@ -768,9 +797,9 @@ export function frameModeSettingsDialog(tm: any, onChange: () => void, opts: { m
     // useMLLPv2Yes/NoRadioActionPerformed).
     let writeMllp = () => {};
     if (mllp) {
-        const ackInput = hexInput(tm.ackBytes != null ? tm.ackBytes : '06');
-        const nackInput = hexInput(tm.nackBytes != null ? tm.nackBytes : '15');
-        const retryInput = textInput(String(tm.maxRetries != null ? tm.maxRetries : '2'), { class: 'w-[72px]' });
+        const ackInput = hexInput(tm.ackBytes != null ? tm.ackBytes : '06', 'ACK bytes');
+        const nackInput = hexInput(tm.nackBytes != null ? tm.nackBytes : '15', 'NACK bytes');
+        const retryInput = textInput(String(tm.maxRetries != null ? tm.maxRetries : '2'), { 'aria-label': 'Max Retry Count', class: 'w-[72px]' });
         const ackAbbrev = h('span.mono.text-text-faint', abbrevFor(ackInput.value));
         const nackAbbrev = h('span.mono.text-text-faint', abbrevFor(nackInput.value));
         ackInput.addEventListener('focus', () => { lastFocused = ackInput; });
@@ -788,6 +817,7 @@ export function frameModeSettingsDialog(tm: any, onChange: () => void, opts: { m
         const setV2Enabled = (on: boolean) => {
             [ackInput, nackInput, retryInput].forEach((el: any) => { el.disabled = !on; });
             [ackRow, nackRow, retryRow].forEach((r: any) => { r.style.opacity = on ? '1' : '0.5'; });
+            keyboardTarget.validate();
         };
         v2Yes.addEventListener('change', () => setV2Enabled(true));
         v2No.addEventListener('change', () => setV2Enabled(false));
@@ -810,12 +840,17 @@ export function frameModeSettingsDialog(tm: any, onChange: () => void, opts: { m
     startInput.oninput = () => { leftRows[1].lastChild!.textContent = abbrevFor(startInput.value); };
     endInput.oninput = () => { leftRows[2].lastChild!.textContent = abbrevFor(endInput.value); };
 
+    const status = h('strong', { role: 'status' });
+    keyboardTarget.statusRef(status);
+    const fields = h('div', { class: 'flex-1 min-w-[216px]' }, leftRows);
+    keyboardTarget.bind(fields);
     modal({
         title: mllp ? 'MLLP Settings' : 'Transmission Mode Settings',
         size: 'wide',
         body: h('div', { class: 'flex flex-wrap gap-[16px]' },
-            h('div', { class: 'flex-1 min-w-[216px]' }, leftRows),
-            h('div', { class: 'min-w-[180px]' }, h('div', { class: 'font-[650] mb-2' }, 'Byte Abbreviations'), abbrevList)),
+            fields,
+            h('div', { class: 'min-w-[180px]' }, h('div', { class: 'font-[650] mb-2' }, 'Byte Abbreviations'), abbrevList,
+                h('div.hint', { class: 'mt-2 max-w-[180px]' }, status, '. ', insertionHint))),
         buttons: [
             { label: 'Cancel' },
             {

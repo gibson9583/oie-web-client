@@ -18,6 +18,7 @@ export interface MonacoMountOptions {
     [extra: string]: any;
 }
 export declare function monacoFontFamily(): string;
+export declare function replaceMonacoSelection(instance: MonacoNs.editor.IStandaloneCodeEditor, source: string, text: string): void;
 /** Plugin grammars load only when an editor explicitly requests their language. */
 export declare function ensureMonaco(language?: string): Promise<Monaco | null>;
 /** Dispose every Monaco editor whose host element has left the document.

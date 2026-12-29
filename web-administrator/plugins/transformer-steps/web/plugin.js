@@ -54,13 +54,64 @@ function idSetToMetaData(set, destinations) {
   return ordered.length ? { int: ordered } : "";
 }
 function Field({ label, hint, children }) {
-  return /* @__PURE__ */ React.createElement("div", { className: "field" }, /* @__PURE__ */ React.createElement("label", null, label), children, hint ? /* @__PURE__ */ React.createElement("div", { className: "hint" }, hint) : null);
+  const id = React.useId();
+  return /* @__PURE__ */ React.createElement("div", { className: "field", ref: (host) => {
+    const input = host?.querySelector("input,textarea,select");
+    if (input && !input.closest("label") && !input.matches("[aria-label],[aria-labelledby]")) {
+      input.setAttribute("aria-labelledby", id);
+    }
+  } }, /* @__PURE__ */ React.createElement("label", { id }, label), children, hint ? /* @__PURE__ */ React.createElement("div", { className: "hint" }, hint) : null);
 }
 function Select({ options, value, onChange }) {
   return /* @__PURE__ */ React.createElement("select", { value, onChange }, options.map((opt) => {
     const o = typeof opt === "object" ? opt : { value: opt, label: String(opt) };
     return /* @__PURE__ */ React.createElement("option", { key: String(o.value), value: o.value }, o.label);
   }));
+}
+function useRowActions({ selected, add, remove, label, disabled = false }) {
+  const [rowRevision, invalidateRows] = React.useReducer((revision) => revision + 1, 0);
+  const newButton = React.useRef(null);
+  const selectedRow = React.useRef(null);
+  const pending = React.useRef(null);
+  React.useLayoutEffect(() => {
+    if (!pending.current) return;
+    const selector = pending.current === "add" ? "textarea,input" : "button";
+    pending.current = null;
+    (selectedRow.current?.querySelector(selector) ?? newButton.current)?.focus();
+  });
+  const deleteButton = /* @__PURE__ */ React.createElement(
+    "button",
+    {
+      type: "button",
+      className: "btn btn-sm btn-danger",
+      disabled: disabled || selected < 0,
+      "aria-label": label && `Delete ${label}`,
+      "aria-description": selected >= 0 ? `Row ${selected + 1}` : void 0,
+      onClick: (event) => {
+        event.stopPropagation();
+        pending.current = "remove";
+        invalidateRows();
+        remove();
+      }
+    },
+    "Delete"
+  );
+  const toolbar = /* @__PURE__ */ React.createElement("div", { className: "flex gap-2 mb-1.5" }, /* @__PURE__ */ React.createElement(
+    "button",
+    {
+      type: "button",
+      className: "btn btn-sm",
+      ref: newButton,
+      disabled,
+      "aria-label": label && `New ${label}`,
+      onClick: () => {
+        pending.current = "add";
+        add();
+      }
+    },
+    "New"
+  ), selected < 0 && deleteButton);
+  return { rowRevision, selectedRow, deleteButton, toolbar };
 }
 function ExpressionTable({ label, value, condition, keep = Boolean, onChange }) {
   const draftRows = (rows2) => rows2.flatMap((text, index) => keep(text) ? [] : [{ index, text }]);
@@ -77,35 +128,20 @@ function ExpressionTable({ label, value, condition, keep = Boolean, onChange }) 
     const saved = next.filter(keep);
     onChange(saved.length ? { string: saved } : "");
   };
-  const add = () => {
-    setSelected(rows.length);
-    change([...rows, ""]);
-  };
-  const remove = () => {
-    change(rows.filter((_, i) => i !== selected));
-    setSelected(Math.min(selected, rows.length - 2));
-  };
-  return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "flex gap-2 mb-1.5" }, /* @__PURE__ */ React.createElement(
-    "button",
-    {
-      type: "button",
-      className: "btn btn-sm",
-      disabled,
-      "aria-label": `New ${label.toLowerCase()}`,
-      onClick: add
+  const { rowRevision, selectedRow, deleteButton, toolbar } = useRowActions({
+    selected: selected < rows.length ? selected : -1,
+    disabled,
+    label: label.toLowerCase(),
+    add: () => {
+      setSelected(rows.length);
+      change([...rows, ""]);
     },
-    "New"
-  ), /* @__PURE__ */ React.createElement(
-    "button",
-    {
-      type: "button",
-      className: "btn btn-sm btn-danger",
-      disabled: disabled || selected < 0,
-      "aria-label": `Delete ${label.toLowerCase()}`,
-      onClick: remove
-    },
-    "Delete"
-  )), /* @__PURE__ */ React.createElement("div", { className: "dt-wrap border border-line rounded max-h-[162px]" }, /* @__PURE__ */ React.createElement("table", { className: "dt" }, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", null, label))), /* @__PURE__ */ React.createElement("tbody", null, rows.map((text, i) => /* @__PURE__ */ React.createElement("tr", { key: i, className: i === selected ? "selected" : void 0 }, /* @__PURE__ */ React.createElement("td", null, /* @__PURE__ */ React.createElement(
+    remove: () => {
+      change(rows.filter((_, i) => i !== selected));
+      setSelected(Math.min(selected, rows.length - 2));
+    }
+  });
+  return /* @__PURE__ */ React.createElement(React.Fragment, null, toolbar, /* @__PURE__ */ React.createElement("div", { className: "dt-wrap border border-line rounded max-h-[162px]" }, /* @__PURE__ */ React.createElement("table", { className: "dt" }, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", { className: "w-[76px]", scope: "col" }, "Action"), /* @__PURE__ */ React.createElement("th", { scope: "col" }, label))), /* @__PURE__ */ React.createElement("tbody", { key: rowRevision }, rows.map((text, i) => /* @__PURE__ */ React.createElement("tr", { key: i, className: i === selected ? "selected" : void 0, ref: i === selected ? selectedRow : null }, /* @__PURE__ */ React.createElement("td", null, i === selected && deleteButton), /* @__PURE__ */ React.createElement("td", null, /* @__PURE__ */ React.createElement(
     "textarea",
     {
       rows: 1,
@@ -335,24 +371,39 @@ function StringReplacementEditor({ element, onChange }) {
     next[index][side] = value;
     commit(next);
   };
-  return /* @__PURE__ */ React.createElement("div", { className: "span-2 mt-2 min-w-0", role: "group", "aria-label": "String Replacement" }, /* @__PURE__ */ React.createElement(Field, { label: "String Replacement" }, /* @__PURE__ */ React.createElement("div", { className: "flex gap-2 mb-1.5" }, /* @__PURE__ */ React.createElement("button", { type: "button", className: "btn btn-sm", onClick: () => {
-    commit([...rows, ["", ""]]);
-    setSelected(rows.length);
-  } }, "New"), /* @__PURE__ */ React.createElement("button", { type: "button", className: "btn btn-sm btn-danger", disabled: selected < 0 || selected >= rows.length, onClick: () => {
-    const next = rows.filter((_, i) => i !== selected);
-    commit(next);
-    setSelected(next.length ? Math.min(selected, next.length - 1) : -1);
-  } }, "Delete")), /* @__PURE__ */ React.createElement("div", { className: "dt-wrap border border-line rounded max-h-[260px]" }, /* @__PURE__ */ React.createElement("table", { className: "dt w-full table-fixed", "aria-label": "String replacements" }, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", { scope: "col" }, "Regular Expression"), /* @__PURE__ */ React.createElement("th", { scope: "col" }, "Replace With"))), /* @__PURE__ */ React.createElement("tbody", null, rows.length ? rows.map((row, i) => /* @__PURE__ */ React.createElement("tr", { key: i, className: selected === i ? "selected" : void 0, onClick: () => setSelected(i) }, row.map((value, side) => /* @__PURE__ */ React.createElement("td", { key: side }, /* @__PURE__ */ React.createElement(
-    "input",
-    {
-      type: "text",
-      spellCheck: false,
-      "aria-label": `${side === 0 ? "Regular Expression" : "Replace With"} ${i + 1}`,
-      value,
-      onFocus: () => setSelected(i),
-      onChange: (e) => edit(i, side, e.target.value)
+  const { rowRevision, selectedRow, deleteButton, toolbar } = useRowActions({
+    selected: selected < rows.length ? selected : -1,
+    add: () => {
+      commit([...rows, ["", ""]]);
+      setSelected(rows.length);
+    },
+    remove: () => {
+      const next = rows.filter((_, i) => i !== selected);
+      commit(next);
+      setSelected(Math.min(selected, next.length - 1));
     }
-  ))))) : /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("td", { colSpan: 2 }, /* @__PURE__ */ React.createElement("span", { className: "text-text-faint" }, "No replacements \u2014 use New"))))))));
+  });
+  return /* @__PURE__ */ React.createElement("div", { className: "span-2 mt-2 min-w-0", role: "group", "aria-label": "String Replacement" }, /* @__PURE__ */ React.createElement(Field, { label: "String Replacement" }, toolbar, /* @__PURE__ */ React.createElement("div", { className: "dt-wrap border border-line rounded max-h-[260px]" }, /* @__PURE__ */ React.createElement("table", { className: "dt w-full table-fixed", "aria-label": "String replacements" }, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", { className: "w-[76px]", scope: "col" }, "Action"), /* @__PURE__ */ React.createElement("th", { scope: "col" }, "Regular Expression"), /* @__PURE__ */ React.createElement("th", { scope: "col" }, "Replace With"))), /* @__PURE__ */ React.createElement("tbody", { key: rowRevision }, rows.length ? rows.map((row, i) => /* @__PURE__ */ React.createElement(
+    "tr",
+    {
+      key: i,
+      className: selected === i ? "selected" : void 0,
+      ref: selected === i ? selectedRow : null,
+      onClick: () => setSelected(i)
+    },
+    /* @__PURE__ */ React.createElement("td", null, selected === i && deleteButton),
+    row.map((value, side) => /* @__PURE__ */ React.createElement("td", { key: side }, /* @__PURE__ */ React.createElement(
+      "input",
+      {
+        type: "text",
+        spellCheck: false,
+        "aria-label": `${side === 0 ? "Regular Expression" : "Replace With"} ${i + 1}`,
+        value,
+        onFocus: () => setSelected(i),
+        onChange: (e) => edit(i, side, e.target.value)
+      }
+    )))
+  )) : /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("td", { colSpan: 3 }, /* @__PURE__ */ React.createElement("span", { className: "text-text-faint" }, "No replacements \u2014 use New"))))))));
 }
 function MapperEditor({ element, onChange }) {
   const force = useRerender();

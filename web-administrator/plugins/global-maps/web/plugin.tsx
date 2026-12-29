@@ -1,3 +1,4 @@
+import { editorRows, sortableHeader } from '/core/editor-rows.js';
 /*
  * Global Maps — web admin plugin (React).
  *
@@ -159,6 +160,15 @@ export function register(platform: Platform) {
         const toggleSort = (key: any) => setSort((s: any) => (s.key === key ? { key, dir: -s.dir } : { key, dir: 1 }));
         const arrow = (key: any) => (sort.key === key ? (sort.dir > 0 ? ' ▲' : ' ▼') : '');
 
+        const rowId = (r: any) => JSON.stringify([r.serverId, r.channelId, r.key]);
+        const tableBody = React.useRef(null);
+        const [attach] = React.useState(editorRows);
+        React.useLayoutEffect(() => {
+            const host = tableBody.current;
+            if (host) return attach(host, error ? [] : sorted.map((r: any, i: number) => ({
+                key: rowId(r), element: host.rows[i], inspect: () => showValue(r)
+            })));
+        });
         let body: any;
         if (error) {
             body = (
@@ -173,11 +183,11 @@ export function register(platform: Platform) {
                 </td></tr>
             );
         } else {
-            body = sorted.map((r: any, i: any) => {
+            body = sorted.map((r: any) => {
                 const value = r.value.replace(/\s+/g, ' ').trim();
                 return (
-                    <tr key={`${r.serverId}|${r.channelId}|${r.key}|${i}`}
-                        className="cursor-pointer" title="Double-click for the full value"
+                    <tr key={rowId(r)}
+                        className="cursor-pointer" title="Enter or double-click for the full value"
                         onDoubleClick={() => showValue(r)}>
                         <td className="mono text-text-faint">{r.serverId}</td>
                         <td>{r.channel}</td>
@@ -193,13 +203,13 @@ export function register(platform: Platform) {
                 <table className="dt global-maps">
                     <thead>
                         <tr>
-                            <th className="sortable" style={{ cursor: 'pointer' }} onClick={() => toggleSort('serverId')}>Server Id<span className="sort-arrow">{arrow('serverId')}</span></th>
-                            <th className="sortable" style={{ cursor: 'pointer' }} onClick={() => toggleSort('channel')}>Channel<span className="sort-arrow">{arrow('channel')}</span></th>
-                            <th className="sortable" style={{ cursor: 'pointer' }} onClick={() => toggleSort('key')}>Key<span className="sort-arrow">{arrow('key')}</span></th>
-                            <th className="sortable" style={{ cursor: 'pointer' }} onClick={() => toggleSort('value')}>Value<span className="sort-arrow">{arrow('value')}</span></th>
+                            <th className="sortable" style={{ cursor: 'pointer' }} {...sortableHeader('serverId', sort, toggleSort)}>Server Id<span className="sort-arrow" aria-hidden="true">{arrow('serverId')}</span></th>
+                            <th className="sortable" style={{ cursor: 'pointer' }} {...sortableHeader('channel', sort, toggleSort)}>Channel<span className="sort-arrow" aria-hidden="true">{arrow('channel')}</span></th>
+                            <th className="sortable" style={{ cursor: 'pointer' }} {...sortableHeader('key', sort, toggleSort)}>Key<span className="sort-arrow" aria-hidden="true">{arrow('key')}</span></th>
+                            <th className="sortable" style={{ cursor: 'pointer' }} {...sortableHeader('value', sort, toggleSort)}>Value<span className="sort-arrow" aria-hidden="true">{arrow('value')}</span></th>
                         </tr>
                     </thead>
-                    <tbody>{body}</tbody>
+                    <tbody ref={tableBody}>{body}</tbody>
                 </table>
             </div>
         );

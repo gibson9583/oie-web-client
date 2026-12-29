@@ -1,5 +1,6 @@
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
+import { tabTo } from './keyboard-helpers.js';
 import { makeChannel, CASES } from './connector-fixtures.js';
 import type { Locator, Page } from '@playwright/test';
 import { writeFile } from 'node:fs/promises';
@@ -139,6 +140,50 @@ for (const useScript of [false, true]) {
     });
 }
 
+for (const fallback of [false, true]) {
+    test(`File Writer code view replaces the selected template variable in ${fallback ? 'textarea' : 'Monaco'} by keyboard`, async ({ page }) => {
+        const raw = '${message.rawData}', transformed = '${message.transformedData}';
+        const save = await openMappings(page, 'classic', fallback, 'File Writer', {
+            template: raw, host: '/out', outputPattern: 'out.txt',
+        });
+        const editor = await codeField(page, 'template', fallback);
+        await editor.locator('.ce-pop-btn').press('Enter');
+        const overlay = page.locator('.ce-popout-overlay');
+        const input = overlay.locator(fallback ? 'textarea.ce-area' : '.monaco-editor [role="textbox"][tabindex="0"]');
+        await expect(input).toBeFocused();
+        const state = () => overlay.locator('.ce').evaluate(el => {
+            const area = el.querySelector<HTMLTextAreaElement>('textarea.ce-area');
+            if (area) return [area.value, area.selectionStart, area.selectionEnd];
+            const monaco = (window as any).monaco as typeof import('monaco-editor');
+            const instance = monaco.editor.getEditors().find(ed => el.contains(ed.getDomNode()))!;
+            const model = instance.getModel()!;
+            const range = instance.getSelection()!;
+            return [instance.getValue(), model.getOffsetAt(range.getStartPosition()), model.getOffsetAt(range.getEndPosition())];
+        });
+        const mac = await page.evaluate(() => navigator.userAgent.includes('Macintosh'));
+        const modifier = fallback ? 'ControlOrMeta' : mac ? 'Meta' : 'Control';
+        await page.keyboard.press(modifier + '+a');
+        await expect.poll(state).toEqual([raw, 0, raw.length]);
+        await page.keyboard.press(mac ? 'Control+Shift+m' : 'Control+m');
+        const variables = overlay.locator('.ce-popout-var');
+        await tabTo(page, variables.first());
+        const index = (await variables.allTextContents()).indexOf('Transformed Data');
+        expect(index).toBeGreaterThanOrEqual(0);
+        for (let i = 1; i <= index; i++) {
+            await page.keyboard.press('ArrowDown');
+            await expect(variables.nth(i)).toBeFocused();
+        }
+        await expect(variables.nth(index)).toHaveAttribute('title', transformed);
+        await page.keyboard.press('Enter');
+        await expect(input).toBeFocused();
+        await expect.poll(state).toEqual([transformed, transformed.length, transformed.length]);
+        await tabTo(page, overlay.getByRole('button', { name: 'Back', exact: true }), true);
+        await page.keyboard.press('Enter');
+        await expect(overlay).toHaveCount(0);
+        expect((await save()).template).toBe(transformed);
+    });
+}
+
 async function expectCompletionScope(page: Page, channelId: string, context: string) {
     await expect.poll(() => page.evaluate(async () => {
         const path = '/core/script-completions.js';
@@ -157,6 +202,48 @@ async function dropMapping(page: Page, source: Locator, target: Locator) {
 }
 
 for (const surface of ['classic', 'wizard']) {
+    for (const preceding of [false, true]) {
+        test(`${surface} HTTP Sender mappings after removing the ${preceding ? 'preceding' : 'chosen'} header`, async ({ page }) => {
+            if (!preceding) {
+                await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined }));
+            }
+            const headers = { '@class': 'linked-hash-map', entry: ['one', 'two', 'three'].map((value, i) => ({
+                string: 'X-Request-' + (i + 1), list: { string: value },
+            })) };
+            const save = await openMappings(page, surface, true, 'HTTP Sender', { headers, content: 'ok' });
+            const values = page.getByPlaceholder('Value', { exact: true });
+            await expect(values).toHaveCount(3);
+            const chosen = values.nth(preceding ? 1 : 0);
+            await chosen.press('ControlOrMeta+a');
+            await page.keyboard.press('ArrowRight');
+            await expect(chosen).toHaveJSProperty('selectionStart', 3);
+            const firstRemove = values.first().locator('..').getByTitle('Remove');
+            await tabTo(page, firstRemove, preceding);
+            await page.keyboard.press('Enter');
+            await expect(values).toHaveCount(2);
+            await expect(firstRemove).toBeFocused();
+            await expect(values.first()).toHaveValue('two');
+            const mappings = page.getByRole('group', { name: 'Destination mappings' });
+            const channelId = mappings.getByRole('button', { name: 'Channel ID', exact: true });
+            await tabTo(page, channelId);
+            await page.keyboard.press('Enter');
+            const expected = preceding ? 'two${channelId}' : 'two';
+            if (!preceding) {
+                const warning = page.getByRole('dialog', { name: 'Warning' });
+                await expect(warning).toContainText('Focus a text field first');
+                await page.keyboard.press('Escape');
+                await expect(warning).toHaveCount(0);
+            }
+            await expect(preceding ? values.first() : channelId).toBeFocused();
+            await expect(values.first()).toHaveValue(expected);
+            await expect(values.last()).toHaveValue('three');
+            expect((await save()).headers.entry).toEqual([
+                { string: 'X-Request-2', list: { string: [expected] } },
+                { string: 'X-Request-3', list: { string: ['three'] } },
+            ]);
+        });
+    }
+
     for (const fallback of [false, true]) {
         const backend = fallback ? 'textarea' : 'Monaco';
         test(`${surface} ${backend}: JavaScript Writer saves channel globals and Swing snippets in expressions, strings and E4X`, async ({ page }, testInfo) => {

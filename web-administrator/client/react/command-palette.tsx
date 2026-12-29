@@ -34,6 +34,7 @@ import * as router from '../core/router.js';
 import { queryClient } from './queries.js';
 import { Icon, useStoreKey } from './bridges.jsx';
 import { canBrowseTemplates, channelPaletteEntries, contextSuggestions, entryAllowed, templatePaletteEntries } from '../core/command-suggestions.js';
+import { composing, keyboardCommands, keyboardHelp, paletteAccess, useShellKeys } from './shortcuts.js';
 import { useCurrentPaletteContext } from './palette-context.js';
 
 /* Enough that scoping to a kind (`/` for views) lists all of them rather than
@@ -79,6 +80,8 @@ function permitted(entry: any) {
 
 function viewEntries() {
     return platform.navItems()
+        // Help already has a command with a shortcut hint and a persistent recent ID.
+        .filter(item => item.action !== keyboardHelp.action)
         .map((item: any) => ({
             kind: 'view', id: 'view:' + item.id, label: item.label, icon: item.icon || 'chevR',
             group: 'Views', hint: item.path || '', path: item.path, run: item.action,
@@ -88,8 +91,12 @@ function viewEntries() {
         .filter(permitted);
 }
 
+function inScope(entry: any, kind: string) {
+    return entry.kind === kind || (kind === 'view' && entry.run === keyboardHelp.action);
+}
+
 function commandEntries() {
-    const commands = allCommands();
+    const commands = [...allCommands(), ...keyboardCommands()];
     const ids = new Set(commands.map(command => command.id));
     // Derive plugin destinations from the current panel registry. Recovery adds
     // them to an already-open palette without accumulating registrations.
@@ -159,28 +166,23 @@ export function CommandPalette({ ready }: { ready: boolean }) {
     const listRef = useRef<any>(null);
     const pointerRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
 
-    // ⌘K / Ctrl+K anywhere. Capture phase so a focused editor can't swallow it.
+    const toggle = useCallback(() => setOpen(v => !v), []);
+    const cancelPending = useCallback(() => { if (!readyRef.current) setOpen(false); }, []);
+    useShellKeys(toggle, cancelPending);
     useEffect(() => {
         mountedRef.current = true;
-        const onKey = (e: any) => {
-            if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
-                e.preventDefault();
-                setOpen((v: any) => !v);
-            } else if (e.key === 'Escape' && !readyRef.current) {
-                setOpen(false);
-            }
-        };
+        const show = () => setOpen(true);
+        window.addEventListener('webadmin:palette', show);
         // WebKit emits stationary mousemoves when results move under the pointer.
         const onMouseMove = (e: MouseEvent) => {
             const previous = pointerRef.current;
             pointerRef.current = { x: e.clientX, y: e.clientY,
                 moved: !!previous && (previous.x !== e.clientX || previous.y !== e.clientY) };
         };
-        document.addEventListener('keydown', onKey, true);
         document.addEventListener('mousemove', onMouseMove, true);
         return () => {
             mountedRef.current = false;
-            document.removeEventListener('keydown', onKey, true);
+            window.removeEventListener('webadmin:palette', show);
             document.removeEventListener('mousemove', onMouseMove, true);
         };
     }, []);
@@ -266,8 +268,12 @@ export function CommandPalette({ ready }: { ready: boolean }) {
     [open, context, channels, libraries, permissions]);
 
     const entries = useMemo(
-        () => (open ? [...viewEntries(), ...commandEntries(), ...channelPaletteEntries(channels, checkTask),
-            ...templatePaletteEntries(libraries, checkTask)] : []),
+        () => {
+            if (!open) return [];
+            const catalog = [...viewEntries(), ...commandEntries(), ...channelPaletteEntries(channels, checkTask),
+                ...templatePaletteEntries(libraries, checkTask)];
+            return paletteAccess() === 'destinations' ? catalog.filter(e => e.path && !('run' in e && e.run)) : catalog;
+        },
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the controller reads its permission snapshot outside React
         [open, channels, libraries, permissions]
     );
@@ -275,7 +281,7 @@ export function CommandPalette({ ready }: { ready: boolean }) {
     const results = useMemo(() => {
         const scope = (SCOPES as any)[query[0]];
         const needle = (scope ? query.slice(1) : query).trim();
-        const pool = scope ? entries.filter((e: any) => e.kind === scope.kind) : entries;
+        const pool = scope ? entries.filter(e => inScope(e, scope.kind)) : entries;
 
         if (!needle) {
             if (scope) return pool.slice(0, MAX_RESULTS);
@@ -286,7 +292,7 @@ export function CommandPalette({ ready }: { ready: boolean }) {
                 .map((e: any) => ({ ...e, group: 'Recent' }));
             // Recents keep their own section even when a destination is also
             // suggested. Suggestions never overwrite the user's history.
-            return [...suggested, ...(found.length ? found : pool.filter((e: any) => e.kind === 'view').slice(0, MAX_RESULTS - suggested.length))];
+            return [...suggested, ...(found.length ? found : pool.filter(e => inScope(e, 'view')).slice(0, MAX_RESULTS - suggested.length))];
         }
         return pool
             .map((e: any) => {
@@ -319,12 +325,15 @@ export function CommandPalette({ ready }: { ready: boolean }) {
         // After the dialog has closed, so focus restore doesn't fight the view swap.
         setTimeout(() => {
             if (!mountedRef.current || !readyRef.current || !permitted(entry)) return;
+            const access = paletteAccess();
+            if (access === 'blocked' || (access === 'destinations' && (entry.run || !entry.path))) return;
             if (entry.run) entry.run();
             else if (entry.path) router.navigate(entry.path);
         }, 0);
     }, []);
 
     const onKeyDown = (e: any) => {
+        if (e.defaultPrevented || composing(e.nativeEvent) || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || (e.repeat && e.key === 'Enter')) return;
         if (e.key === 'ArrowDown') { e.preventDefault(); setCursor(Math.min(cursor + 1, results.length - 1)); }
         else if (e.key === 'ArrowUp') { e.preventDefault(); setCursor(Math.max(cursor - 1, 0)); }
         else if (e.key === 'Home') { e.preventDefault(); setCursor(0); }

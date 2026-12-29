@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { expect, test } from 'vitest';
-import { isInaccessible, screen, within } from '@testing-library/react';
-import { makeChannel } from '../../e2e/connector-fixtures.js';
+import { act, fireEvent, isInaccessible, screen, within } from '@testing-library/react';
+import { fixtureDestinations, makeChannel } from '../../e2e/connector-fixtures.js';
 import { click } from './channel-import.js';
-import { connector, editor } from './connector-panel.js';
+import { connector, editor, field, openPanel } from './connector-panel.js';
 import { press, tab, visibleField } from './editor-controls.js';
 import { mountApp } from './app.jsx';
 
@@ -36,6 +36,64 @@ test('generic code views insert their supplied variables literally regardless of
         }
     }
 });
+
+for (const surface of ['classic', 'guided']) {
+    for (const [action, expected] of [
+        ['pass through', '    initial'],
+        ['type', 'updated${channelId}'],
+        ['select', '${channelId}'],
+        ['indent', '    \n    ${channelId}initial'],
+    ]) {
+        test(`${surface} File Writer maps to the chosen field after ${action} in expanded Template`, async () => {
+            const props = { host: '/out', outputPattern: 'out.txt', template: '    initial' };
+            const { writes } = surface === 'classic' ? await openPanel('File Writer', props)
+                : await editor(makeChannel('expanded', { destination: connector('File Writer', props) }), 'guided');
+            if (surface === 'guided') await press(await screen.findByText('Destinations', { selector: '.wiz-step *' }));
+            const area = await visibleField<HTMLTextAreaElement>('[data-fkey="template"] textarea.ce-area');
+            const filename = field('outputPattern');
+            const expand = field('template').querySelector<HTMLButtonElement>('.ce-pop-btn')!;
+            // jsdom has no layout. Both fields must pass the visibility check.
+            for (const el of [filename, area]) {
+                Object.defineProperty(el, 'getClientRects', { value: () => [new DOMRect(0, 0, 100, 20)] });
+            }
+            act(() => filename.focus());
+            fireEvent.keyDown(filename, { key: 'Home' });
+            filename.setSelectionRange(0, 0);
+            fireEvent.keyDown(filename, { key: 'Tab' });
+            act(() => area.focus());
+            fireEvent.keyDown(area, { key: 'm', ctrlKey: true });
+            expect(fireEvent.keyDown(area, { key: 'Tab' })).toBe(true);
+            act(() => expand.focus());
+            await press(expand);
+            expect(document.activeElement).toBe(area);
+
+            if (action === 'type') {
+                fireEvent.input(area, { target: { value: 'updated' } });
+                await click('Back', screen.getByRole('dialog', { name: 'Template' }));
+            } else {
+                if (action === 'select') {
+                    fireEvent.keyDown(area, { key: 'a', ctrlKey: true });
+                    area.select();
+                } else if (action === 'indent') {
+                    area.setSelectionRange(4, 4);
+                    fireEvent.keyDown(area, { key: 'Enter' }); // onChange without a DOM input event
+                }
+                fireEvent.keyDown(area, { key: 'Escape' });
+            }
+            expect(document.activeElement).toBe(expand);
+            const mappings = screen.getByRole('group', { name: 'Destination mappings' });
+            const channelId = within(mappings).getByRole('button', { name: 'Channel ID' });
+            act(() => channelId.focus());
+            expect(fireEvent.keyDown(channelId, { key: 'Enter' })).toBe(true);
+            await press(channelId); // jsdom does not activate buttons on Enter
+            await press((await screen.findAllByRole('button', { name: 'Save Changes' }))[0]);
+            expect(writes).toHaveLength(1);
+            expect(fixtureDestinations(writes[0].postDataJSON().channel)[0].properties).toMatchObject({
+                outputPattern: action === 'pass through' ? '${channelId}out.txt' : 'out.txt', template: expected,
+            });
+        });
+    }
+}
 
 for (const name of ['JavaScript Reader', 'Database Reader', 'HTTP Listener']) {
     test(`${name} textarea: source code views do not offer destination-only mappings`, async () => {

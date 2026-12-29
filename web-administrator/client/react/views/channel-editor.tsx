@@ -1,3 +1,6 @@
+import { editKey, editorRows, type EditorRow } from '../../core/editor-rows.js';
+import { actionList as bindActionList } from '../../core/action-list.js';
+import { connectorMappingTarget, insertionHint } from '../../core/insertion-target.js';
 import { describeTargets } from '../action-targets.js';
 import { CHANNEL_SCRIPTS, channelScripts, channelScriptsMatch, destinationQueueValues, normalizeImportedConnectorProperties, pruningAgeDraft } from '../channel-settings.js';
 import { loadErrorMessage } from '../load-error.js';
@@ -402,6 +405,7 @@ function openDataTypesModal(channel: any, version: any, markDirty: any) {
     }
 
     const tableHost = h('div');
+    const bindTypeRows = editorRows();
     const panelsHost = h('div', {
         class: 'grid grid-cols-[repeat(auto-fit,minmax(min(340px,100%),1fr))] gap-3.5 mt-3.5 items-start'
     });
@@ -443,7 +447,12 @@ function openDataTypesModal(channel: any, version: any, markDirty: any) {
 
     function typeCell(row: any, side: any) {
         const sel = select(dtOptions, row.draft[`${side}DataType`], {
-            onChange: (e: any) => { selected = row; setType(row, side, e.target.value); }
+            'aria-label': `${row.label} ${side} type`,
+            onChange: (e: any) => {
+                selected = row;
+                setType(row, side, e.target.value);
+                tableHost.querySelectorAll<HTMLSelectElement>('tr.selected select')[side === 'inbound' ? 0 : 1]?.focus();
+            }
         });
         sel.addEventListener('click', (e: any) => e.stopPropagation());
         return sel;
@@ -451,6 +460,7 @@ function openDataTypesModal(channel: any, version: any, markDirty: any) {
 
     function renderTable() {
         clear(tableHost);
+        const items: EditorRow[] = [];
         const tbody = h('tbody');
         for (const row of rows) {
             if (bulkMode) {
@@ -468,13 +478,15 @@ function openDataTypesModal(channel: any, version: any, markDirty: any) {
                     h('td.text-text-faint', dtLabelOf((row as any).draft.inboundDataType)),
                     h('td.text-text-faint', dtLabelOf((row as any).draft.outboundDataType))));
             } else {
-                const tr = h('tr', { class: row === selected ? 'selected cursor-pointer' : 'cursor-pointer' },
+                const tr = h('tr', { 'aria-selected': String(row === selected), class: row === selected ? 'selected cursor-pointer' : 'cursor-pointer' },
                     h('td', row.label),
                     h('td', typeCell(row, 'inbound')),
                     h('td', typeCell(row, 'outbound')));
-                tr.addEventListener('click', () => {
+                const choose = () => {
                     if (selected !== row) { selected = row; renderAll(); }
-                });
+                };
+                tr.addEventListener('click', choose);
+                items.push({ key: editKey(row), element: tr, select: choose });
                 tbody.appendChild(tr);
             }
         }
@@ -483,7 +495,9 @@ function openDataTypesModal(channel: any, version: any, markDirty: any) {
             h('th', 'Inbound'), h('th', 'Outbound')
         ];
         if (bulkMode) headCells.unshift(h('th', ''));
-        tableHost.appendChild(h('table.dt', h('thead', h('tr', headCells)), tbody));
+        tableHost.appendChild(h('table.dt', { 'aria-label': 'Connector data types' },
+            h('thead', h('tr', headCells)), tbody));
+        bindTypeRows(tableHost, items, editKey(selected));
     }
 
     function buildPanel(side: any, title: any, row = selected) {
@@ -657,7 +671,7 @@ async function openDependenciesModal(channel: any, version: any, markDirty: any)
         return a;
     };
     const linkSep = () => h('span.text-text-faint', { class: 'text-[11px]' }, '|');
-    const treeBox = () => h('div', { class: 'flex-1 min-h-[99px] overflow-auto border border-line rounded-[4px] bg-bg1' });
+    const treeBox = (label: string) => h('div', { role: 'tree', 'aria-label': label, class: 'flex-1 min-h-[99px] overflow-auto border border-line rounded-[4px] bg-bg1' });
     const SEL_BG = 'color-mix(in srgb, var(--accent) 16%, transparent)';
 
     /* ===== Tab 1: Code Template Libraries (CodeTemplateLibrariesPanel) ===== */
@@ -671,30 +685,42 @@ async function openDependenciesModal(channel: any, version: any, markDirty: any)
     const libExpanded = new Set();
 
     function renderLibrariesTab() {
-        const tree = treeBox();
+        const tree = treeBox('Libraries');
+        const bindLibrary = editorRows();
         const desc = h('div', { class: 'h-[79px] overflow-auto border border-line rounded-[4px] py-1.5 px-2 text-[10.5px] text-text-dim bg-bg1' });
         const setDesc = (t: any) => { clear(desc); desc.appendChild(h('span', { class: 'italic' }, t && String(t).trim() ? String(t) : 'No description.')); };
         setDesc('');
         function draw() {
             clear(tree);
+            const items: EditorRow[] = [];
             if (!libraries.length) { tree.appendChild(h('div.text-text-faint', { class: 'p-2.5' }, 'No code template libraries')); return; }
             for (const lib of libraries) {
                 const templates = api.asList(lib.codeTemplates, 'codeTemplate').filter(t => t && typeof t === 'object');
                 const open = libExpanded.has(lib.id);
                 const tw = h('span', { class: 'w-[13px] text-center text-text-dim select-none', style: { cursor: templates.length ? 'pointer' : 'default' } }, templates.length ? (open ? '▾' : '▸') : '');
-                if (templates.length) tw.addEventListener('click', () => { open ? libExpanded.delete(lib.id) : libExpanded.add(lib.id); draw(); });
-                const box = h('input', { type: 'checkbox' });
+                const expand = () => { open ? libExpanded.delete(lib.id) : libExpanded.add(lib.id); draw(); };
+                if (templates.length) tw.addEventListener('click', expand);
+                const box = h('input', { type: 'checkbox', 'aria-label': `Include ${lib.name}` });
                 (box as any).checked = !!libChecked.get(lib.id);
                 box.addEventListener('change', () => libChecked.set(lib.id, (box as any).checked));
                 const name = h('span', { class: 'cursor-pointer' }, lib.name || '(unnamed library)');
-                name.addEventListener('click', () => setDesc(lib.description));
-                tree.appendChild(h('div', { class: 'flex items-center gap-1 py-0.5 px-2' }, tw, box, name));
+                const select = () => setDesc(lib.description);
+                name.addEventListener('click', select);
+                const element = h('div', { class: 'flex items-center gap-1 py-0.5 px-2', role: 'treeitem',
+                    'aria-level': 1, 'aria-expanded': templates.length ? String(open) : undefined }, tw, box, name);
+                tree.appendChild(element);
+                items.push({ element, key: lib.id, expanded: templates.length ? open : undefined, expand, select });
                 if (open) for (const t of templates) {
                     const row = h('div', { class: 'pt-0.5 pr-2 pb-0.5 pl-[40px] cursor-pointer text-[11px]' }, t.name || '(unnamed)');
-                    row.addEventListener('click', () => setDesc((t.properties && t.properties.description) || t.description));
+                    const describe = () => setDesc((t.properties && t.properties.description) || t.description);
+                    row.setAttribute('role', 'treeitem');
+                    row.setAttribute('aria-level', '2');
+                    row.addEventListener('click', describe);
+                    items.push({ element: row, key: lib.id + '/' + t.id, parent: lib.id, select: describe });
                     tree.appendChild(row);
                 }
             }
+            bindLibrary(tree, items);
         }
         draw();
         const bar = h('div', { class: 'flex justify-between mb-1.5' },
@@ -744,7 +770,8 @@ async function openDependenciesModal(channel: any, version: any, markDirty: any)
     function renderResourcesTab() {
         let selectedKey = 'channel';   // 'channel' root = aggregate; or a context key; or a leaf key
         const ctxExpanded = new Set();
-        const ctxTree = treeBox();
+        const ctxTree = treeBox('Resource contexts');
+        const bindContexts = editorRows();
         const resTable = h('div', { class: 'flex-1 overflow-auto border border-line rounded-[4px] bg-bg1' });
         const isCtxKey = (k: any) => k === 'channel' || resourceTargets.some(t => t.key === k);
         const aggState = (id: any) => {
@@ -759,32 +786,41 @@ async function openDependenciesModal(channel: any, version: any, markDirty: any)
             resTable.appendChild(h('div', { class: 'grid grid-cols-[24px_1fr_120px] gap-1 py-1 px-2 font-semibold text-[10px] border-b border-line sticky top-0 bg-bg1' }, h('span'), h('span', 'Name'), h('span', 'Type')));
             if (!resources.length) { resTable.appendChild(h('div.text-text-faint', { class: 'p-2.5' }, 'No library resources')); return; }
             for (const r of resources) {
-                const box = h('input', { type: 'checkbox', disabled: !enabled });
+                const box = h('input', { type: 'checkbox', 'aria-label': r.name, disabled: !enabled });
                 if (isRoot) { const st = aggState(r.id); (box as any).checked = st === true; (box as any).indeterminate = st === null; }
                 else if (enabled) (box as any).checked = !!ctxMaps.get(selectedKey)[r.id];
                 box.addEventListener('change', () => {
                     const apply = (key: any) => { if ((box as any).checked) ctxMaps.get(key)[r.id] = r.name; else delete ctxMaps.get(key)[r.id]; };
                     if (isRoot) resourceTargets.forEach(t => apply(t.key)); else apply(selectedKey);
-                    drawTable();
                 });
                 resTable.appendChild(h('div', { class: 'grid grid-cols-[24px_1fr_120px] gap-1 py-[3px] px-2 items-center' }, box, h('span.truncate', r.name), h('span.text-text-faint', { class: 'text-[10px]' }, r.type)));
             }
         }
         function drawTree() {
             clear(ctxTree);
+            const items: EditorRow[] = [];
             const node = (label: any, key: any, depth: any, opts = {}) => {
                 const row = h('div', { class: 'flex items-center gap-1 text-[11px] cursor-pointer', style: { padding: `3px 8px 3px ${8 + depth * 16}px`, color: (opts as any).grey ? 'var(--text-dim)' : 'inherit', background: key === selectedKey ? SEL_BG : 'transparent' } }, (opts as any).twisty || h('span', { class: 'w-[11px]' }), h('span', label));
-                row.addEventListener('click', () => { selectedKey = key; drawTree(); drawTable(); });
+                const select = () => { selectedKey = key; drawTree(); drawTable(); };
+                row.setAttribute('role', 'treeitem');
+                row.setAttribute('aria-level', String(depth + 1));
+                row.setAttribute('aria-selected', String(selectedKey === key));
+                row.addEventListener('click', select);
+                if ((opts as any).expand) row.setAttribute('aria-expanded', String(ctxExpanded.has(key)));
+                items.push({ element: row, key, select, parent: depth > 1 ? key.split('::')[0] : depth ? 'channel' : undefined,
+                    expanded: (opts as any).expand ? ctxExpanded.has(key) : undefined, expand: (opts as any).expand });
                 ctxTree.appendChild(row);
             };
             node('Channel', 'channel', 0);
             for (const t of resourceTargets) {
                 const open = ctxExpanded.has(t.key);
                 const tw = h('span', { class: 'w-[11px] cursor-pointer text-text-dim select-none' }, t.leaves.length ? (open ? '▾' : '▸') : '');
-                tw.addEventListener('click', (e: any) => { e.stopPropagation(); open ? ctxExpanded.delete(t.key) : ctxExpanded.add(t.key); drawTree(); });
-                node(t.label, t.key, 1, { twisty: tw });
+                const expand = () => { open ? ctxExpanded.delete(t.key) : ctxExpanded.add(t.key); drawTree(); };
+                tw.addEventListener('click', (e: any) => { e.stopPropagation(); expand(); });
+                node(t.label, t.key, 1, { twisty: tw, expand });
                 if (open) for (const leaf of t.leaves) node(leaf, `${t.key}::${leaf}`, 2, { grey: true });
             }
+            bindContexts(ctxTree, items, selectedKey);
         }
         drawTree();
         drawTable();
@@ -851,7 +887,8 @@ async function openDependenciesModal(channel: any, version: any, markDirty: any)
     function depSection(title: any, kind: any) {
         let selected: any = null;
         const expanded = new Set();
-        const tree = treeBox();
+        const tree = treeBox(title);
+        const bindDependencies = editorRows();
         const childrenOf = (id: any) => kind === 'dependency' ? directDeps(id) : directDependents(id);
         const allowed = () => otherChannelsAll.filter(c => kind === 'dependency'
             ? !directDeps(channel.id).includes(c.id) && !dependsOn(c.id, channel.id)
@@ -863,23 +900,35 @@ async function openDependenciesModal(channel: any, version: any, markDirty: any)
                 : { dependentId: id, dependencyId: channel.id });
             draw();
         }));
-        function drawNode(id: any, depth: any, path: any) {
+        function drawNode(id: any, depth: any, path: any, items: EditorRow[]) {
             const kids = childrenOf(id);
             const key = path + id;
             const isTop = depth === 0;
             const open = expanded.has(key);
             const tw = h('span', { class: 'w-[11px] text-text-dim select-none', style: { cursor: kids.length ? 'pointer' : 'default' } }, kids.length ? (open ? '▾' : '▸') : '');
-            if (kids.length) tw.addEventListener('click', (e: any) => { e.stopPropagation(); open ? expanded.delete(key) : expanded.add(key); draw(); });
+            const expand = () => { open ? expanded.delete(key) : expanded.add(key); draw(); };
+            if (kids.length) tw.addEventListener('click', (e: any) => { e.stopPropagation(); expand(); });
             const row = h('div', { class: 'flex items-center gap-1 text-[11px]', style: { padding: `3px 8px 3px ${8 + depth * 16}px`, cursor: isTop ? 'pointer' : 'default', color: isTop ? 'inherit' : 'var(--text-dim)', background: (isTop && selected === id) ? SEL_BG : 'transparent' } }, tw, h('span', channelNameOf(id)));
-            if (isTop) row.addEventListener('click', () => { selected = id; draw(); });
+            const select = () => { selected = id; draw(); };
+            row.setAttribute('role', 'treeitem');
+            row.setAttribute('aria-level', String(depth + 1));
+            if (kids.length) row.setAttribute('aria-expanded', String(open));
+            if (isTop) {
+                row.setAttribute('aria-selected', String(selected === id));
+                row.addEventListener('click', select);
+            }
+            items.push({ element: row, key, parent: isTop ? undefined : path.slice(0, -1),
+                select: isTop ? select : undefined, expanded: kids.length ? open : undefined, expand });
             tree.appendChild(row);
-            if (open && !path.includes('>' + id + '>')) for (const k of kids) drawNode(k, depth + 1, key + '>');
+            if (open && !path.includes('>' + id + '>')) for (const k of kids) drawNode(k, depth + 1, key + '>', items);
         }
         function draw() {
             clear(tree);
+            const items: EditorRow[] = [];
             const top = childrenOf(channel.id).slice().sort((a: any, b: any) => channelNameOf(a).localeCompare(channelNameOf(b)));
             if (!top.length) tree.appendChild(h('div.text-text-faint', { class: 'p-2.5' }, 'None'));
-            else for (const id of top) drawNode(id, 0, '>');
+            else for (const id of top) drawNode(id, 0, '>', items);
+            bindDependencies(tree, items);
             if (!top.includes(selected)) selected = null;
             (removeBtn as any).disabled = !selected;
             (addBtn as any).disabled = !allowed().length;
@@ -890,6 +939,7 @@ async function openDependenciesModal(channel: any, version: any, markDirty: any)
                 ? !(d.dependentId === channel.id && d.dependencyId === selected)
                 : !(d.dependencyId === channel.id && d.dependentId === selected));
             selected = null; draw();
+            (tree.querySelector<HTMLElement>('[tabindex="0"]') || addBtn)?.focus();
         }
         function collectPaths() {
             const out: any[] = [];
@@ -962,7 +1012,13 @@ async function openDependenciesModal(channel: any, version: any, markDirty: any)
                             const ok = await confirmDialog('Save Code Template Libraries',
                                 "You've made changes to code template libraries, which will be saved now. Are you sure you wish to continue?");
                             if (!isCurrent() || !ok) return false;
-                            const saved = await persistLibraryAssociations(channel, libState, version, confirmLibraryOverwrite);
+                            tabHost.dataset.libraryWrite = '';
+                            let saved;
+                            try {
+                                saved = await persistLibraryAssociations(channel, libState, version, confirmLibraryOverwrite);
+                            } finally {
+                                delete tabHost.dataset.libraryWrite;
+                            }
                             if (!isCurrent() || !saved) return false;
                             pending.libraries.current = copyLibrarySelection(libState.current);
                             publishChannelLibrarySelection(channel, pending.libraries.current.checked);
@@ -1261,12 +1317,12 @@ function TagsField({ tagState, channel, version, markDirty }: any) {
                         className="inline-flex items-center gap-1 py-px px-1.5 rounded-[9px] border border-line text-[10.5px]"
                         style={{ background: tagChipBg(tag && tag.backgroundColor) }}>
                         {name}
-                        <span className="cursor-pointer text-text-dim" title="Remove tag"
-                            onClick={() => { tagState.assigned.delete(name); applyTagsToChannel(tagState, channel, version); markDirty(); bump(); }}>✕</span>
+                        <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-text-dim" title="Remove tag" aria-label={`Remove tag ${name}`}
+                            onClick={event => { event.currentTarget.parentElement?.parentElement?.querySelector('input')?.focus(); tagState.assigned.delete(name); applyTagsToChannel(tagState, channel, version); markDirty(); bump(); }}>✕</button>
                     </span>
                 );
             })}
-            <input ref={addRef} list={dlId} placeholder="Add tag…" className="w-[117px]" />
+            <input aria-label="Add tag" ref={addRef} list={dlId} placeholder="Add tag…" className="w-[117px]" />
             <datalist id={dlId}>
                 {tagState.all.filter((t: any) => !tagState.assigned.has(t.name)).map((t: any) => <option key={t.name} value={t.name} />)}
             </datalist>
@@ -1310,13 +1366,13 @@ function ChannelPropertiesPanel({ channel, version, isNewRef, tagState, markDirt
                     <div>
                         <div className="field">
                             <label>Name</label>
-                            <input ref={nameRef} type="text" className="max-w-[324px]" value={channel.name ?? ''}
+                            <input ref={nameRef} aria-label="Name" type="text" className="max-w-[324px]" value={channel.name ?? ''}
                                 onChange={(e: any) => { channel.name = e.target.value; markDirty(); }} />
                         </div>
                         <div className="form-row mb-3">
                             <div className="field">
                                 <label>Initial State</label>
-                                <select className="w-[153px]" value={props.initialState || 'STARTED'}
+                                <select aria-label="Initial State" className="w-[153px]" value={props.initialState || 'STARTED'}
                                     onChange={(e: any) => { props.initialState = e.target.value; markDirty(); }}>
                                     {INITIAL_STATES.map(s => <option key={s} value={s}>{s.charAt(0) + s.slice(1).toLowerCase()}</option>)}
                                 </select>
@@ -1324,7 +1380,7 @@ function ChannelPropertiesPanel({ channel, version, isNewRef, tagState, markDirt
                             <div className="field">
                                 <label>Attachment</label>
                                 <div className="flex gap-1.5 items-center">
-                                    <select className="w-[162px]" value={ap.type || 'None'}
+                                    <select aria-label="Attachment" className="w-[162px]" value={ap.type || 'None'}
                                         onChange={(e: any) => {
                                             const def = typeOptions.find(t => t.value === e.target.value);
                                             ap.type = def!.value!;
@@ -1609,8 +1665,8 @@ function MetaDataColumnsPanel({ channel, markDirty }: any) {
                     : (
                         <div className="grid grid-cols-[minmax(160px,1fr)_130px_minmax(160px,1fr)_70px] gap-y-1 gap-x-1.5 items-center max-w-[684px]">
                             <label>Column Name</label><label>Type</label><label>Variable Mapping</label><span />
-                            {columns.map((col: any, i: any) => (
-                                <FragmentRow key={i} col={col} commit={commit}
+                            {columns.map((col: any) => (
+                                <FragmentRow key={editKey(col)} col={col} commit={commit}
                                     onDelete={() => { columns.splice(columns.indexOf(col), 1); commit(); }} />
                             ))}
                         </div>
@@ -1624,11 +1680,11 @@ function MetaDataColumnsPanel({ channel, markDirty }: any) {
 function FragmentRow({ col, commit, onDelete }: any) {
     return (
         <>
-            <input type="text" value={col.name ?? ''} onChange={(e: any) => { col.name = e.target.value; commit(); }} />
-            <select value={col.type || 'STRING'} onChange={(e: any) => { col.type = e.target.value; commit(); }}>
+            <input type="text" aria-label="Column Name" value={col.name ?? ''} onChange={(e: any) => { col.name = e.target.value; commit(); }} />
+            <select aria-label="Column Type" value={col.type || 'STRING'} onChange={(e: any) => { col.type = e.target.value; commit(); }}>
                 {META_COLUMN_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
             </select>
-            <input type="text" value={col.mappingName ?? ''} onChange={(e: any) => { col.mappingName = e.target.value; commit(); }} />
+            <input type="text" aria-label="Variable Mapping" value={col.mappingName ?? ''} onChange={(e: any) => { col.mappingName = e.target.value; commit(); }} />
             <button className="btn w-full justify-center self-stretch" title="Remove column" onClick={onDelete}>Delete</button>
         </>
     );
@@ -1647,7 +1703,7 @@ function SummaryTab({ channel, version, isNewRef, tagState, markDirty }: any) {
             <div className="panel" style={{ marginTop: 0 }}>
                 <div className="panel-header">Channel Description</div>
                 <div className="panel-body">
-                    <textarea rows={4} placeholder="Describe what this channel does…"
+                    <textarea aria-label="Channel description" rows={4} placeholder="Describe what this channel does…"
                         value={channel.description ?? ''}
                         onChange={(e: any) => { channel.description = e.target.value; markDirty(); }} />
                 </div>
@@ -1715,7 +1771,7 @@ function ConnectorTypeSelect({ connector, mode, engineTypes, version, markDirty,
     // type never appears twice (plain + '(no web editor)').
     const extra = engineList.filter(t => t.type === mode && !names.includes(t.name)).map(t => t.name);
     return (
-        <select style={width ? { width } : undefined} value={connector.transportName} disabled={switching}
+        <select aria-label={mode === 'SOURCE' ? 'Source Connector' : 'Destination Connector'} style={width ? { width } : undefined} value={connector.transportName} disabled={switching}
             onChange={(e: any) => switchType(e.target.value)}>
             {names.map(n => <option key={n} value={n}>{n}</option>)}
             {extra.map(n => <option key={n} value={n}>{`${n} (no web editor)`}</option>)}
@@ -1826,7 +1882,7 @@ function RawConnectorProps({ connector, markDirty }: any) {
     return (
         <div className="field">
             <label>Connector Properties (JSON)</label>
-            <textarea rows={16} spellCheck={false} value={text}
+            <textarea aria-label="Connector Properties (JSON)" rows={16} spellCheck={false} value={text}
                 onChange={(e: any) => setText(e.target.value)}
                 onBlur={() => {
                     let parsed: any;
@@ -1894,7 +1950,7 @@ function SourceSettings({ channel, scp, markDirty }: any) {
                 <label>Source Queue</label>
                 {/* OFF = respond after processing (can use destination responses);
                     ON = queue + respond before processing. */}
-                <select value={respondAfter ? 'off' : 'on'}
+                <select aria-label="Source Queue" value={respondAfter ? 'off' : 'on'}
                     onChange={(e: any) => {
                         scp.respondAfterProcessing = e.target.value === 'off';
                         // ON can't respond from destinations; clamp to a valid choice.
@@ -1912,13 +1968,13 @@ function SourceSettings({ channel, scp, markDirty }: any) {
                 <label>Queue Buffer Size</label>
                 {/* Only meaningful (editable) when queue is ON. Uncontrolled: the
                     clamped model must never overwrite the text mid-edit. */}
-                <input key={respondAfter ? 'q-off' : 'q-on'} type="number" min={0} disabled={respondAfter}
+                <input aria-label="Queue Buffer Size" key={respondAfter ? 'q-off' : 'q-on'} type="number" min={0} disabled={respondAfter}
                     defaultValue={scp.queueBufferSize ?? 0} title="0 uses the server default"
                     onChange={(e: any) => { scp.queueBufferSize = Number(e.target.value) || 0; markDirty(); }} />
             </div>
             <div className="field">
                 <label>Response</label>
-                <select value={currentResp}
+                <select aria-label="Response" value={currentResp}
                     onChange={(e: any) => { scp.responseVariable = e.target.value; markDirty(); bump(); }}>
                     {respOpts.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                 </select>
@@ -1930,7 +1986,7 @@ function SourceSettings({ channel, scp, markDirty }: any) {
             </div>
             <div className="field">
                 <label>Process Batch</label>
-                <select value={scp.processBatch ? 'yes' : 'no'}
+                <select aria-label="Process Batch" value={scp.processBatch ? 'yes' : 'no'}
                     onChange={(e: any) => { scp.processBatch = e.target.value === 'yes'; markDirty(); bump(); }}>
                     <option value="yes">Yes</option>
                     <option value="no">No</option>
@@ -1939,7 +1995,7 @@ function SourceSettings({ channel, scp, markDirty }: any) {
             <div className="field">
                 <label>Batch Response</label>
                 {/* Only applies when batching is on. */}
-                <select disabled={!scp.processBatch} value={scp.firstResponse ? 'first' : 'last'}
+                <select aria-label="Batch Response" disabled={!scp.processBatch} value={scp.firstResponse ? 'first' : 'last'}
                     onChange={(e: any) => { scp.firstResponse = e.target.value === 'first'; markDirty(); bump(); }}>
                     <option value="first">First</option>
                     <option value="last">Last</option>
@@ -1947,7 +2003,7 @@ function SourceSettings({ channel, scp, markDirty }: any) {
             </div>
             <div className="field">
                 <label>Max Processing Threads</label>
-                <input type="number" min={1} defaultValue={scp.processingThreads ?? 1}
+                <input aria-label="Max Processing Threads" type="number" min={1} defaultValue={scp.processingThreads ?? 1}
                     onChange={(e: any) => { scp.processingThreads = Number(e.target.value) || 1; markDirty(); }} />
             </div>
         </div>
@@ -2126,7 +2182,7 @@ function DestEditor({ dest, channel, version, engineTypes, markDirty, syncRows }
     );
 }
 
-function MappingsRail({ onInsert, dragRef, mappings }: any) {
+function MappingsRail({ onInsert, dragRef, mappings, keyboardTarget }: any) {
     // Shares its collapse flag with the wizard's rail — same rail, same choice.
     const [collapsed, setCollapsed] = useSideCollapse('dest-mappings');
     if (collapsed) {
@@ -2141,11 +2197,12 @@ function MappingsRail({ onInsert, dragRef, mappings }: any) {
                     <SideCollapseButton label="Destination Mappings" onCollapse={() => setCollapsed(true)} />
                 </div>
             </div>
-            <div className="overflow-auto flex-1 py-1 px-0">
+            <div ref={el => el ? bindActionList(el) : undefined} role="group" aria-label="Destination mappings"
+                className="overflow-auto flex-1 py-1 px-0" onFocus={keyboardTarget.validate}>
                 {mappings.map(([label, token]: [string, string]) => (
-                    <div key={label} draggable title={token}
-                        className="py-[3px] px-3 cursor-pointer text-[11px] truncate hover:bg-bg3"
-                        onClick={() => onInsert(token)}
+                    <button type="button" key={label} draggable title={token}
+                        className="block w-full text-left border-0 bg-transparent py-[3px] px-3 cursor-pointer text-[11px] truncate hover:bg-bg3"
+                        onClick={event => onInsert(token, event.detail === 0)}
                         onDragStart={(e: any) => {
                             dragRef.current = token;
                             e.dataTransfer.effectAllowed = 'copy';
@@ -2154,9 +2211,10 @@ function MappingsRail({ onInsert, dragRef, mappings }: any) {
                         }}
                         onDragEnd={() => { dragRef.current = null; }}>
                         {label}
-                    </div>
+                    </button>
                 ))}
             </div>
+            <div className="hint px-3 pb-2"><strong role="status" ref={keyboardTarget.statusRef} />. {insertionHint}</div>
         </div>
     );
 }
@@ -2167,9 +2225,15 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
     // drives re-renders.
     const [, setSelectedIdState] = useState<any>(initialDestinationId ?? null);
     const selectedIdRef = useRef<any>(initialDestinationId ?? null);
-    const setSelectedId = (id: any) => { selectedIdRef.current = id; setSelectedIdState(id); };
+    const [keyboardTarget] = useState(() => connectorMappingTarget(mappingResolveEditorAt));
+    const setSelectedId = (id: any) => {
+        if (String(id) !== String(selectedIdRef.current)) keyboardTarget.clear();
+        selectedIdRef.current = id;
+        setSelectedIdState(id);
+    };
     const tableHostRef = useRef<any>(null);
     const tableRef = useRef<any>(null);
+    const editorHostRef = useRef<HTMLDivElement>(null);
 
     const dests = () => oie.destinationsOf(channel);
     const selectedDest = () => dests().find(d => String(d.metaDataId) === String(selectedIdRef.current));
@@ -2178,6 +2242,10 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
     // mapping click can insert after focus moved to the mapping list.
     const insertTargetRef = useRef<any>(null);
     const dragRef = useRef<any>(null);
+    useEffect(() => {
+        const host = editorHostRef.current;
+        if (host) return keyboardTarget.bind(host);
+    }, [keyboardTarget]);
 
     function refresh() {
         // Always keep a destination selected (classic behavior): fall back to
@@ -2324,7 +2392,7 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
                 // mid-edit and steals focus. markDirty repaints the React header.
                 render: (d: any) => {
                     const input = h('input.grid-name', {
-                        type: 'text', value: d.name || '',
+                        type: 'text', value: d.name || '', 'aria-label': `Destination ${d.metaDataId} name`,
                         onInput: (e: any) => { d.name = e.target.value; markDirty(); }
                     });
                     ['click', 'mousedown', 'dblclick'].forEach(ev => input.addEventListener(ev, (e: any) => e.stopPropagation()));
@@ -2396,9 +2464,10 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    /* Mapping token insertion (click) — into the last focused field/editor. */
-    function insertToken(token: any) {
-        const target = insertTargetRef.current;
+    function insertToken(token: any, keyboard: boolean) {
+        // Honor the displayed destination even when Tab and pointer clicks
+        // are mixed. Only pointer clicks can fall back to focus alone.
+        const target = mappingResolveEditorAt(keyboardTarget.resolve()) ?? (keyboard ? null : insertTargetRef.current);
         if (target && target.monaco) {
             const inst = target.monaco;
             const node = inst.getDomNode && inst.getDomNode();
@@ -2475,7 +2544,7 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
     return (
         <div className="flex-1 min-h-0 dest-layout flex gap-3.5 items-stretch"
             onDragOver={onMappingDragOver} onDrop={onMappingDrop}>
-            <div className="flex-auto min-w-0 flex flex-col min-h-0" onFocus={trackFocus}>
+            <div ref={editorHostRef} className="flex-auto min-w-0 flex flex-col min-h-0" onFocus={trackFocus}>
                 {/* The editor area below reserves a scrollbar gutter; reserve the
                     identical gutter here (overflow-y creates the scroll container
                     the property needs) so the grid's right edge lines up with the
@@ -2489,7 +2558,7 @@ function DestinationsTab({ channel, version, engineTypes, markDirty, actionsRef,
                         syncRows={() => tableRef.current && tableRef.current.setRows(dests())} />
                 </div>
             </div>
-            <MappingsRail onInsert={insertToken} dragRef={dragRef}
+            <MappingsRail onInsert={insertToken} dragRef={dragRef} keyboardTarget={keyboardTarget}
                 mappings={destinationMappingsFor(selectedDest()?.properties, channel, selectedDest())} />
         </div>
     );
@@ -2540,7 +2609,7 @@ function ScriptsTab({ channel, markDirty }: any) {
         <div className="flex flex-col flex-1 min-h-0 gap-2.5">
             <div className="form-row items-center">
                 <label className="m-0">Script:</label>
-                <select className="w-[162px]" value={current.key}
+                <select aria-label="Script" className="w-[162px]" value={current.key}
                     onChange={(e: any) => {
                         const editor = editorRef.current;
                         if (editor) channel[currentRef.current.key] = editor.getValue();
@@ -3023,7 +3092,7 @@ function EditorBody({ params, onTasksChange, apiRef, returning }: any) {
     }
 
     return (
-        <div className="view-body flex flex-col flex-1 min-h-0">
+        <div data-region="detail" className="view-body flex flex-col flex-1 min-h-0">
             <TabsPrimitive.Root value={activeTab} onValueChange={setActiveTab}
                 className="flex flex-col flex-1 overflow-hidden min-h-0">
                 {/* mx-0/max-w-full: .tabs carries 13px side margins for flush-body

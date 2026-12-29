@@ -18,6 +18,10 @@ async function openPanel(tab: string, overrides: Record<string, unknown> = {}) {
     await waitFor(() => {
         expect(section.getAttribute('data-state')).toBe('active');
         expect(document.querySelector('.tab-body .loading-block')).toBeNull();
+        // The task pane replaces its disabled buttons after the tab body renders.
+        if (tab === 'Tags' || tab === 'Resources') {
+            expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(false);
+        }
     });
     return app;
 }
@@ -287,8 +291,10 @@ test('Resources blocks editing after a failed discard until Refresh restores the
     await click('Close', error);
     expect(dirty()).toBe(false);
     expect(screen.queryByRole('cell', { name: 'Default Resource' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Add Resource' })).toBeNull();
+    await waitFor(() => {
+        expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true);
+        expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Add Resource' }).disabled).toBe(true);
+    });
     await click('Refresh');
     await press(await screen.findByRole('cell', { name: 'Default Resource' }));
     expect(recursion().checked).toBe(true);

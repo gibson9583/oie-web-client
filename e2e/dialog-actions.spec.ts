@@ -107,7 +107,9 @@ test('a large deletion selection keeps every full name readable and the actions 
     await page.getByText(channels[199].name, { exact: true }).click({ modifiers: ['Shift'] });
     await page.getByRole('button', { name: 'Delete Channel', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Delete channels', exact: true });
-    for (const channel of channels) await expect(dialog).toContainText(channel.name);
+    // Check the whole selection without a browser round trip for each channel.
+    const confirmation = await dialog.innerText();
+    for (const channel of channels) expect(confirmation).toContain(`"${channel.name}"`);
     for (const width of [1280, 420]) {
         await page.setViewportSize({ width, height: 800 });
         await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeInViewport();

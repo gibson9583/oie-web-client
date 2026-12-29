@@ -7,7 +7,11 @@
  * survive.
  */
 
+import { useRef } from 'react';
+import { cornerToast } from '@oie/web-ui';
+import { rangeKeys } from '../../core/row-navigation.js';
 import { iconPath } from '../../core/icons.js';
+import type { LifecycleAction } from './channel-lifecycle.js';
 
 export type ViewMode = 'group' | 'channel';
 export type TagMode = 'names' | 'icons' | 'off';
@@ -86,4 +90,68 @@ export function tagIcon(tag: any, key: any) {
             </svg>
         </span>
     );
+}
+
+// Shift extends a keyboard range from a fixed anchor, even as the moving
+// end crosses it. Pointer modifiers continue to use the last clicked row.
+export function channelSelection(
+    selected: ReadonlySet<string>, id: string,
+    event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; key?: string },
+    anchor: { current: string | null }, visible: () => string[],
+    from?: string, toggleSingle = false
+) {
+    if (event.ctrlKey || event.metaKey || event.key === ' ') {
+        anchor.current = id;
+        const next = new Set(selected);
+        next.has(id) ? next.delete(id) : next.add(id);
+        return next;
+    }
+    if (event.shiftKey) {
+        const order = visible();
+        const start = anchor.current && order.includes(anchor.current) ? anchor.current : from || id;
+        anchor.current = event.key ? start : id;
+        return new Set(rangeKeys(order, start, id));
+    }
+    anchor.current = id;
+    return new Set(toggleSingle && selected.size === 1 && selected.has(id) ? [] : [id]);
+}
+
+// Halt interrupts a pending transition. Keep its lock independent so that
+// whichever request finishes first cannot release the other one's lock.
+export function useDashboardActions() {
+    const busy = useRef(new Set<string>());
+    const halting = useRef(new Set<string>());
+    const connectors = useRef(new Map<string, Set<string>>());
+
+    async function channels(action: LifecycleAction, ids: string[], run: () => Promise<void>) {
+        if (!ids.length) return;
+        if (ids.some(id => halting.current.has(id) || (action !== 'halt' && (busy.current.has(id) || connectors.current.has(id))))) {
+            cornerToast('A selected channel is busy. Try again when its current action finishes.', 'warn');
+            return;
+        }
+        const pending = action === 'halt' ? halting.current : busy.current;
+        ids.forEach(id => pending.add(id));
+        try { await run(); }
+        finally { ids.forEach(id => pending.delete(id)); }
+    }
+
+    // Sibling connectors can run independently, even while a previous
+    // command is waiting for the Dashboard to finish refreshing.
+    async function connector(id: string, metaDataId: number | string, run: () => Promise<void>) {
+        const key = String(metaDataId);
+        const pending = connectors.current.get(id) ?? new Set<string>();
+        if (busy.current.has(id) || halting.current.has(id) || pending.has(key)) {
+            cornerToast('This channel or connector is busy. Try again when its current action finishes.', 'warn');
+            return;
+        }
+        pending.add(key);
+        connectors.current.set(id, pending);
+        try { await run(); }
+        finally {
+            pending.delete(key);
+            if (!pending.size) connectors.current.delete(id);
+        }
+    }
+
+    return { channels, connector };
 }

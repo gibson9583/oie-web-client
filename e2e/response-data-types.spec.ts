@@ -20,7 +20,17 @@ async function open(page: any, prepare?: (channel: any) => void) {
 
 test(`Escape discards response type and property changes`, async ({ page }) => {
     const { initial, dialog, row, writes } = await open(page);
-    await row('Primary — Response').locator('select').nth(0).selectOption('HL7V2');
+    const response = row('Primary — Response');
+    const inbound = response.getByRole('combobox', { name: 'Primary — Response inbound type', exact: true });
+    await inbound.selectOption('HL7V2');
+    await expect(inbound).toBeFocused();
+    await expect(inbound).toHaveValue('HL7V2');
+
+    // Escape leaves the inline editor before it dismisses Set Data Types.
+    await page.keyboard.press('Escape');
+    await expect(response).toBeFocused();
+    await expect(dialog).toBeVisible();
+    await expect(inbound).toHaveValue('HL7V2');
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     await page.locator('.panel input[type=text]').first().fill('Only change the name');

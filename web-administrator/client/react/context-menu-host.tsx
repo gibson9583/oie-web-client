@@ -1,3 +1,4 @@
+import { rememberOpener } from './restore-focus.js';
 /*
  * Radix-backed renderer for core/ui.js's contextMenu(), registered the same way
  * as the dialog and toast ones (see dialog-host.jsx for why core/ui.js cannot
@@ -33,6 +34,8 @@ export function openRadixContextMenu({ x, y, items }: any) {
     // Where focus goes on dismiss (the row, the task button) — captured before
     // the menu mounts, because Radix would otherwise restore to its own trigger.
     const opener = document.activeElement;
+    const restoreFocus = rememberOpener();
+    const keyboard = opener?.matches(':focus-visible');
     // A modal traps focus and hides outside content. Keep a menu opened from
     // that modal inside it so its items remain reachable.
     const container = opener?.closest<HTMLElement>('[role="dialog"][data-state="open"]') ?? undefined;
@@ -41,13 +44,21 @@ export function openRadixContextMenu({ x, y, items }: any) {
         if (closed) return;
         closed = true;
         if (current && current.id === id) { current = null; emit(); }
-        if (restore && opener && opener.isConnected && (opener as any).focus) (opener as any).focus();
+        if (restore) restoreFocus();
     };
-    const entry = { id, x, y, items, close, container, node: null };
+    const entry = { id, x: Math.max(8, Math.min(innerWidth - 8, x)),
+        y: Math.max(8, Math.min(innerHeight - 8, y)), items, close, container, node: null };
     current = entry;
     // Synchronous for the same reason as the dialog: the DOM factory returned the
     // menu element, so it has to be there when this returns.
     try { flushSync(emit); } catch { emit(); }
+    if (keyboard) {
+        // Point-triggered menus have no keyboard event on their Radix trigger.
+        // Preserve native pointer opening (no highlighted action) otherwise.
+        queueMicrotask(() => {
+            if (current?.id === id) current.node?.querySelector('[role=menuitem]:not([aria-disabled=true])')?.focus();
+        });
+    }
     return { close, get el() { return entry.node; } };
 }
 
@@ -96,7 +107,7 @@ function MenuItems({ items, close, container }: any) {
                    type-ahead text out of the DOM in an effect, which
                    races the first keypress after the menu opens. */
                 textValue={String(item.label)}
-                onSelect={() => { close({ restore: false }); item.onClick && item.onClick(); }}>
+                onSelect={() => { close(); item.onClick?.(); }}>
                 {item.icon ? <IconSlot name={item.icon} /> : null}
                 {item.label}
             </DropdownMenu.Item>
@@ -115,7 +126,7 @@ function Menu({ entry }: any) {
             modal={false}
             onOpenChange={(open: any) => { if (!open) close(); }}>
             <DropdownMenu.Trigger asChild>
-                <span aria-hidden="true"
+                <span aria-hidden="true" tabIndex={-1}
                     style={{ position: 'fixed', left: x, top: y, width: 0, height: 0 }} />
             </DropdownMenu.Trigger>
             <DropdownMenu.Portal container={container}>

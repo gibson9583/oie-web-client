@@ -126,7 +126,10 @@ function narrowViewport(): boolean {
 }
 
 export function setRailCollapsed(collapsed: boolean): void {
-    try { localStorage.setItem(scopedKey('oie-rail-collapsed'), collapsed ? '1' : '0'); } catch { /* private mode */ }
+    // Opening or dismissing the compact drawer is temporary.
+    if (!narrowViewport()) {
+        try { localStorage.setItem(scopedKey('oie-rail-collapsed'), collapsed ? '1' : '0'); } catch { /* private mode */ }
+    }
     setState('railCollapsed', !!collapsed);
 }
 

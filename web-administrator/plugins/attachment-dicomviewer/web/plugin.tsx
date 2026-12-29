@@ -508,27 +508,60 @@ export function register(platform: Platform) {
         };
 
         const frameCount = info ? info.numFrames : 1;
-        const stepFrame = (d: any) => setFrame((f: any) => Math.max(0, Math.min(frameCount - 1, f + d)));
-
-        /* Keys: arrows walk frames, Esc leaves full screen. Bound on the document
-           while expanded (the overlay owns the screen, so focus may be anywhere)
-           and on the container otherwise. Typing in a slider is left alone. */
-        const onKeyDown = (e: any) => {
-            const tag = e.target && e.target.tagName;
-            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-            if (e.key === 'ArrowLeft') { e.preventDefault(); stepFrame(-1); }
-            else if (e.key === 'ArrowRight') { e.preventDefault(); stepFrame(1); }
-            else if (e.key === 'Escape' && expanded) { e.preventDefault(); setExpanded(false); }
+        const previousFrameButton = React.useRef(null);
+        const nextFrameButton = React.useRef(null);
+        const stepFrame = (delta: number) => {
+            const index = Math.max(0, Math.min(frameCount - 1, frame + delta));
+            // A disabled button loses focus to the document, outside the
+            // viewer's Escape and Tab handlers. Move it before the render.
+            if ((index === 0 && document.activeElement === previousFrameButton.current) ||
+                (index === frameCount - 1 && document.activeElement === nextFrameButton.current)) {
+                rootRef.current?.focus({ preventScroll: true });
+            }
+            setFrame(index);
         };
-        React.useEffect(() => {
-            if (!expanded) return undefined;
-            const onDocKey = (e: any) => {
-                if (e.key === 'Escape') { setExpanded(false); return; }
-                onKeyDown(e);
-            };
-            document.addEventListener('keydown', onDocKey);
-            return () => document.removeEventListener('keydown', onDocKey);
-        });
+
+        // The same viewer stays mounted in both layouts. Contain focus in
+        // fullscreen mode without a second listener on the document.
+        const fullScreenButton = React.useRef(null);
+        const wasExpanded = React.useRef(false);
+        React.useLayoutEffect(() => {
+            if (expanded) rootRef.current?.focus();
+            else if (wasExpanded.current) fullScreenButton.current?.focus();
+            wasExpanded.current = expanded;
+        }, [expanded]);
+        const onKeyDown = (e: any) => {
+            // Option+Tab is keyboard navigation in Safari, in both directions.
+            if (e.defaultPrevented || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229
+                || e.ctrlKey || e.metaKey || (e.altKey && e.key !== 'Tab')) return;
+            if (expanded && e.key === 'Escape' && !e.repeat) {
+                e.preventDefault();
+                setExpanded(false);
+                return;
+            }
+            if (expanded && e.key === 'Tab') {
+                const items = e.currentTarget.querySelectorAll('input:enabled,button:enabled');
+                const first = items[0], last = items[items.length - 1];
+                if (e.shiftKey && (e.target === first || e.target === e.currentTarget)) {
+                    e.preventDefault(); last?.focus();
+                } else if (!e.shiftKey && e.target === last) {
+                    e.preventDefault(); first?.focus();
+                }
+                return;
+            }
+            if (e.target.matches('input,textarea,select')) return;
+            if (e.shiftKey && /^Arrow(Up|Down|Left|Right)$/.test(e.key)) {
+                e.preventDefault();
+                setFitMode(false);
+                setPan((p: any) => ({
+                    x: p.x + (e.key === 'ArrowLeft' ? -16 : e.key === 'ArrowRight' ? 16 : 0),
+                    y: p.y + (e.key === 'ArrowUp' ? -16 : e.key === 'ArrowDown' ? 16 : 0)
+                }));
+            } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                e.preventDefault();
+                stepFrame(e.key === 'ArrowLeft' ? -1 : 1);
+            }
+        };
 
         if (state.key !== key || state.status === 'loading') {
             return <div className="mt-[13px]"><div className="text-text-faint text-[10px]">Loading DICOM…</div></div>;
@@ -593,18 +626,18 @@ export function register(platform: Platform) {
                 )}
                 {info.numFrames > 1 && (
                     <span className="inline-flex items-center gap-1.5">
-                        <button className="btn btn-sm" title="Previous frame (←)"
+                        <button ref={previousFrameButton} className="btn btn-sm" title="Previous frame (←)"
                             disabled={frame <= 0} onClick={() => stepFrame(-1)}>‹</button>
                         <span className="mono">{`Frame ${frame + 1} / ${info.numFrames}`}</span>
-                        <button className="btn btn-sm" title="Next frame (→)"
+                        <button ref={nextFrameButton} className="btn btn-sm" title="Next frame (→)"
                             disabled={frame >= info.numFrames - 1} onClick={() => stepFrame(1)}>›</button>
                     </span>
                 )}
                 <span className="inline-flex items-center gap-1.5">
                     <span className="text-text-faint">Zoom</span>
-                    <button className="btn btn-sm" title="Zoom out" onClick={() => zoomStep(1 / 1.25)}>−</button>
+                    <button className="btn btn-sm" aria-label="Zoom out" title="Zoom out" onClick={() => zoomStep(1 / 1.25)}>−</button>
                     <span className="mono w-[42px] text-center">{`${Math.round(zoom * 100)}%`}</span>
-                    <button className="btn btn-sm" title="Zoom in" onClick={() => zoomStep(1.25)}>+</button>
+                    <button className="btn btn-sm" aria-label="Zoom in" title="Zoom in" onClick={() => zoomStep(1.25)}>+</button>
                     <button className={fitMode ? 'btn btn-sm btn-primary' : 'btn btn-sm'}
                         title="Fit the image to the pane" onClick={fit}>Fit</button>
                     <button className="btn btn-sm" title="Show at actual size" onClick={actual}>1:1</button>
@@ -629,14 +662,14 @@ export function register(platform: Platform) {
                     costs the image ~30px of height in an already short pane. */}
                 {(expanded || rootWidth >= 1400) && (
                     <span className="text-text-faint whitespace-nowrap">
-                        {grayscaleDrag ? 'drag = level/window · shift-drag = pan · wheel = zoom' : 'drag = pan · wheel = zoom'}
+                        {grayscaleDrag ? 'drag = level/window · shift-drag = pan · wheel = zoom · Shift+arrows = pan' : 'drag = pan · wheel = zoom · Shift+arrows = pan'}
                     </span>
                 )}
                 {/* Expanded, the dialog's own header ✕ and footer Close own
                     dismissal — a third exit in the toolbar just competes. */}
                 {!expanded && (
                     <>
-                        <button className="btn btn-sm" title="Open full screen"
+                        <button className="btn btn-sm" ref={fullScreenButton} title="Open full screen"
                             onClick={() => setExpanded(true)}>⤢ Full Screen</button>
                         <button className="btn btn-sm" onClick={saveDicom}>Save DICOM</button>
                     </>
@@ -702,13 +735,13 @@ export function register(platform: Platform) {
         ) : null;
 
         const viewer = (
-            <div ref={rootRef} className={rootCls} tabIndex={0} onKeyDown={onKeyDown}
+            <div ref={rootRef} aria-label={title} className={rootCls} tabIndex={0} onKeyDown={onKeyDown}
                 /* .modal is 560px wide by default — right for a form, far too
                    small for an image, so this one takes the viewport. */
                 style={expanded
                     ? { width: 'calc(100vw - 40px)', height: 'calc(100vh - 40px)', maxHeight: 'none' }
                     : undefined}
-                {...(expanded ? { role: 'dialog', 'aria-modal': true, 'aria-label': title } : null)}>
+                {...(expanded ? { role: 'dialog', 'aria-modal': true, 'data-state': 'open' } : null)}>
                 {/* Only the dialog gets a heading; inline, the toolbar carries
                     the dimensions and every spare pixel goes to the image. */}
                 <div className={expanded ? 'modal-header' : 'hidden'}>

@@ -23,6 +23,7 @@ import { platform } from '@oie/web-shell';
 // Import UI helpers from the core modules directly (NOT @oie/web-ui): pkg-ui
 // re-exports this module, so importing pkg-ui here would be a cycle.
 import { h, modal, toast, taskButton, icon } from '../core/ui.js';
+import { editKey } from '../core/editor-rows.js';
 import { destinationMappingsFor } from '../core/mappings.js';
 import { createCodeEditor } from '../core/codeeditor.js';
 import * as api from '../core/api.js';
@@ -54,7 +55,7 @@ const DEFAULT_WIDTHS = {
     select: '220px'
 };
 let cformUid = 0;
-function NumericTemplatableInput({ value, disabled, placeholder, style, dataFkey, templatable = false, numeric = false, step = 1, min, max, width = DEFAULT_WIDTHS.number, textWidth = DEFAULT_WIDTHS.text, onChange, }) {
+function NumericTemplatableInput({ label, value, disabled, placeholder, style, dataFkey, templatable = false, numeric = false, step = 1, min, max, width = DEFAULT_WIDTHS.number, textWidth = DEFAULT_WIDTHS.text, onChange, }) {
     // Text being typed; the model only receives values that can be saved
     const [draft, setDraft] = useState(null);
     const rawStr = draft ?? (value === null || value === undefined ? '' : String(value));
@@ -92,7 +93,7 @@ function NumericTemplatableInput({ value, disabled, placeholder, style, dataFkey
         onChange(numeric ? Number(formatted) : formatted);
     };
     const handleKeyDown = (e) => {
-        if (showStepArrows) {
+        if (showStepArrows && !e.defaultPrevented && !e.nativeEvent.isComposing && e.keyCode !== 229 && !e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
             if (e.key === 'ArrowUp') {
                 e.preventDefault();
                 handleStep(1);
@@ -134,7 +135,7 @@ function NumericTemplatableInput({ value, disabled, placeholder, style, dataFkey
             transition: 'width 0.15s ease-out',
             ...style,
         } },
-        React.createElement("input", { type: "text", "data-fkey": dataFkey, value: rawStr, placeholder: placeholder, disabled: disabled, onChange: handleChange, onBlur: handleBlur, onKeyDown: handleKeyDown, style: {
+        React.createElement("input", { type: "text", "data-fkey": dataFkey, "aria-label": label || dataFkey, value: rawStr, placeholder: placeholder, disabled: disabled, onChange: handleChange, onBlur: handleBlur, onKeyDown: handleKeyDown, style: {
                 width: '100%',
                 boxSizing: 'border-box',
                 paddingRight: showStepArrows ? '20px' : undefined,
@@ -151,7 +152,7 @@ function NumericTemplatableInput({ value, disabled, placeholder, style, dataFkey
                 backgroundColor: 'var(--bg3)',
                 userSelect: 'none',
             } },
-            React.createElement("button", { type: "button", tabIndex: -1, onClick: () => handleStep(1), style: {
+            React.createElement("button", { type: "button", tabIndex: -1, "aria-label": `Increase ${label || dataFkey || "value"}`, onClick: () => handleStep(1), style: {
                     flex: 1,
                     padding: 0,
                     margin: 0,
@@ -165,7 +166,7 @@ function NumericTemplatableInput({ value, disabled, placeholder, style, dataFkey
                     alignItems: 'center',
                     justifyContent: 'center',
                 } }, "\u25B2"),
-            React.createElement("button", { type: "button", tabIndex: -1, onClick: () => handleStep(-1), style: {
+            React.createElement("button", { type: "button", tabIndex: -1, "aria-label": `Decrease ${label || dataFkey || "value"}`, onClick: () => handleStep(-1), style: {
                     flex: 1,
                     padding: 0,
                     margin: 0,
@@ -210,10 +211,23 @@ function CodeField({ value, language, minHeight, placeholder, onChange, disabled
             readOnly: !!disabled,
             maximizable: true, // connector code fields (incl. JavaScript Writer) can go full-screen
             popoutTitle: label,
+            ariaLabel: label || fkey,
             popoutVars: () => destinationMappingsFor(propertiesRef.current, mappingRef.current?.channel, mappingRef.current?.connector),
             completionScope,
-            onChange: (v) => { latestRef.current = v; if (onChangeRef.current)
-                onChangeRef.current(v); }
+            onChange: (v) => {
+                // Monaco commands and auto-indent can edit the model without
+                // a DOM input event. A programmatic refresh isn't a choice.
+                const active = document.activeElement;
+                const ed = edRef.current;
+                const popout = ed?.el.closest('.ce-popout-overlay');
+                if (v !== latestRef.current && active && (popout ?? host).contains(active)) {
+                    // A code-view variable can edit Monaco while its button still has focus.
+                    const control = popout ? ed?.monaco?.getDomNode() ?? ed?.area : active;
+                    control?.dispatchEvent(new Event('oie:connector-code-edit', { bubbles: true }));
+                }
+                latestRef.current = v;
+                onChangeRef.current?.(v);
+            }
         });
         edRef.current = editor;
         host.appendChild(editor.el);
@@ -245,7 +259,7 @@ function CodeField({ value, language, minHeight, placeholder, onChange, disabled
             ed.opts.readOnly = readOnly;
         if (ed?.area)
             ed.area.readOnly = readOnly;
-        ed?.monaco?.updateOptions({ readOnly });
+        ed?.monaco?.updateOptions({ readOnly, tabFocusMode: readOnly });
     }, [disabled]);
     // Keep the marker outside either editor implementation so validation reaches
     // Monaco and the fallback textarea without depending on their internals.
@@ -270,6 +284,7 @@ function KeyValueEditor({ properties, field, onChange, disabled }) {
     // rows live in a ref so edits mutate the same array across renders, exactly
     // like the imperative keyValueEditor's closure-captured `rows`.
     const rowsRef = useRef(null);
+    const listRef = useRef(null);
     // Re-read from the property when the map is REPLACED externally (e.g. loading
     // a JMS connection template) — detected by identity vs. our own last write.
     const lastMapRef = useRef(undefined);
@@ -285,11 +300,18 @@ function KeyValueEditor({ properties, field, onChange, disabled }) {
         lastMapRef.current = written;
         onChange();
     };
-    return (React.createElement("div", { style: disabled ? { opacity: 0.6 } : undefined },
-        rows.map((row, i) => (React.createElement("div", { key: i, className: "flex gap-1.5 mb-1.5" },
+    return (React.createElement("div", { ref: listRef, style: disabled ? { opacity: 0.6 } : undefined },
+        rows.map((row, i) => (React.createElement("div", { key: editKey(row), className: "flex gap-1.5 mb-1.5" },
             React.createElement("input", { type: "text", value: row[0], placeholder: "Name", className: "flex-1", disabled: disabled, onChange: (e) => { row[0] = e.target.value; tick(); commit(); } }),
             React.createElement("input", { type: "text", value: row[1], placeholder: "Value", className: "flex-[2]", disabled: disabled, onChange: (e) => { row[1] = e.target.value; tick(); commit(); } }),
-            React.createElement("button", { type: "button", className: "icon-btn", title: "Remove", disabled: disabled, onClick: () => { rows.splice(i, 1); commit(); tick(); } },
+            React.createElement("button", { type: "button", className: "icon-btn", title: "Remove", disabled: disabled, onClick: event => {
+                    // Keep focus on the next Remove button, or Add after the last row.
+                    if (event.currentTarget === document.activeElement)
+                        listRef.current?.querySelectorAll('button')[i + 1]?.focus();
+                    rows.splice(i, 1);
+                    commit();
+                    tick();
+                } },
                 React.createElement(Icon, { name: "x" }))))),
         React.createElement("button", { type: "button", className: "btn", disabled: disabled, onClick: () => { rows.push(['', '']); tick(); } }, "Add")));
 }
@@ -327,7 +349,7 @@ function FieldRow({ properties, field, onChange, repaint }) {
     switch (f.type) {
         case 'checkbox':
             control = (React.createElement("label", { className: "check" },
-                React.createElement("input", { type: "checkbox", checked: asBool(value), disabled: disabled, onChange: (e) => set(e.target.checked) }),
+                React.createElement("input", { type: "checkbox", "aria-label": f.checkLabel ? undefined : labelText || f.key, checked: asBool(value), disabled: disabled, onChange: (e) => set(e.target.checked) }),
                 f.checkLabel || ''));
             break;
         case 'radio': {
@@ -336,7 +358,7 @@ function FieldRow({ properties, field, onChange, repaint }) {
             // some radios per state (e.g. the DB post-process options under
             // Aggregate Results). data-fkey exposes the group for e2e targeting.
             const radioOpts = typeof f.options === 'function' ? (f.options(properties) || []) : (f.options || []);
-            control = (React.createElement("div", { className: "radio-group inline-row", "data-fkey": f.key, style: f.width ? { width: f.width } : undefined }, radioOpts.map((opt, i) => {
+            control = (React.createElement("div", { className: "radio-group inline-row", role: "group", "aria-label": labelText || f.key, "data-fkey": f.key, style: f.width ? { width: f.width } : undefined }, radioOpts.map((opt, i) => {
                 const o = typeof opt === 'object' ? opt : { value: opt, label: String(opt) };
                 return (React.createElement("label", { className: "check", key: i },
                     React.createElement("input", { type: "radio", name: name, disabled: disabled, checked: String(o.value) === String(value ?? ''), onChange: () => set(o.value) }),
@@ -351,20 +373,20 @@ function FieldRow({ properties, field, onChange, repaint }) {
             break;
         }
         case 'number':
-            control = (React.createElement(NumericTemplatableInput, { value: value, dataFkey: f.key, placeholder: f.placeholder, width: f.width || DEFAULT_WIDTHS.number, textWidth: f.textWidth || DEFAULT_WIDTHS.text, disabled: disabled, templatable: f.templatable, numeric: f.numeric, step: f.step, min: f.min, max: f.max, onChange: (v) => set(v) }));
+            control = (React.createElement(NumericTemplatableInput, { label: labelText, value: value, dataFkey: f.key, placeholder: f.placeholder, width: f.width || DEFAULT_WIDTHS.number, textWidth: f.textWidth || DEFAULT_WIDTHS.text, disabled: disabled, templatable: f.templatable, numeric: f.numeric, step: f.step, min: f.min, max: f.max, onChange: (v) => set(v) }));
             break;
         case 'select':
             if (f.options === CHARSETS || f.options === HTTP_SENDER_CHARSETS) {
-                control = React.createElement(CharsetSelect, { value: value, "data-fkey": f.key, style: inputStyle, disabled: disabled, isSender: f.options === HTTP_SENDER_CHARSETS, onChange: e => set(e.target.value) });
+                control = React.createElement(CharsetSelect, { value: value, "aria-label": labelText || f.key, "data-fkey": f.key, style: inputStyle, disabled: disabled, isSender: f.options === HTTP_SENDER_CHARSETS, onChange: e => set(e.target.value) });
                 break;
             }
-            control = (React.createElement("select", { value: value ?? '', "data-fkey": f.key, style: inputStyle, disabled: disabled, onChange: (e) => set(f.numeric ? parseInt(e.target.value, 10) : e.target.value) }, (typeof f.options === 'function' ? f.options(properties) : f.options || []).map((opt, i) => {
+            control = (React.createElement("select", { value: value ?? '', "aria-label": labelText || f.key, "data-fkey": f.key, style: inputStyle, disabled: disabled, onChange: (e) => set(f.numeric ? parseInt(e.target.value, 10) : e.target.value) }, (typeof f.options === 'function' ? f.options(properties) : f.options || []).map((opt, i) => {
                 const o = typeof opt === 'object' ? opt : { value: opt, label: String(opt) };
                 return React.createElement("option", { key: i, value: o.value }, o.label);
             })));
             break;
         case 'textarea':
-            control = React.createElement("textarea", { rows: f.rows || 5, "data-fkey": f.key, placeholder: f.placeholder, disabled: disabled, value: value === null || value === undefined ? '' : String(value), onChange: (e) => set(e.target.value) });
+            control = React.createElement("textarea", { rows: f.rows || 5, "aria-label": labelText || f.key, "data-fkey": f.key, placeholder: f.placeholder, disabled: disabled, value: value === null || value === undefined ? '' : String(value), onChange: (e) => set(e.target.value) });
             wide = true;
             break;
         case 'code':
@@ -391,7 +413,7 @@ function FieldRow({ properties, field, onChange, repaint }) {
             // autoComplete off: these are CONNECTOR credentials (destination
             // databases, SMTP relays…) — the browser must not offer to save
             // them as the user's own login or autofill a saved one here (#24).
-            control = React.createElement("input", { type: f.type === 'password' ? 'password' : 'text', "data-fkey": f.key, value: value ?? '', disabled: disabled, autoComplete: f.type === 'password' ? 'off' : undefined, placeholder: f.placeholder, style: inputStyle, onChange: (e) => set(e.target.value) });
+            control = React.createElement("input", { type: f.type === 'password' ? 'password' : 'text', "aria-label": labelText || f.key, "data-fkey": f.key, value: value ?? '', disabled: disabled, autoComplete: f.type === 'password' ? 'off' : undefined, placeholder: f.placeholder, style: inputStyle, onChange: (e) => set(e.target.value) });
     }
     const appendNode = f.append ? f.append(properties, { onChange, repaint: repaint || (() => { }) }) : null;
     // `full` fields occupy the whole row (both grid columns, no label cell) — for
@@ -555,7 +577,7 @@ function PollSettings({ properties, onChange }) {
     return (React.createElement("div", { className: "form-grid" },
         React.createElement("div", { className: "field" },
             React.createElement("label", null, "Schedule Type"),
-            React.createElement("select", { value: p.pollingType, onChange: (e) => { p.pollingType = e.target.value; notify(); } },
+            React.createElement("select", { "aria-label": "Schedule Type", value: p.pollingType, onChange: (e) => { p.pollingType = e.target.value; notify(); } },
                 React.createElement("option", { value: "INTERVAL" }, "Interval"),
                 React.createElement("option", { value: "TIME" }, "Time"),
                 React.createElement("option", { value: "CRON" }, "Cron"))),
@@ -576,10 +598,10 @@ function PollSettings({ properties, onChange }) {
         p.pollingType === 'TIME' && (React.createElement(React.Fragment, null,
             React.createElement("div", { className: "field" },
                 React.createElement("label", null, "Hour (0-23)"),
-                React.createElement("input", { type: "number", min: 0, max: 23, value: p.pollingHour ?? 0, onChange: (e) => { p.pollingHour = parseInt(e.target.value, 10) || 0; notify(); } })),
+                React.createElement("input", { "aria-label": "Hour (0-23)", type: "number", min: 0, max: 23, value: p.pollingHour ?? 0, onChange: (e) => { p.pollingHour = parseInt(e.target.value, 10) || 0; notify(); } })),
             React.createElement("div", { className: "field" },
                 React.createElement("label", null, "Minute (0-59)"),
-                React.createElement("input", { type: "number", min: 0, max: 59, value: p.pollingMinute ?? 0, onChange: (e) => { p.pollingMinute = parseInt(e.target.value, 10) || 0; notify(); } })))),
+                React.createElement("input", { "aria-label": "Minute (0-59)", type: "number", min: 0, max: 59, value: p.pollingMinute ?? 0, onChange: (e) => { p.pollingMinute = parseInt(e.target.value, 10) || 0; notify(); } })))),
         p.pollingType === 'CRON' && (React.createElement("div", { className: "field" },
             React.createElement("label", null, "Cron Jobs"),
             React.createElement("div", { className: "span-2" },
@@ -744,7 +766,7 @@ export function TransmissionModePanel({ properties, onChange }) {
                     React.createElement("label", { className: "cform-label" }, "Transmission Mode:"),
                     React.createElement("div", { className: "cform-control" },
                         React.createElement("div", { className: "flex gap-1.5 items-center" },
-                            React.createElement("select", { value: tm.pluginPointName, className: "w-[162px]", onChange: (e) => selectMode(e.target.value) },
+                            React.createElement("select", { "aria-label": "Transmission Mode", value: tm.pluginPointName, className: "w-[162px]", onChange: (e) => selectMode(e.target.value) },
                                 !mode && tm.pluginPointName && (React.createElement("option", { value: tm.pluginPointName, disabled: true },
                                     tm.pluginPointName,
                                     " (unavailable)")),

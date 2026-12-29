@@ -1,3 +1,4 @@
+import { splitter } from '../../core/resize.js';
 /*
  * Events view — criteria bar → paginated results table → resizable detail pane,
  * fully declarative: results and pager position are React state and the table
@@ -21,6 +22,8 @@ import { ViewTasks } from '../mount.jsx';
 import { RailPane, TaskButton, DataTableHost } from '../ui.jsx';
 import { Icon } from '../bridges.jsx';
 import { calendarRange, DateRangeFields, emptyDateRange } from '../date-time-field.jsx';
+import { focusRow, rowKeyAllowed } from '../../core/row-navigation.js';
+import { useShortcut } from '../shortcuts.js';
 
 /* Panel width below which the criteria fold into the Filters popover. */
 const CRITERIA_INLINE_MIN = 760;
@@ -142,7 +145,7 @@ function EventDetail({ event, username }: any) {
                 {kv('User', username(event.userId))}
                 {kv('IP', displayValue(event.ipAddress))}
             </div>
-            <div className="flex-1 min-h-0 overflow-auto">
+            <div className="flex-1 min-h-0 overflow-auto" tabIndex={0} role="region" aria-label="Event attributes">
             {attributes.length
                 ? <table className="dt">
                     <thead><tr><th className="w-[1%]">Name</th><th>Value</th></tr></thead>
@@ -307,6 +310,8 @@ export function EventsView() {
 
     const options = useRef({
         selectable: 'single',
+        inspectOnMove: true,
+        label: 'Events',
         rowKey: (e: any) => String(e.id),
         emptyText: 'No events found',
         // Resizable + reorderable + show/hide columns (persisted), like the dashboard.
@@ -330,6 +335,11 @@ export function EventsView() {
             setEvents(prev => prev.slice());
         }).catch(() => { /* keep raw ids */ });
         searchRef.current();
+        return () => {
+            // Discard late errors too, especially after changing sessions.
+            // eslint-disable-next-line react-hooks/exhaustive-deps
+            ++searchGenRef.current;
+        };
     }, []);
 
     /* Detail pane height: collapsed to the slim strip while nothing is
@@ -338,6 +348,7 @@ export function EventsView() {
        React never renders the height — the layout effect applies it only on
        open/close transitions (same mechanism as the message browser). */
     const detailPaneRef = useRef<any>(null);
+    const resultsRef = useRef<HTMLDivElement>(null);
     const detailHeightRef = useRef('35%');   // last expanded height
     const prevDetailOpenRef = useRef(false);
     const detailOpen = !!selected;
@@ -346,6 +357,8 @@ export function EventsView() {
         if (!el) return;
         if (detailOpen && !prevDetailOpenRef.current) {
             el.style.height = detailHeightRef.current;
+            // Expanding detail shrinks the table. Keep the focused row in view.
+            focusRow(resultsRef.current?.querySelector('tbody tr:focus') ?? null);
         } else if (!detailOpen) {
             if (prevDetailOpenRef.current) detailHeightRef.current = el.style.height || detailHeightRef.current;
             el.style.height = '';            // the h-[36px] class governs the strip
@@ -353,7 +366,12 @@ export function EventsView() {
         prevDetailOpenRef.current = detailOpen;
     }, [detailOpen]);
 
-    const enterSearch = (e: any) => { if (e.key === 'Enter') { e.preventDefault(); search(); } };
+    useShortcut('search', search, !searching);
+    const enterSearch = (e: React.KeyboardEvent) => {
+        if (e.key !== 'Enter' || e.shiftKey || e.defaultPrevented || !rowKeyAllowed(e.nativeEvent)) return;
+        e.preventDefault();
+        search();
+    };
     const from = events.length ? page.offset + 1 : 0;
     const to = events.length ? page.offset + events.length : 0;
     const hasNext = page.total === null ? events.length === page.limit : page.offset + page.limit < page.total;
@@ -363,7 +381,7 @@ export function EventsView() {
         <>
                     <div className="form-row">
                         <DateRangeFields value={dates} onChange={setDates} unit="Time" />
-                        <Field label="Name"><input type="text" placeholder="Event name contains…" className="w-[171px]" value={name} onChange={(e: any) => setName(e.target.value)} onKeyDown={enterSearch} /></Field>
+                        <Field label="Name"><input aria-label="Name" type="text" placeholder="Event name contains…" className="w-[171px]" value={name} onChange={(e: any) => setName(e.target.value)} onKeyDown={enterSearch} /></Field>
                         <Field label="Level">
                             <div className="flex items-center gap-2">
                                 {LEVELS.map((l: any) => (
@@ -375,7 +393,7 @@ export function EventsView() {
                             </div>
                         </Field>
                         <Field label="Outcome">
-                            <select value={outcome} onChange={(e: any) => setOutcome(e.target.value)}>
+                            <select aria-label="Outcome" value={outcome} onChange={(e: any) => setOutcome(e.target.value)}>
                                 <option value="">Any</option>
                                 {OUTCOMES.map((o: any) => <option key={o} value={o}>{o}</option>)}
                             </select>
@@ -386,17 +404,17 @@ export function EventsView() {
                                 value={pageSize} onChange={(e: any) => setPageSize(e.target.value)}
                                 onKeyDown={enterSearch} />
                         </Field>
-                        <button className={'btn filter-adv-toggle' + (advancedOpen ? ' btn-primary' : '')} title="Show advanced search criteria"
+                        <button className={'btn filter-adv-toggle' + (advancedOpen ? ' btn-primary' : '')} title="Show advanced search criteria" aria-expanded={advancedOpen}
                             onClick={() => setAdvancedOpen((o: any) => !o)}><Icon name="filter" />Advanced</button>
                         <TaskButton label="Search" icon="search" primary onClick={() => search()} />
                     </div>
                     {/* Always rendered; hidden inline behind the Advanced toggle when wide,
                         but always shown inside the Filters popover (no menu-in-a-menu). */}
                     <div className={'form-row mt-2 filter-advanced' + (advancedOpen ? '' : ' adv-hidden')}>
-                        <Field label="User Id"><input type="number" min="0" className="w-[81px]" value={userId} onChange={(e: any) => setUserId(e.target.value)} onKeyDown={enterSearch} /></Field>
-                        <Field label="IP Address"><input type="text" className="w-[117px]" value={ip} onChange={(e: any) => setIp(e.target.value)} onKeyDown={enterSearch} /></Field>
-                        <Field label="Server Id"><input type="text" className="w-[207px]" value={serverId} onChange={(e: any) => setServerId(e.target.value)} onKeyDown={enterSearch} /></Field>
-                        <Field label="Attribute Search"><input type="text" placeholder="Attribute values contain…" className="w-[171px]" value={attrSearch} onChange={(e: any) => setAttrSearch(e.target.value)} onKeyDown={enterSearch} /></Field>
+                        <Field label="User Id"><input aria-label="User Id" type="number" min="0" className="w-[81px]" value={userId} onChange={(e: any) => setUserId(e.target.value)} onKeyDown={enterSearch} /></Field>
+                        <Field label="IP Address"><input aria-label="IP Address" type="text" className="w-[117px]" value={ip} onChange={(e: any) => setIp(e.target.value)} onKeyDown={enterSearch} /></Field>
+                        <Field label="Server Id"><input aria-label="Server Id" type="text" className="w-[207px]" value={serverId} onChange={(e: any) => setServerId(e.target.value)} onKeyDown={enterSearch} /></Field>
+                        <Field label="Attribute Search"><input aria-label="Attribute Search" type="text" placeholder="Attribute values contain…" className="w-[171px]" value={attrSearch} onChange={(e: any) => setAttrSearch(e.target.value)} onKeyDown={enterSearch} /></Field>
                     </div>
         </>
     );
@@ -412,7 +430,7 @@ export function EventsView() {
                 </RailPane>
             </ViewTasks>
             <div className="view-body flush flex flex-col">
-                <div ref={filterRef} className="flex-none py-2.5 px-3.5 panel overflow-visible mx-[13px] mt-3 mb-3 filter-collapse">
+                <div ref={filterRef} data-region="filter" className="flex-none py-2.5 px-3.5 panel overflow-visible mx-[13px] mt-3 mb-3 filter-collapse">
                     {/* Radix owns the trigger state, Escape, outside-click and focus
                         return; this used to be a mousedown listener with no Escape. */}
                     {narrow ? (
@@ -423,7 +441,7 @@ export function EventsView() {
                                 </button>
                             </Popover.Trigger>
                             <Popover.Portal>
-                                <Popover.Content className="filter-popover filter-popover-pop"
+                                <Popover.Content aria-label="Event filters" className="filter-popover filter-popover-pop"
                                     align="start" sideOffset={6} collisionPadding={12}>
                                     {criteria}
                                 </Popover.Content>
@@ -433,7 +451,8 @@ export function EventsView() {
                         <div className="filter-popover">{criteria}</div>
                     )}
                 </div>
-                <div className="flex-1 overflow-auto min-h-0 flex flex-col oie-elev border border-line rounded-[9px] mx-[13px] mb-3">
+                <div ref={resultsRef} data-region="results" role="region" aria-label="Event results" aria-busy={searching}
+                    className="flex-1 overflow-auto min-h-0 flex flex-col oie-elev border border-line rounded-[9px] mx-[13px] mb-3">
                     {searching && !events.length && <div className="loading-block" role="status"><div className="spinner" />Loading events…</div>}
                     <div className={searching && !events.length ? 'hidden' : 'contents'}>
                         <DataTableHost columns={COLUMNS} options={options} rows={events} />
@@ -444,10 +463,12 @@ export function EventsView() {
                         onClick={() => runSearch(page.params ?? {}, Math.max(0, page.offset - page.limit), page.limit)}>Prev</button>
                     <button className="btn" disabled={searching || !hasNext}
                         onClick={() => runSearch(page.params ?? {}, page.offset + page.limit, page.limit)}>Next</button>
-                    <span className="counts">{`${fmtNumber(from)}–${fmtNumber(to)} of ${page.total === null ? 'unknown' : fmtNumber(page.total)}`}</span>
+                    <span className="counts" role="status">{`${fmtNumber(from)}–${fmtNumber(to)} of ${page.total === null ? 'unknown' : fmtNumber(page.total)}`}</span>
                 </div>
-                <div className="split-handle mx-[13px] my-1" data-orient="v" data-resize="next" />
-                <div ref={detailPaneRef} className="flex-none h-[36px] overflow-hidden flex flex-col panel mx-[13px] mb-3">
+                <div {...splitter('Event details', 'horizontal')} className="split-handle mx-[13px] my-1" data-orient="v" data-resize="next" />
+                <div ref={detailPaneRef} data-region="detail" role="region" aria-label="Event details"
+                    className="flex-none h-[36px] overflow-hidden flex flex-col panel mx-[13px] mb-3">
+                    <span className="sr-only" role="status">{selected ? `Selected event ${displayValue(selected.id)}` : 'No event selected'}</span>
                     <EventDetail event={selected} username={username} />
                 </div>
             </div>

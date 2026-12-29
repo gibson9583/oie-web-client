@@ -1,6 +1,8 @@
 import { test, expect } from './base.js';
 import { mockEngine } from './mock.js';
 import { makeChannel } from './connector-fixtures.js';
+import { iteratorFixture, mapper, RULE } from './iterator-fixtures.js';
+import { command, tabTo } from './keyboard-helpers.js';
 
 const PAIR = 'org.apache.commons.lang3.tuple.ImmutablePair';
 const pair = (left: string, right: string) => ({ left: { '@class': 'string', $: left }, right: { '@class': 'string', $: right } });
@@ -9,6 +11,86 @@ const surfaces = [
     { label: 'destination', route: 'transformer/1', connector: 1, target: 'transformer' },
     { label: 'response', route: 'response/1', connector: 1, target: 'responseTransformer' }
 ];
+
+for (const name of ['Value', 'Regular Expression', 'Replace With']) {
+    test(`keyboard deletes only the middle row from ${name} 2`, async ({ page }) => {
+        const rule = name === 'Value';
+        const element = rule
+            ? { type: RULE, name: 'Compare', operator: 'NONE', field: "msg['field']", condition: 'EQUALS', values: { string: ["'A'", "'B'", "'C'"] } }
+            : { ...mapper(), replacements: { [PAIR]: [pair("'A'", "'1'"), pair("'B'", "'2'"), pair("'C'", "'3'")] } };
+        const { fixtures, path, writes, saved } = iteratorFixture([element], rule ? 'filter' : 'transformer');
+        await mockEngine(page, fixtures);
+        await page.goto(path);
+        const middle = page.getByRole('textbox', { name: name + ' 2', exact: true });
+        const remove = rule ? page.getByRole('button', { name: 'Delete value', exact: true })
+            : page.getByRole('group', { name: 'String Replacement' }).getByRole('button', { name: 'Delete', exact: true });
+        await expect(middle).toHaveValue(name === 'Replace With' ? "'2'" : "'B'");
+        await expect(remove).toBeDisabled();
+        await command(page, 'Focus details');
+        await tabTo(page, middle);
+        await page.keyboard.press('ControlOrMeta+a');
+        await expect(page.getByText(`Insert into ${name} 2`, { exact: true })).toBeVisible();
+        await tabTo(page, remove, true);
+        const selected = page.locator('tr.selected').filter({ has: middle });
+        await expect(selected).toHaveCount(1);
+        await expect(remove).toHaveAccessibleDescription('Row 2');
+        await page.keyboard.press('Enter');
+        await expect(remove).toBeFocused();
+        await expect(selected).toHaveCount(1);
+        await expect(middle).toHaveValue(name === 'Replace With' ? "'3'" : "'C'");
+        await tabTo(page, page.getByRole('textbox', { name: 'Filter references' }));
+        await expect(page.getByText('Choose an insertion field', { exact: true })).toBeVisible();
+        expect(writes()).toBe(0);
+        await page.keyboard.press('Control+s');
+        await expect.poll(writes).toBe(1);
+        const persisted = saved()[element.type][0];
+        if (rule) expect(persisted.values).toEqual({ string: ["'A'", "'C'"] });
+        else expect(persisted.replacements).toEqual({ [PAIR]: [pair("'A'", "'1'"), pair("'C'", "'3'")] });
+    });
+}
+
+for (const rule of [true, false]) {
+    test(`keyboard references ignore a deleted ${rule ? 'rule value' : 'replacement'} after rows renumber`, async ({ page }) => {
+        const element = rule
+            ? { type: RULE, name: 'Compare', operator: 'NONE', field: "msg['field']", condition: 'EQUALS', values: { string: ["'A'", "'B'"] } }
+            : { ...mapper(), replacements: { [PAIR]: [pair("'A'", "'1'"), pair("'B'", "'2'")] } };
+        const { fixtures, path, writes, saved } = iteratorFixture([element], rule ? 'filter' : 'transformer');
+        await mockEngine(page, fixtures);
+        await page.goto(path);
+        const name = rule ? 'Value 1' : 'Regular Expression 1';
+        const first = page.getByRole('textbox', { name, exact: true });
+        await expect(first).toHaveValue("'A'");
+        await first.press('ControlOrMeta+a');
+        await page.keyboard.type("'edited'");
+        await expect(first).toHaveValue("'edited'");
+        await expect(first).toBeFocused();
+        await page.keyboard.press('ControlOrMeta+a');
+        await expect(page.getByText('Insert into ' + name, { exact: true })).toBeVisible();
+        const remove = rule ? page.getByRole('button', { name: 'Delete value', exact: true })
+            : page.getByRole('group', { name: 'String Replacement' }).getByRole('button', { name: 'Delete', exact: true });
+        await tabTo(page, remove, true);
+        await page.keyboard.press('Enter');
+        await expect(first).toHaveValue("'B'");
+
+        await tabTo(page, page.getByRole('textbox', { name: 'Filter references' }));
+        await expect(page.getByText('Choose an insertion field', { exact: true })).toBeVisible();
+        await page.keyboard.type('Convert XML to JSON');
+        const reference = page.getByRole('group', { name: 'References', exact: true }).getByRole('button', { name: /Convert XML to JSON/ });
+        await tabTo(page, reference);
+        await page.keyboard.press('Enter');
+        const warning = page.getByRole('dialog', { name: 'Warning' });
+        await expect(warning).toContainText('Move the caret with an arrow key or click a field to choose it.');
+        await page.keyboard.press('Escape');
+        await expect(warning).toHaveCount(0);
+        await expect(reference).toBeFocused();
+        await expect(first).toHaveValue("'B'");
+        await page.keyboard.press('Control+s');
+        await expect.poll(writes).toBe(1);
+        const persisted = saved()[element.type][0];
+        if (rule) expect(persisted.values).toEqual({ string: ["'B'"] });
+        else expect(persisted.replacements).toEqual({ [PAIR]: [pair("'B'", "'2'")] });
+    });
+}
 
 for (const type of ['mapper.MapperStep', 'messagebuilder.MessageBuilderStep']) {
     for (const surface of surfaces) {
