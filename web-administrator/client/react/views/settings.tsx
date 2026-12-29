@@ -2046,18 +2046,19 @@ function ResourcesTab({ ctx }: any) {
         // decision update the editor before testing whether a refresh is safe.
         if (pendingRemoval.current) await pendingRemoval.current;
         if (!current()) return false;
-        if (ctx.isDirty()) {
+        const hasEdits = ctx.isDirty();
+        if (hasEdits) {
             const discard = await askYesNo('Warning', 'Any unsaved changes will be lost. Would you like to continue?');
             if (!discard || !current()) return false;
         }
         return withEditorSave(async () => {
             // Swing's alertRefresh clears Save when the user accepts the discard.
             ctx.markClean();
-            return load(true);
+            return load(true, hasEdits);
         }, 'Loading resources…');
     }
 
-    async function load(refreshTable = false) {
+    async function load(refreshTable = false, discardEdits = false) {
         if (!current()) return false;
         const gen = ++loadGenRef.current;
         setLoadError(null);
@@ -2086,7 +2087,13 @@ function ResourcesTab({ ctx }: any) {
         } catch (e: any) {
             if (!current() || gen !== loadGenRef.current) return false;
             toast(`Error loading resources: ${e.message}`, 'error');
-            if (!entriesNowRef.current) setLoadError(String(e.message || e));
+            // Save replaces the entire list. Never let a later save include discarded edits.
+            if (discardEdits || !entriesNowRef.current) {
+                setEntries(null);
+                setSelectedId(null);
+                tableRef.current = null;
+                setLoadError(String(e.message || e));
+            }
             return false;
         }
     }
@@ -2148,8 +2155,7 @@ function ResourcesTab({ ctx }: any) {
             await api.server.reloadResource(entry.obj.id);
             if (!current()) return;
             const refreshed = await refresh();
-            // A declined or failed refresh leaves the old editor mounted. Re-read
-            // its loaded libraries from the engine, keeping edits in entry.obj.
+            // If the old editor is still mounted, re-read its loaded libraries.
             if (!refreshed && current() && tableRef.current?.selected.has(entry.obj.id)) {
                 setDetailVersion(version => version + 1);
             }
