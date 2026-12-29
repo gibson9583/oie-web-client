@@ -904,6 +904,9 @@ export class DataTable {
                 onKeydown: (e) => {
                     if (!rowKeyAllowed(e) || e.target !== e.currentTarget)
                         return;
+                    // Managed headers delegate menu shortcuts to attachColumnMenu before sorting.
+                    if (this.manager && menuKey(e))
+                        return;
                     if (options.columnsMenu && !this.manager && (menuKey(e) || e.key === 'F2')) {
                         e.preventDefault();
                         this.openColumnsMenu(new MouseEvent('contextmenu', rowPoint(e.target)));

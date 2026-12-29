@@ -185,7 +185,7 @@ function showShortcuts(shortcut?: KeyboardEvent) {
             shortcutRow('Open or select a row', 'Enter', 'In Messages and Events, inspect the focused record.'),
             shortcutRow('Enter row controls', 'F2'),
             shortcutRow('Return to the row', 'Escape'),
-            shortcutRow('Open row or column actions', 'Shift+F10 / Menu', 'You can also use the actions button.')),
+            shortcutRow('Open row or column actions', 'Shift+Enter / Shift+F10 / Menu', 'You can also use the actions button.')),
         shortcutGroup('Code Editors',
             shortcutRow('Toggle Tab navigation', 'Ctrl+M'),
             shortcutRow('Toggle Tab navigation on macOS', 'Ctrl+Shift+M'),

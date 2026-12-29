@@ -87,7 +87,8 @@ Dashboard and Channels, moving the outline leaves the selection alone.
   In Messages and Events it shows details for the focused record.
 - **F2** enters controls inside a row. **Tab** moves through them and out of
   the list. **Escape** returns to the row.
-- Use **Shift+F10**, the **Menu** key or an actions button to open a menu.
+- Use **Shift+Enter** to open row or column actions. **Shift+F10**, the
+  **Menu** key and the actions button also open the menu.
   Use the arrows to move, **Right** and **Left** for submenus, and **Enter**
   to choose. Tab to a sortable heading to change the sort. Where the table
   supports it, use column actions to choose visible columns, move a column

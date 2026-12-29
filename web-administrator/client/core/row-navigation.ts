@@ -6,7 +6,7 @@ export function rowKeyAllowed(e: KeyboardEvent): boolean {
 }
 
 export function menuKey(e: KeyboardEvent): boolean {
-    return rowKeyAllowed(e) && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'));
+    return rowKeyAllowed(e) && (e.key === 'ContextMenu' || (e.shiftKey && (e.key === 'Enter' || e.key === 'F10')));
 }
 
 export function rowPoint(el: HTMLElement) {

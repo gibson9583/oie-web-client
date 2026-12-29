@@ -397,7 +397,7 @@ function GridRow({ el, path, depth, parentEnabled, isFilter, selected, typeOptio
         : [{ value: el.__type, label: oie.elementTypeLabel(el.__type) }, ...typeOptions];
     return (
         <tr className={'cursor-pointer' + (selected ? ' selected' : '')} data-path={path.join('.')}
-            aria-level={depth + 1} aria-selected={selected} aria-keyshortcuts="F2 Shift+F10"
+            aria-level={depth + 1} aria-selected={selected} aria-keyshortcuts="F2 Shift+Enter Shift+F10"
             onClick={() => onSelect(path)}>
             <td className="text-center">
                 <input type="checkbox" aria-label={`Enable ${label}`} checked={isElementEnabled(el)} disabled={!parentEnabled || !canEdit} onClick={stop}

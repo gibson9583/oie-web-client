@@ -2207,6 +2207,20 @@ input[type=checkbox]:focus-visible, input[type=radio]:focus-visible {
     cursor: pointer;
     user-select: none;
 }
+.msg-table button.msg-twisty {
+    appearance: none;
+    background: transparent;
+    border: 0;
+    border-radius: 5px;
+    padding: 0;
+    width: 24px;
+    height: 24px;
+    margin: -4px 0 -4px -5px;
+    font: inherit;
+    vertical-align: middle;
+}
+.msg-table button.msg-twisty:enabled:hover { background: var(--accent-glow); color: var(--accent); }
+.msg-table button.msg-twisty:disabled { cursor: default; opacity: 0.5; }
 .msg-table td.indent { padding-left: 23px; }
 /* Empty model value — centered, faint "--" placeholder (Swing parity). */
 .msg-table td.cell-dash { text-align: center; color: var(--text-faint); }

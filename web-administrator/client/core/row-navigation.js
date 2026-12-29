@@ -6,7 +6,7 @@ export function rowKeyAllowed(e) {
         && (!e.repeat || /^(Arrow(Up|Down|Left|Right)|Page(Up|Down)|Home|End)$/.test(e.key));
 }
 export function menuKey(e) {
-    return rowKeyAllowed(e) && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'));
+    return rowKeyAllowed(e) && (e.key === 'ContextMenu' || (e.shiftKey && (e.key === 'Enter' || e.key === 'F10')));
 }
 export function rowPoint(el) {
     const rect = el.getBoundingClientRect();
