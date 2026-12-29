@@ -194,11 +194,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: gibson9583/oie-web-support-plugin
-          # Released Web Support 1.2.0 API implementation, also used by 1.2.1.
-          # Includes extension vocabularies and custom response variables.
-          # Keep this immutable pin aligned with the
-          # companion release candidate before tagging the client.
-          ref: 871dcd2985974f8c2c4da3363435ec44ee4438a0
+          # Web Support 1.5.0 release candidate, built with the WAR under test.
+          ref: 8dd491a6b347e6e01d83e9377bb9f76d0faf2620
           path: release-artifacts/websupport
       - name: Test and package the pinned companion API with this WAR
         run: |
@@ -209,7 +206,7 @@ jobs:
           mvn -B -ntp -f release-artifacts/websupport/pom.xml package \
             -Doie.home="$GITHUB_WORKSPACE/release-artifacts/compile-inputs/oie" \
             -Dwebclient.war="$GITHUB_WORKSPACE/release-artifacts/oie-webadmin.war"
-          cp release-artifacts/websupport/target/websupport-1.2.0.zip release-artifacts/contracts/websupport.zip
+          cp release-artifacts/websupport/target/websupport-1.5.0.zip release-artifacts/contracts/websupport.zip
           sha256sum release-artifacts/contracts/websupport.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
