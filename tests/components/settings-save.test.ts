@@ -262,11 +262,20 @@ test('Run Task shows the engine confirmation as plain text and names the task', 
     await click('Cancel', confirm);
 });
 
-test('Resources Refresh clears Save on confirmed discard even if the read fails, then allows retry', async () => {
+test('Resources blocks editing after a failed discard until Refresh restores the saved list', async () => {
+    const resourceClass = 'com.mirth.connect.plugins.directoryresource.DirectoryResourceProperties';
+    const resources = [
+        ...fixtures['GET /server/resources'].list[resourceClass],
+        { id: 'extra', name: 'Extra', type: 'Directory', pluginPointName: 'Directory Resource', directory: 'extra' },
+    ];
     let reads = 0;
-    await openPanel('Resources', {
-        'GET /server/resources': () => ++reads === 2 ? { __status: 503 } : fixtures['GET /server/resources'],
+    const { requests } = await openPanel('Resources', {
+        'GET /server/resources': () => ++reads === 2 ? { __status: 503 } : { list: { [resourceClass]: resources } },
+        'PUT /server/resources': '',
     });
+    await press(await screen.findByRole('cell', { name: 'Extra' }));
+    await click('Remove Resource');
+    await click('Remove', await dialog('Remove Resource'));
     await press(await screen.findByRole('cell', { name: 'Default Resource' }));
     const recursion = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Include All Subdirectories' });
     expect(recursion().checked).toBe(true);
@@ -276,11 +285,21 @@ test('Resources Refresh clears Save on confirmed discard even if the read fails,
     const error = await dialog('Error');
     expect(error.textContent).toContain('Error loading resources:');
     await click('Close', error);
-    expect(recursion().checked).toBe(false);
     expect(dirty()).toBe(false);
+    expect(screen.queryByRole('cell', { name: 'Default Resource' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add Resource' })).toBeNull();
     await click('Refresh');
-    await waitFor(() => expect(recursion().checked).toBe(true));
+    await press(await screen.findByRole('cell', { name: 'Default Resource' }));
+    expect(recursion().checked).toBe(true);
     expect(reads).toBe(3);
+    fireEvent.change(document.querySelector('textarea')!, { target: { value: 'Updated description' } });
+    await click('Save');
+    const writes = requests.filter(r => r.method === 'PUT');
+    expect(writes).toHaveLength(1);
+    expect(JSON.parse(String(writes[0].body)).list[resourceClass]).toEqual([
+        { ...resources[0], description: 'Updated description' }, resources[1],
+    ]);
 });
 
 async function reloadResource(overrides: Record<string, unknown>) {

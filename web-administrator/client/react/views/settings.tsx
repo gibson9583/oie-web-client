@@ -2008,18 +2008,19 @@ function ResourcesTab({ ctx }: any) {
         // decision update the editor before testing whether a refresh is safe.
         if (pendingRemoval.current) await pendingRemoval.current;
         if (!current()) return false;
-        if (ctx.isDirty()) {
+        const hasEdits = ctx.isDirty();
+        if (hasEdits) {
             const discard = await askYesNo('Warning', 'Any unsaved changes will be lost. Would you like to continue?');
             if (!discard || !current()) return false;
         }
         return withEditorSave(async () => {
             // Swing's alertRefresh clears Save when the user accepts the discard.
             ctx.markClean();
-            return load(true);
+            return load(true, hasEdits);
         }, 'Loading resources…');
     }
 
-    async function load(refreshTable = false) {
+    async function load(refreshTable = false, discardEdits = false) {
         if (!current()) return false;
         setLoadError(null);
         try {
@@ -2047,7 +2048,13 @@ function ResourcesTab({ ctx }: any) {
         } catch (e: any) {
             if (!current()) return false;
             toast(`Error loading resources: ${e.message}`, 'error');
-            if (!entriesNowRef.current) setLoadError(String(e.message || e));
+            // Save replaces the entire list. Never let a later save include discarded edits.
+            if (discardEdits || !entriesNowRef.current) {
+                setEntries(null);
+                setSelectedId(null);
+                tableRef.current = null;
+                setLoadError(String(e.message || e));
+            }
             return false;
         }
     }
@@ -2055,9 +2062,10 @@ function ResourcesTab({ ctx }: any) {
     // Create a new resource of the (only, for now) registered type, then edit it
     // in the detail panel below — the type plugin supplies the factory + editor.
     function addResource() {
+        const list = entriesNowRef.current;
+        if (!list) return;
         const def = platform.resourceTypes()[0];
         if (!def || !def.create) { toast('No resource types are registered', 'warn'); return; }
-        const list = entriesNowRef.current || [];
         const template = list.find((e: any) => e.obj && e.obj['@version']);
         const obj = def.create({ version: template ? template.obj['@version'] : undefined, containerIsArray: containerIsArrayRef.current });
         const entry = { className: def.propertiesClass || DIRECTORY_RESOURCE_CLASS, obj };
@@ -2108,8 +2116,7 @@ function ResourcesTab({ ctx }: any) {
             await api.server.reloadResource(entry.obj.id);
             if (!current()) return;
             const refreshed = await refresh();
-            // A declined or failed refresh leaves the old editor mounted. Re-read
-            // its loaded libraries from the engine, keeping edits in entry.obj.
+            // If the old editor is still mounted, re-read its loaded libraries.
             if (!refreshed && current() && tableRef.current?.selected.has(entry.obj.id)) {
                 setDetailVersion(version => version + 1);
             }
@@ -2122,7 +2129,7 @@ function ResourcesTab({ ctx }: any) {
     function save() { return withEditorSave(saveUnlocked); }
 
     async function saveUnlocked() {
-        if (!current()) return false;
+        if (!current() || !entriesNowRef.current) return false;
         try {
             await api.server.setResources(container());
             if (!current()) return false;
@@ -2201,8 +2208,8 @@ function ResourcesTab({ ctx }: any) {
     useEffect(() => {
         ctx.setTasks('Resource Tasks', [
             taskButton('Refresh', 'refresh', () => refresh(), { task: 'doRefresh', group: 'settings_Resources' }),
-            taskButton('Save', 'save', () => saveRef.current(), { primary: true, task: 'doSave', group: 'settings_Resources' }),
-            taskButton('Add Resource', 'plus', () => addRef.current(), { task: 'doAddResource', group: 'settings_Resources' }),
+            entries && taskButton('Save', 'save', () => saveRef.current(), { primary: true, task: 'doSave', group: 'settings_Resources' }),
+            entries && taskButton('Add Resource', 'plus', () => addRef.current(), { task: 'doAddResource', group: 'settings_Resources' }),
             selected && !isDefault(selected) ? taskButton('Remove Resource', 'trash', () => removeRef.current(selected), { danger: true, task: 'doRemoveResource', group: 'settings_Resources' }) : null,
             selected ? taskButton('Reload Resource', 'refresh', () => reloadRef.current(selected), { task: 'doReloadResource', group: 'settings_Resources' }) : null
         ]);
