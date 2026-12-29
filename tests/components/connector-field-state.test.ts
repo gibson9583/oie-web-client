@@ -1,8 +1,38 @@
 // @vitest-environment jsdom
 import { expect, test } from 'vitest';
-import { screen, within } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
+import { fixtureDestinations } from '../../e2e/connector-fixtures.js';
 import { click, fill, visible } from './channel-import.js';
 import { choose, combo, field, openPanel, radio, select } from './connector-panel.js';
+
+// A single fill hides both a stale controlled value and a replaced input.
+function typeText(input: HTMLInputElement | HTMLTextAreaElement, text: string) {
+    input.focus();
+    for (const char of text) {
+        fireEvent.input(input, { target: { value: input.value + char } });
+        expect(document.activeElement).toBe(input);
+    }
+    expect(input.value).toBe(text);
+}
+
+test.each([['HTTP Listener', 'BASIC'], ['Web Service Listener', 'DIGEST']])(
+    '%s keeps the full credentials variable while typing and saving', async (name, mode) => {
+        const { save } = await openPanel(name);
+        await select(screen.getByText('Authentication Type').parentElement!.querySelector('select')!, mode);
+        fireEvent.click(screen.getByRole('radio', { name: 'Variable' }));
+        typeText(screen.getByText('Credentials Variable:').nextElementSibling!.querySelector('input')!, 'users');
+        const plugins = (await save()).sourceConnector.properties.pluginProperties;
+        expect(Object.values(plugins)).toContainEqual(expect.objectContaining({ authType: mode, credentialsVariable: 'users' }));
+    });
+
+test.each(['File Reader', 'File Writer'])('%s keeps focus across FTP command lines', async name => {
+    const { save } = await openPanel(name);
+    await select(combo('scheme'), 'FTP');
+    typeText(screen.getByPlaceholderText<HTMLTextAreaElement>(/One FTP command/), 'NOOP\nTYPE I');
+    const channel = await save();
+    const connector = name === 'File Reader' ? channel.sourceConnector : fixtureDestinations(channel)[0];
+    expect(connector.properties.schemeProperties.initialCommands.string).toEqual(['NOOP', 'TYPE I']);
+});
 
 test('HTTP Sender: Charset Encoding stays settable for application/x-www-form-urlencoded', async () => {
     await openPanel('HTTP Sender');
